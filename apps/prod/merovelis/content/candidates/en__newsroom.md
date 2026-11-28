@@ -34,13 +34,13 @@ lead: Official information, press resources and company facts.
 </tbody></table>
 <h2>Press kit</h2>
 <ul>
-<li><strong>Boilerplate</strong> — available on this page.</li>
-<li><strong>Logos</strong> — available on request.</li>
-<li><strong>Founder bio</strong> — available on request.</li>
-<li><strong>Product fact sheet</strong> — available on request.</li>
+<li><strong>Boilerplate</strong>: available on this page.</li>
+<li><strong>Logos</strong>: available on request.</li>
+<li><strong>Founder bio</strong>: available on request.</li>
+<li><strong>Product fact sheet</strong>: available on request.</li>
 </ul>
 <h2>Official announcements</h2>
 <ul>
-<li><strong>2026-06-18</strong> — Merovelis refreshes editorial architecture with Journal, Changelog, Cases, Newsroom and Trust pages.</li>
-<li><strong>2026-03-25</strong> — TruthMetal launched as the ground-truth control plane for Merovelis agent systems.</li>
+<li><strong>2026-06-18</strong>: Merovelis refreshes editorial architecture with Journal, Changelog, Cases, Newsroom and Trust pages.</li>
+<li><strong>2026-03-25</strong>: TruthMetal launched as the ground-truth control plane for Merovelis agent systems.</li>
 </ul>

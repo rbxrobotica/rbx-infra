@@ -12,11 +12,16 @@
 //
 // Inputs, mounted as files named <locale>__<key with / as __>.md:
 //   CANDIDATES_DIR  the reviewed pages (rbx-systems-frontend site-content/)
-//   CAPTURE_DIR     the pages as the site served them on 2026-11-07, read from
-//                   the caches of the pods: exact frontmatter, rendered HTML body
+//   PREVIOUS_DIR    optional: for each page, the exact bytes the store is
+//                   expected to hold before the publication
+//   CAPTURE_DIR     optional: the pages as the site served them on 2026-11-07,
+//                   read from the caches of the pods: exact frontmatter,
+//                   rendered HTML body
 //
 // State of a page:
 //   candidate  the live object is the candidate, byte for byte: nothing to do
+//   previous   the live object is the expected earlier version, byte for
+//              byte: safe to replace
 //   capture    the live object still says what the capture says: safe to replace
 //   new        no live object and no capture: the candidate would be created
 //   drift      the live object matches neither: someone changed it after the
@@ -67,7 +72,14 @@ function split(body) {
   const text = body.toString('utf8');
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!match) return { meta: {}, content: text };
-  return { meta: parseYaml(match[1]) ?? {}, content: match[2] };
+  // As the gateway does: frontmatter that is not valid YAML reads as empty.
+  let meta = {};
+  try {
+    meta = parseYaml(match[1]) ?? {};
+  } catch {
+    meta = {};
+  }
+  return { meta, content: match[2] };
 }
 
 /**
@@ -105,9 +117,10 @@ async function getObject(client, key) {
   }
 }
 
-function stateOf(live, candidate, capture) {
-  if (!live) return capture ? 'missing' : 'new';
+function stateOf(live, candidate, capture, previous) {
+  if (!live) return capture || previous ? 'missing' : 'new';
   if (candidate && sha256(live.body) === sha256(candidate)) return 'candidate';
+  if (previous && sha256(live.body) === sha256(previous)) return 'previous';
   if (capture && said(live.body) === said(capture)) return 'capture';
   return 'drift';
 }
@@ -155,7 +168,8 @@ async function main() {
     throw new Error('MODE=publish needs BACKUP_STAMP, for example 2026-11-27');
 
   const candidates = readDir(process.env.CANDIDATES_DIR);
-  const captures = readDir(process.env.CAPTURE_DIR);
+  const captures = process.env.CAPTURE_DIR ? readDir(process.env.CAPTURE_DIR) : new Map();
+  const previous = process.env.PREVIOUS_DIR ? readDir(process.env.PREVIOUS_DIR) : new Map();
   const client = new S3Client({
     endpoint: process.env.CONTABO_S3_ENDPOINT,
     region: process.env.CONTABO_S3_REGION ?? 'default',
@@ -168,13 +182,13 @@ async function main() {
 
   if (mode === 'inventory') return inventory(client, candidates);
 
-  const keys = [...new Set([...candidates.keys(), ...captures.keys()])].sort();
+  const keys = [...new Set([...candidates.keys(), ...captures.keys(), ...previous.keys()])].sort();
   const pages = [];
   for (const key of keys) {
     const candidate = candidates.get(key);
     const capture = captures.get(key);
     const live = await getObject(client, key);
-    const state = stateOf(live, candidate, capture);
+    const state = stateOf(live, candidate, capture, previous.get(key));
     pages.push({ key, candidate, live, state });
     log('page', {
       key,
@@ -194,6 +208,7 @@ async function main() {
     mode,
     pages: pages.length,
     candidate: count('candidate'),
+    previous: count('previous'),
     capture: count('capture'),
     new: count('new'),
     drift: count('drift'),

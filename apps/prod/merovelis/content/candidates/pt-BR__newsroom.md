@@ -34,13 +34,13 @@ lead: Informação oficial, recursos de imprensa e fatos da empresa.
 </tbody></table>
 <h2>Press kit</h2>
 <ul>
-<li><strong>Boilerplate</strong> — disponível nesta página.</li>
-<li><strong>Logos</strong> — disponíveis sob pedido.</li>
-<li><strong>Founder bio</strong> — disponível sob pedido.</li>
-<li><strong>Product fact sheet</strong> — disponível sob pedido.</li>
+<li><strong>Boilerplate</strong>: disponível nesta página.</li>
+<li><strong>Logos</strong>: disponíveis sob pedido.</li>
+<li><strong>Founder bio</strong>: disponível sob pedido.</li>
+<li><strong>Product fact sheet</strong>: disponível sob pedido.</li>
 </ul>
 <h2>Comunicados oficiais</h2>
 <ul>
-<li><strong>2026-06-18</strong> — Merovelis atualiza arquitetura editorial com Journal, Changelog, Cases, Newsroom e Trust.</li>
-<li><strong>2026-03-25</strong> — TruthMetal lançado como camada de ground truth para sistemas de agentes da Merovelis.</li>
+<li><strong>2026-06-18</strong>: Merovelis atualiza arquitetura editorial com Journal, Changelog, Cases, Newsroom e Trust.</li>
+<li><strong>2026-03-25</strong>: TruthMetal lançado como camada de ground truth para sistemas de agentes da Merovelis.</li>
 </ul>

@@ -19,4 +19,4 @@ lead: An independent technical view for decisions that should not depend on opin
 <p>The diagnostic starts read-only. We analyze code, architecture, pipelines, metrics and documentation without interfering with operations. Short interviews help compare the formal design with the system that actually exists.</p>
 <p>Recommendations distinguish urgent fixes, structural improvements and choices that can wait. Each proposal records benefit, cost, risk and what it leaves out. Implementation can remain with your team or continue with Merovelis through <a href="/services/custom-systems">custom systems</a>, <a href="/services/devops-cloud">DevOps and cloud</a> or <a href="/services/system-maintenance">maintenance</a>.</p>
 <h2>Next step</h2>
-<p>See the <a href="/diagnostic">Technical Product Review</a> or <a href="/contact">talk to Merovelis</a> to define the question the review must answer.</p>
+<p><a href="/contact">Talk to Merovelis</a> to define the question the review must answer.</p>

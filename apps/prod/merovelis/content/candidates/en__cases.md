@@ -14,7 +14,7 @@ lead: Proof of work, field notes and internal systems.
 <li>Centralized logging, metrics and alerting baseline</li>
 <li>Reproducible deployment pipeline from commit to production</li>
 </ul>
-<h2>Robson — Algorithmic Trading Engine</h2>
+<h2>Robson: Algorithmic Trading Engine</h2>
 <p><strong>Type:</strong> Internal system<br><strong>Industry:</strong> Financial operations</p>
 <p>An internal case on building a directional trading engine where execution reliability, risk controls and auditability matter more than headline returns.</p>
 <ul>
@@ -23,7 +23,7 @@ lead: Proof of work, field notes and internal systems.
 <li>Trade journal and replay capability for post-hoc analysis</li>
 <li>First live capital execution under controlled exposure</li>
 </ul>
-<h2>TruthMetal — Ground-Truth Control Plane</h2>
+<h2>TruthMetal: Ground-Truth Control Plane</h2>
 <p><strong>Type:</strong> Internal system<br><strong>Industry:</strong> AI systems</p>
 <p>Internal case on the need for a canonical truth layer when multiple agents share parameters, decisions and eval criteria.</p>
 <ul>
