@@ -107,16 +107,64 @@ of collection. After any change to it, verify in Prometheus that
 each registered Certificate with the `namespace`, `name`, `condition` and
 issuer labels, and that the four alerts are loaded without evaluation errors.
 
-What these alerts do not cover: a Certificate or Service that is not in the
-inventory; whether cert-manager's own view of the cluster is current; the
-public path (DNS, ingress, the certificate actually served); and delivery of
-the notification. A probe of the public address is still missing.
+What the inventory is for: readiness and expiry are checked for every
+Certificate of the namespace that cert-manager exports, and the no ready
+backend rule for every Endpoints object that kube-state-metrics exports there.
+Only the disappearance of an object, or of its series, needs a name to look
+for, so only a registered name is covered by the two inventory alerts.
+
+What these alerts do not cover: the disappearance of a Certificate or Service
+that is not in the inventory; whether cert-manager's own view of the cluster is
+current; the public path (DNS, ingress, the certificate actually served);
+delivery of the notification; and whether anyone reads it. A probe of the
+public address is still missing.
+
+How the signal travels:
+
+```text
+Certificate and Endpoints objects (Kubernetes API)
+        |                          |
+cert-manager controller      kube-state-metrics
+(port 9402, pod annotations) (kube_endpoint_*)
+        |                          |
+        +------> Prometheus <------+
+                 (scrape, rules)
+                       |
+                 Alertmanager
+                       |
+               SMTP relay, mailbox
+                       |
+                 the operator
+```
+
+What happens when each dependency fails:
+
+| Dependency | What fails | How it becomes visible | Degraded behaviour and recovery | Blind spot |
+| --- | --- | --- | --- | --- |
+| Kubernetes API server | cert-manager and kube-state-metrics stop seeing changes. The controller exits when it cannot renew its lease for 40 seconds, and is restarted | Nothing in these rules while the interruption is shorter than the windows below; after that, the two inventory alerts | The ingress keeps serving the sites. The rules keep the last sample of each series for 20 minutes. The controller comes back by itself | The exported state can be older than the cluster's. A short interruption leaves no alert |
+| cert-manager controller, or its scrape on port 9402 | No certificate series | `RBXWebsiteCertificateMetricsAbsent` after 15 minutes, for a registered Certificate | Readiness and expiry keep the last sample for 20 minutes, then stop seeing the Certificate until samples return. Certificates already issued keep being served; issuance and renewal wait | A Certificate outside the inventory disappears silently |
+| kube-state-metrics | No `kube_endpoint_*` series | `RBXWebsiteEndpointMissing` after 15 minutes, for a registered site. The alert cannot tell a missing object from a missing exporter | `RBXCriticalEndpointNotReady` cannot fire while the series are absent. It recovers with the exporter | A site outside the inventory |
+| Prometheus (one replica, `local-path` volume) | No rule is evaluated | Nothing. `Watchdog` is routed to the `null` receiver and nothing outside the cluster watches it | After a restart Prometheus restores pending alerts when it was down for less than its outage tolerance (1 hour by default). Loss of the node or of the volume loses the history and restarts every clock | The failure of the monitoring stack itself is silent |
+| Alertmanager (one replica, `local-path` volume) | Alerts fire and nobody is told | Nothing by e-mail | Prometheus keeps sending an alert while it fires, so the notification goes out when Alertmanager returns. Silences and the notification log are on the node-local volume | Same path as every other alert |
+| SMTP relay and mailbox | The notification is not delivered, or is delivered and not read | Nothing: the failure of the channel cannot be reported through the channel | Alertmanager retries, and repeats a firing alert every 12 hours (4 hours for `critical`) | One receiver, one channel, no acknowledgement. Delivery was observed on 2026-11-28; that anyone reads the mailbox was not |
+
+The options considered for collecting the certificate series:
+
+| Option | What it needs | Trade-off |
+| --- | --- | --- |
+| Pod annotations read by the `kubernetes-pods-annotations` job (chosen) | One chart value. No new object | Works at sync wave -5, before the monitoring CRDs exist. In exchange every controller metric is ingested, there is no relabeling for this target alone, and the scrape depends on a generic job |
+| The chart's ServiceMonitor or PodMonitor | The CRDs of kube-prometheus-stack present when cert-manager syncs, and a selector that matches | The usual way with the operator. Not taken: cert-manager and the monitoring stack are both at wave -5, so on a rebuilt cluster the CRD may not exist yet |
+| A probe of the public address (blackbox exporter) | A new exporter and its rules | Sees what a visitor sees: DNS, ingress and the certificate actually served. Does not see why an issuance is pending. It complements these rules and is still missing |
+| Certificate state from kube-state-metrics (custom resource state) | More kube-state-metrics configuration and RBAC | Reads the API object instead of cert-manager's own report. More configuration to keep than one chart value |
 
 The endpoint rules read `kube_endpoint_*`, which kube-state-metrics builds from
 the Endpoints API. Kubernetes deprecates that API from 1.33 and this cluster
-already prints the deprecation warning. The objects are still created and the
-rules still work; they have to move to the EndpointSlice metrics before the API
-stops being served.
+already prints the deprecation warning. The Endpoints objects of `websites`
+still exist (read on 2026-11-28). That kube-state-metrics exports them for this
+namespace is a check of the release procedure below, not something verified
+yet. The rules have to move to the EndpointSlice metrics, and that move must
+not wait for the API to stop being served: the objects may stop being written
+before that.
 
 Operating notes:
 
@@ -143,6 +191,10 @@ Operating notes:
 
 Releasing a change to these rules or to the cert-manager metrics setting.
 A check that fails leaves the release unaccepted until it is explained.
+The result of each step is recorded in the pull request that makes the change.
+This repository is public, so the pull request carries a summary and the raw
+output stays in the operator's private evidence. A release without that record
+is not accepted.
 
 1. Before the merge, record the baseline:
    - the cert-manager pods and the Prometheus pod are Running and Ready. For
@@ -176,11 +228,18 @@ A check that fails leaves the release unaccepted until it is explained.
      `RBXWebsiteEndpointMissing` and the three `RBXWebsiteCertificate*`) are
      loaded without evaluation errors and inactive, apart from one explained
      in advance by the pull request.
-3. Observe for 60 minutes: no restart of Prometheus and none of the
-   cert-manager controller beyond the one replacement this change causes, any
-   other cert-manager restart matching the pattern recorded in step 1,
-   Prometheus memory not climbing towards its limit, none of those alerts
-   firing.
+3. Observe for 60 minutes:
+   - the change replaces the cert-manager controller pod once: a new pod, whose
+     restart count starts at 0. That replacement is expected. Any increase of a
+     restart count after it, in Prometheus or in a cert-manager container
+     (controller, cainjector, webhook), is a failed check;
+   - such a restart is accepted only when its cause is established with
+     evidence taken at the time (the log of the previous container, the events
+     of the pod, the probe counters) and step 1 had already recorded that same
+     cause. A clean exit code, or a resemblance to earlier restarts, is not a
+     cause;
+   - Prometheus memory is not climbing towards its limit;
+   - none of those alerts is firing.
 4. Roll back, by reverting the pull request, if the controller is not Ready 10
    minutes after the sync, if Prometheus restarts or exceeds 85% of its memory
    limit, or if `RBXWebsiteCertificateMetricsAbsent` fires and the scrape
