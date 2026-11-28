@@ -10,6 +10,14 @@ metadata:
     app.kubernetes.io/part-of: rbx-ia-br
 spec:
   replicas: 2
+  # Replace in place: the cluster has no room for a surge pod, and a rolling
+  # update that waits for one stalls with the earlier pods still serving
+  # (2026-11-28). One of the two pods is replaced at a time.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: rbx-ia-br
@@ -115,9 +123,11 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 3
           resources:
+            # This host only redirects to merovelis.com since sha-26d103f, so it
+            # asks for less than the site that renders pages.
             requests:
-              memory: 256Mi
-              cpu: 200m
+              memory: 128Mi
+              cpu: 50m
             limits:
               memory: 512Mi
               cpu: 1000m
