@@ -15,6 +15,13 @@ metadata:
     app.kubernetes.io/part-of: merovelis
 spec:
   replicas: 2
+  # Replace in place, one pod at a time: the cluster has no room to spare for
+  # a surge pod, and a roll that waits for one stalls (2026-11-28).
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: merovelis-institutional
