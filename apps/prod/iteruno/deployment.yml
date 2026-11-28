@@ -7,6 +7,15 @@ metadata:
     app.kubernetes.io/name: iteruno
 spec:
   replicas: 2
+  # Replace in place, one pod at a time. On 2026-11-28 a rolling update of two
+  # other sites stalled because no schedulable node had room for a surge pod
+  # (#432). A later promotion of this image therefore never asks for an extra
+  # pod; while it rolls, one pod serves the site.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: iteruno
