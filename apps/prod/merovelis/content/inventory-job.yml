@@ -1,18 +1,14 @@
-# One-off: publishes the reviewed pages of the institutional site to the
-# content store. Before it replaces anything it copies every live page to
-# site-backup/2026-11-27/ and reads each copy back. It refuses to write if any
-# page is not in the state the comparison of 2026-11-27 found (all 54 equal to
-# the capture). A second run writes nothing. Remove it, with the content/
-# directory, once the publication is verified.
-# Second run: the first, site-content-publish-20261127, wrote the 52 backups
-# and stopped at the first page, because it sent the ETag in quotes.
+# One-off, read-only: lists every object under site/ in the content store and
+# prints the stored body of each page that has no candidate, one JSON line per
+# object. It writes nothing. A Job is immutable: to run it again with other
+# inputs, give it a new name.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: site-content-publish-20261127b
+  name: site-content-inventory-20261128
   namespace: merovelis
   labels:
-    app.kubernetes.io/name: site-content-publish
+    app.kubernetes.io/name: site-content-inventory
     app.kubernetes.io/component: content
     app.kubernetes.io/part-of: merovelis
 spec:
@@ -20,20 +16,18 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: site-content-publish
+        app.kubernetes.io/name: site-content-inventory
         app.kubernetes.io/component: content
     spec:
       restartPolicy: Never
       containers:
-        - name: publish
+        - name: inventory
           image: ghcr.io/rbxrobotica/rbx-ia-br:latest
           workingDir: /app
           command: ["node", "/app/job/site-content-job.mjs"]
           env:
             - name: MODE
-              value: "publish"
-            - name: BACKUP_STAMP
-              value: "2026-11-27"
+              value: "inventory"
             - name: CANDIDATES_DIR
               value: /app/job/candidates
             - name: CAPTURE_DIR
