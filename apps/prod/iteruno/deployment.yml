@@ -8,9 +8,13 @@ metadata:
 spec:
   replicas: 2
   # Replace in place, one pod at a time. On 2026-11-28 a rolling update of two
-  # other sites stalled because no schedulable node had room for a surge pod
-  # (#432). A later promotion of this image therefore never asks for an extra
-  # pod; while it rolls, one pod serves the site.
+  # other sites stalled waiting for a surge pod that no schedulable node had
+  # room for (#432). With maxSurge 0 a later promotion stops one pod before it
+  # creates the replacement, so it does not ask for a third replica. That is
+  # not a guarantee: the replacement still has to be scheduled, a terminating
+  # pod can overlap it for a moment, and one pod serves the site meanwhile. A
+  # roll that stalls is not rolled back by itself. The first deployment creates
+  # both pods and needs room for both.
   strategy:
     type: RollingUpdate
     rollingUpdate:
