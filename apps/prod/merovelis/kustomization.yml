@@ -10,7 +10,7 @@ resources:
   - institutional-externalsecrets.yml
   - institutional-deploy.yml
   - institutional-svc.yml
-  - content/publish-job.yml
+  - content/inventory-job.yml
 labels:
   - pairs:
       app.kubernetes.io/part-of: merovelis

@@ -6,6 +6,10 @@
 // each live object to site-backup/<BACKUP_STAMP>/ and then replaces it, and it
 // writes nothing unless every page is in a state it knows.
 //
+// MODE=inventory reads only: it lists every object under site/ and prints, for
+// each page that has no candidate, its whole stored body, so that the pages
+// the capture of 2026-11-07 did not hold can be rewritten from their sources.
+//
 // Inputs, mounted as files named <locale>__<key with / as __>.md:
 //   CANDIDATES_DIR  the reviewed pages (rbx-systems-frontend site-content/)
 //   CAPTURE_DIR     the pages as the site served them on 2026-11-07, read from
@@ -21,7 +25,12 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand
+} from '@aws-sdk/client-s3';
 import { load as parseYaml } from 'js-yaml';
 import { marked } from 'marked';
 
@@ -103,8 +112,45 @@ function stateOf(live, candidate, capture) {
   return 'drift';
 }
 
+/** Every key under site/, with the bodies of the pages that have no candidate. */
+async function inventory(client, candidates) {
+  const objects = [];
+  let token;
+  do {
+    const page = await client.send(
+      new ListObjectsV2Command({ Bucket: bucket, Prefix: 'site/', ContinuationToken: token }),
+      timeout()
+    );
+    objects.push(...(page.Contents ?? []));
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+
+  let withoutCandidate = 0;
+  for (const object of objects.sort((a, b) => a.Key.localeCompare(b.Key))) {
+    const hasCandidate = candidates.has(object.Key);
+    const fields = {
+      key: object.Key,
+      bytes: object.Size,
+      lastModified: object.LastModified?.toISOString(),
+      hasCandidate
+    };
+    if (hasCandidate || !object.Key.endsWith('/index.md')) {
+      log('object', fields);
+      continue;
+    }
+    withoutCandidate++;
+    const live = await getObject(client, object.Key);
+    log('object', {
+      ...fields,
+      sha256: live ? sha256(live.body) : undefined,
+      body: live?.body.toString('utf8')
+    });
+  }
+  log('inventory', { objects: objects.length, withoutCandidate });
+}
+
 async function main() {
-  if (!['compare', 'publish'].includes(mode)) throw new Error(`Unknown MODE ${mode}`);
+  if (!['compare', 'publish', 'inventory'].includes(mode)) throw new Error(`Unknown MODE ${mode}`);
   if (mode === 'publish' && !/^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9]+)?$/.test(stamp))
     throw new Error('MODE=publish needs BACKUP_STAMP, for example 2026-11-27');
 
@@ -119,6 +165,8 @@ async function main() {
       secretAccessKey: process.env.CONTABO_S3_SECRET_KEY
     }
   });
+
+  if (mode === 'inventory') return inventory(client, candidates);
 
   const keys = [...new Set([...candidates.keys(), ...captures.keys()])].sort();
   const pages = [];
