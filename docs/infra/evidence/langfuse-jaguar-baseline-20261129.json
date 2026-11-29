@@ -406,7 +406,8 @@
     },
     "service_account_verified": true,
     "network_policy_count": 3,
-    "connectivity_and_authentication_not_yet_tested": true
+    "connectivity_and_authentication_not_yet_tested": true,
+    "controller_chain_and_active_config_equivalence_verified": true
   },
   "client_image": {
     "image": "rbxrobotica/comms-backup@sha256:3f5ddf6636672be688670d9fe9361697cd73a24775c264f02a30e51f96297248",
@@ -430,7 +431,7 @@
     },
     {
       "path": "scripts/langfuse-preflight/collect.py",
-      "sha256": "97709b76b3e1bc6a038fa6d1b345ec3f97c4d56e5a8665b6a5bfda1a86b1ecc2"
+      "sha256": "11e0b3e00aa3854c9f4cbebcaef9dd0fc882df0098823c95aacb5b81655a7868"
     },
     {
       "path": "scripts/langfuse-preflight/observe_jaguar.py",
@@ -438,15 +439,15 @@
     },
     {
       "path": "scripts/langfuse-preflight/policy.py",
-      "sha256": "83293c335263be5032107fc4defe4df9a92fb8df26ff561a998214a58d412b59"
+      "sha256": "9004fab65d2c48d6a406122974a28d567690ac0d421f93342b4d93585869acb2"
     },
     {
       "path": "scripts/langfuse-preflight/prepare.py",
-      "sha256": "1a930a38f63c3fe76fedff68cb7033e4b5caa4ae544d104f4511fdea4d7a9d52"
+      "sha256": "293195759a26b8cb002f1142a058e70ec086c475d0a210e0ebf5ca87714aa54b"
     },
     {
       "path": "scripts/langfuse-preflight/snapshot.py",
-      "sha256": "b9b0f615d9b3c0dc0f0310f5de0e5f4949b729222c3afd53d9cfc7ba847cc22f"
+      "sha256": "11fe170daec68c803fe846e152dea0d689577f30923a98d36f33a41a59596aa3"
     }
   ],
   "private_receipt_hashes": [
@@ -469,16 +470,22 @@
     {
       "basename": "live-contract-v4.json",
       "sha256": "3496047457f648e109c39cfbc045cc4ed487b57912983c039e2d299b4d32693e"
+    },
+    {
+      "basename": "live-contract-v5.json",
+      "sha256": "9ace735ec550091420164f6c3efcf4d15724ce8a912195d4ebdad3231c18f830"
     }
   ],
   "validation": {
-    "local_tests_selected": 42,
-    "local_tests_passed": 41,
+    "local_tests_selected": 52,
+    "local_tests_passed": 51,
     "local_tests_skipped": 1,
     "skipped_test": "exact image PG16 client path; exercised in CI with no network/credentials",
     "production_canary_executed": false,
     "actual_dependency_authentication_from_jaguar_pod_network": false,
-    "fixture_existence_verified": false
+    "fixture_existence_verified": false,
+    "guard_cli_synthetic_success_and_failure_paths_tested": true,
+    "collector_no_progress_deadline_and_termination_fallback_tested": true
   },
   "execution_gates": [
     "Refresh baseline within 15 minutes and selectors/identity before admission",
@@ -496,15 +503,15 @@
   },
   "collection_setup_note": "An initial local output-file setup failed before sampling; its SSH was closed and a source-hash check found no owned remote observer. The successful full run is preserved separately.",
   "live_contract_namespace_uid": "74b6c8bf-bc2c-44c8-93db-90b41cd47f6e",
-  "live_contract_observed_at_utc": "2026-11-29T21:16:50.395050+00:00",
+  "live_contract_observed_at_utc": "2026-11-29T21:35:27.847705+00:00",
   "review_followup": {
-    "reviewed_commit": "bcdf0523c8add90a13a1c7b8984b404e9e8e746a",
+    "reviewed_commit": "cbde3f117cf6a9296eaf0768e6a46c3ffd2fff58",
     "findings": [
-      "Validate every history sample and ranges",
-      "Wire executable stage-budget checks and latched live supervision",
-      "Require fresh complete namespace UID/workload/NetworkPolicy-bound contract; suspend schema-only Jobs"
+      "Reject explicit failure and incomplete collection in standalone check",
+      "Bound collector no-progress/overall time and owned-process cleanup",
+      "Bind Pod -> ReplicaSet -> Deployment controller UIDs and active configuration"
     ],
-    "status": "implemented_with_regression_tests; delta review pending"
+    "status": "implemented_with_regression_tests; exact delta review pending"
   },
   "packet_hashes": [
     {

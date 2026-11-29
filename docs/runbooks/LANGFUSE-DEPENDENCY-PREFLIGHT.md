@@ -115,7 +115,11 @@ python3 -I -B scripts/langfuse-preflight/collect.py --samples 31 \
 ```
 
 The collector uses only the established strict-host-key SSH route through
-ThinkCentre to jaguar. The observer initializes CPU/disk deltas before its
+ThinkCentre to jaguar. Both SSH hops have keepalives, the local reader has a
+twenty-second no-progress limit, and the owned remote observer has an overall
+deadline. Local cleanup terminates only its owned SSH process, with a bounded
+kill fallback. No unrelated remote process or workload is targeted.
+The observer initializes CPU/disk deltas before its
 first emitted sample. A known idle disk has null await and zero read/write
 counters; an absent/invalid metric is not treated as an idle disk.
 
@@ -130,15 +134,20 @@ only 8.1 GiB before startup is rejected even though it is above the runtime
 `ready` is a twenty-second admission observation, not a reservation or execution
 authorization. Start no stage from an expired ready observation. After admission,
 the watcher uses actual runtime margins rather than subtracting the full peak
-again. A new stage needs a fresh check; use `policy.py check --baseline ...
---input RECENT.jsonl --stage ... --additional-connections ... --stop-file ...`
-with the same three fresh/cadenced observations immediately before it.
+again. A new stage needs fresh observations and continuous supervision. The
+optional `policy.py check --baseline ... --input COMPLETED.jsonl --stage ...
+--additional-connections ... --stop-file ...` accepts only a complete successful
+capture with the collector's completion receipt, contiguous sample indices,
+valid samples and three fresh/cadenced final observations. It rejects an
+explicit collection failure even after three healthy observations. It is an
+admission cross-check, not a replacement for a running guard.
 
 A failed probe, invalid history, stream silence over twenty seconds, missing
 completion, projected-budget failure or threshold breach creates the local
 stop marker and exits **78**. The marker is never cleared automatically and an
 existing marker blocks reuse. A normal completion must match the declared
-sample count. Interrupting/killing the guard or a nonzero collector/reader exit
+sample count, prove the SSH collector exited successfully, and be the final
+record before EOF. Interrupting/killing the guard or a nonzero collector/reader exit
 is not a successful watch. Do not start a later stage after guard completion;
 start a new reviewed watch with current admission data instead.
 
@@ -147,7 +156,11 @@ start a new reviewed watch with current admission data instead.
 Sources are in [`scripts/langfuse-preflight`](../../scripts/langfuse-preflight/).
 `snapshot.py --kubeconfig CONFIG --output SNAPSHOT.json` performs bounded raw
 API GETs, preserving server list versions/completeness rather than an aggregated
-kubectl List. It saves namespace UID, current workload identities/routes and
+kubectl List. It binds each active Pod to its ReplicaSet and Deployment by
+controller UIDs and checks the service account, image, command, arguments and
+environment sources against the observed Deployment generation. Mixed active
+generations/configurations fail closed; a worker need not be Ready to prove
+identity. It saves namespace UID, current workload identities/routes and
 selectors, and native NetworkPolicies; it does not fetch Secret values or save
 DSNs. Then `prepare.py --output-dir NEW_DIRECTORY --live-contract SNAPSHOT.json
 --expected-namespace-uid FROZEN_UID` checks freshness, completeness, the expected

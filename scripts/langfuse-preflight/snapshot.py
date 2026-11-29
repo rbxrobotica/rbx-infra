@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import datetime as dt
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,15 +12,59 @@ import subprocess
 import urllib.parse
 
 
-def workload(deployment, pods, configmaps):
+def controller(resource, kind):
+    owners = [o for o in resource['metadata'].get('ownerReferences', [])
+              if o.get('kind') == kind and o.get('controller') is True]
+    if len(owners) != 1:
+        raise ValueError('controller_identity_missing_or_ambiguous')
+    return owners[0]
+
+
+def identity(spec, container_name):
+    container = next(c for c in spec['containers'] if c['name'] == container_name)
+    return {'serviceAccountName': spec.get('serviceAccountName', 'default'),
+            'container': {k: container.get(k, []) for k in ('image', 'command', 'args', 'env', 'envFrom')}}
+
+
+def workload(deployment, pods, configmaps, replicasets):
     pod = deployment['spec']['template']['spec']
-    labels = deployment['spec']['template']['metadata']['labels']
-    selected = [p for p in pods if all(p['metadata'].get('labels', {}).get(k) == v
-                                      for k, v in deployment['spec']['selector']['matchLabels'].items())
-                and any(o.get('kind') == 'ReplicaSet' for o in p['metadata'].get('ownerReferences', []))]
+    name, namespace, uid = (deployment['metadata'][k] for k in ('name', 'namespace', 'uid'))
+    if deployment.get('status', {}).get('observedGeneration', 0) < deployment['metadata']['generation']:
+        raise ValueError('deployment_generation_not_observed')
+    expected = identity(pod, name)
+    owned = {}
+    for rs in replicasets:
+        owner = controller(rs, 'Deployment')
+        if owner.get('uid') == uid and owner.get('name') == name and rs['metadata']['namespace'] == namespace:
+            owned[rs['metadata']['uid']] = rs
+    selected, chains = [], []
+    for candidate in pods:
+        if candidate.get('status', {}).get('phase') in ('Succeeded', 'Failed'):
+            continue
+        if candidate['metadata']['namespace'] != namespace:
+            continue
+        owners = [o for o in candidate['metadata'].get('ownerReferences', [])
+                  if o.get('kind') == 'ReplicaSet' and o.get('controller') is True]
+        if len(owners) != 1 or owners[0].get('uid') not in owned:
+            continue
+        rs = owned[owners[0]['uid']]
+        if owners[0].get('name') != rs['metadata']['name']:
+            raise ValueError('replicaset_identity_mismatch')
+        if (identity(rs['spec']['template']['spec'], name) != expected
+                or identity(candidate['spec'], name) != expected):
+            raise ValueError('active_workload_generation_or_config_differs')
+        selector = deployment['spec']['selector']
+        if selector.get('matchExpressions') or not all(candidate['metadata'].get('labels', {}).get(k) == v
+                                                      for k, v in selector['matchLabels'].items()):
+            raise ValueError('workload_selector_not_verified')
+        selected.append(candidate)
+        chains.append({'deployment_uid': uid, 'replicaset_uid': rs['metadata']['uid'],
+                       'pod_uid': candidate['metadata']['uid']})
     if not selected:
         raise ValueError('current_workload_pod_missing')
     labels = selected[0]['metadata']['labels']
+    if any(p['metadata']['labels'] != labels for p in selected):
+        raise ValueError('active_workload_labels_ambiguous')
     container = next(c for c in pod['containers'] if c['name'] == deployment['metadata']['name'])
     env = {}
     for source in container.get('envFrom', []):
@@ -57,6 +102,8 @@ def workload(deployment, pods, configmaps):
 
     return {'name': deployment['metadata']['name'], 'namespace': deployment['metadata']['namespace'],
             'uid': deployment['metadata']['uid'], 'labels': labels,
+            'owner_chains': chains,
+            'config_identity_sha256': hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest(),
             'selector': deployment['spec']['selector'],
             'serviceAccountName': pod.get('serviceAccountName', 'default'),
             'dependency_refs': [e['valueFrom']['secretKeyRef'] for e in env.values()
@@ -82,11 +129,12 @@ def main():
     def read(kind):
         core = '/api/v1/namespaces/langfuse'
         path = {'namespace': core, 'networkpolicies': '/apis/networking.k8s.io/v1/namespaces/langfuse/networkpolicies',
-                'deployments': '/apis/apps/v1/namespaces/langfuse/deployments'}.get(kind, core+'/'+kind)
+                'deployments': '/apis/apps/v1/namespaces/langfuse/deployments',
+                'replicasets': '/apis/apps/v1/namespaces/langfuse/replicasets'}.get(kind, core+'/'+kind)
         p = subprocess.run(base+['get', '--raw', path], capture_output=True, text=True, check=True, timeout=17)
         return kind, json.loads(p.stdout)
 
-    kinds = ('namespace', 'services', 'networkpolicies', 'serviceaccounts', 'deployments', 'pods', 'configmaps')
+    kinds = ('namespace', 'services', 'networkpolicies', 'serviceaccounts', 'deployments', 'replicasets', 'pods', 'configmaps')
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         raw = dict(pool.map(read, kinds))
     result = {'observed_at_utc': dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -106,7 +154,8 @@ def main():
     for profile in ('web', 'worker'):
         deployment = next(x for x in raw['deployments']['items'] if x['metadata']['name'] == 'langfuse-'+profile)
         result['workloads'][profile] = workload(deployment, raw['pods']['items'],
-                                              {x['metadata']['name']: x for x in raw['configmaps']['items']})
+                                              {x['metadata']['name']: x for x in raw['configmaps']['items']},
+                                              raw['replicasets']['items'])
     with os.fdopen(os.open(args.output, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600), 'w') as handle:
         json.dump(result, handle, indent=2)
     print(json.dumps({'namespace': result['namespace']['name'], 'uid': result['namespace']['uid'],

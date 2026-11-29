@@ -103,7 +103,7 @@ def validate_contract(contract, expected_namespace_uid, now=None):
     age = (now-dt.datetime.fromisoformat(contract['observed_at_utc'])).total_seconds()
     if not 0 <= age <= 900:
         raise ValueError('namespace_inventory_stale')
-    for name in ('services', 'networkpolicies', 'serviceaccounts', 'deployments', 'pods'):
+    for name in ('services', 'networkpolicies', 'serviceaccounts', 'deployments', 'replicasets', 'pods', 'configmaps'):
         meta = contract['inventories'][name]
         if meta.get('complete') is not True or not meta.get('resourceVersion'):
             raise ValueError('namespace_inventory_incomplete')
@@ -129,6 +129,10 @@ def validate_contract(contract, expected_namespace_uid, now=None):
                 or current['serviceAccountName'] != 'langfuse' or not current['uid']
                 or not selector_matches(current['selector'], labels)):
             raise ValueError('workload_identity_changed')
+        if (not current.get('owner_chains') or len(current.get('config_identity_sha256', '')) != 64
+                or any(c.get('deployment_uid') != current['uid'] or not c.get('replicaset_uid')
+                       or not c.get('pod_uid') for c in current['owner_chains'])):
+            raise ValueError('live_controller_chain_not_verified')
         if not expected_refs.issubset({(r['name'], r['key']) for r in current['dependency_refs']}):
             raise ValueError('dependency_identity_changed')
         routes = current['routes']

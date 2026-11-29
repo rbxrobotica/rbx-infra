@@ -227,7 +227,7 @@ def supervise(records, summary, stage, additional_connections, stop_file, emit, 
     if stop_file.exists():
         emit({'state': 'stop', 'latched': True, 'reasons': ['existing_stop_latch']})
         return 78
-    recent, admitted, seen = [], False, 0
+    recent, admitted, seen, completed = [], False, 0, False
 
     def stop(reasons):
         receipt = {'state': 'stop', 'latched': True, 'reasons': reasons, 'do_not_advance': True}
@@ -237,12 +237,14 @@ def supervise(records, summary, stage, additional_connections, stop_file, emit, 
         return 78
 
     for row in records:
+        if completed:
+            return stop(['telemetry_after_completion'])
         if not isinstance(row, dict):
             return stop(['invalid_telemetry_record'])
         if row.get('baseline_completed'):
-            if admitted and row.get('samples') == seen == expected_samples:
-                emit({'state': 'complete', 'no_automatic_production_action': True})
-                return 0
+            if admitted and row.get('collector_completed') is True and row.get('samples') == seen == expected_samples:
+                completed = True
+                continue
             return stop(['producer_completed_without_admission'])
         if row.get('sample_index') != seen:
             return stop(['telemetry_sequence_invalid'])
@@ -260,6 +262,9 @@ def supervise(records, summary, stage, additional_connections, stop_file, emit, 
         else:
             emit({'state': 'watching' if admitted else 'hold', 'reasons': reasons})
         recent = [*recent, row][-2:]
+    if completed:
+        emit({'state': 'complete', 'no_automatic_production_action': True})
+        return 0
     return stop(['telemetry_ended_without_completion'])
 
 
@@ -296,14 +301,25 @@ def main():
             return supervise(stream_records(sys.stdin.fileno()), baseline, args.stage,
                              args.additional_connections, args.stop_file, emit,
                              expected_samples=args.expected_samples)
-        rows = [json.loads(line) for line in args.input.read_text().splitlines()]
-        rows = [r for r in rows if 'sample_index' in r][-3:]
-        if len(rows) != 3:
-            reasons = ['stability_history_incomplete']
+        stream = [json.loads(line) for line in args.input.read_text().splitlines()]
+        if any(not isinstance(r, dict) or r.get('ok') is False for r in stream):
+            reasons = ['collector_or_telemetry_failure']
+            rows = []
+        elif (not stream or stream[-1].get('collector_completed') is not True
+              or stream[-1].get('baseline_completed') is not True):
+            reasons = ['collector_completion_missing']
+            rows = []
         else:
-            reasons = evaluate(rows[-1], baseline, rows[:-1])
-            if not reasons:
-                reasons = projected_reasons(rows[-1], baseline, args.stage, args.additional_connections)
+            rows = stream[:-1]
+            if (len(rows) < 3 or stream[-1].get('samples') != len(rows)
+                    or any(r.get('sample_index') != i for i, r in enumerate(rows))):
+                reasons = ['collector_sequence_invalid']
+            else:
+                reasons = next((invalid for r in rows if (invalid := validate_sample(r, baseline))), [])
+                if not reasons:
+                    reasons = evaluate(rows[-1], baseline, rows[-3:-1])
+                if not reasons:
+                    reasons = projected_reasons(rows[-1], baseline, args.stage, args.additional_connections)
         if args.stop_file.exists():
             reasons = ['existing_stop_latch']
         if reasons:
