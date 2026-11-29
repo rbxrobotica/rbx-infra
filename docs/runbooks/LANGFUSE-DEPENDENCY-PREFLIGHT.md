@@ -1,9 +1,10 @@
 # Langfuse dependency preflight and jaguar baseline
 
-Status: **prepared, not executed in Kubernetes**. These artifacts add no live
-resources and do not start Langfuse. The baseline below used authorized,
-bounded administrative reads. Production canary creation, fixture creation,
-merge/sync and application startup remain outside that measurement.
+Status: **two authorized client-only Jobs executed; qualification failed;
+temporary resources removed**. Langfuse was not started. The original proposal
+and baseline below remain historical; the later diagnostic window is recorded
+separately. Fixture creation, merge/sync, HBA changes and application startup
+were not performed.
 
 ## Renewed observation and current diagnostic window
 
@@ -27,10 +28,76 @@ These observations still expire for admission after fifteen minutes.
 All three API peers returned ready in the bounded preflight, and the three
 diagnostic artifacts passed server-side dry-run. These are snapshots, not proof
 that the etcd/API incident is resolved. Robson acknowledged a no-conflict window
-until 19:25 BRT. Direct Iteruno acknowledgement remains pending; no diagnostic
-Pod has been created at this checkpoint. Never reuse an expired window or
-admission observation. The operator has not authorized fixture creation or
-application merge/sync through this diagnostic window.
+until 19:25 BRT. Iteruno then acknowledged its own no-conflict window until
+19:31 BRT. Both actual diagnostics ran within the common window; never reuse
+these expired receipts as later admission. The operator did not authorize
+fixture creation or application merge/sync through this diagnostic window.
+
+### Actual sequential results and cleanup
+
+The web Job was created at 19:14:14 BRT. It failed the first PostgreSQL step
+in about 1.2 seconds. Its Job and Pod were confirmed absent at 19:15:27 before
+the worker Job was created at 19:16:07. The worker failed the same step in about
+1.2 seconds. Both clients were the unchanged pinned client-only package, with
+live admission checks and no application/queue/backup entrypoint.
+
+PostgreSQL's existing logs confirmed **no matching HBA entry**, with SSL
+encryption, for the two Langfuse connections from `10.42.1.72` and
+`10.42.1.73`. Jaguar's observed PodCIDR is `10.42.1.0/24`. TLS was enabled
+(minimum TLSv1.2); the Langfuse role could log in, was not expired and had
+CONNECT privilege. Those settings do not establish password correctness, but
+the recorded rejection identifies a missing applicable HBA rule before the
+client could complete its check. ClickHouse and Redis were not reached by
+either fail-fast client; S3 was not reached inside a Pod. They remain unqualified.
+
+The worker Job/Pod and temporary ConfigMap were removed with UID-precondition
+foreground deletion, with cleanup complete by 19:16:54. A final API check found
+no diagnostic resources and a source-hash process check found no owned observer.
+The namespace, Deployment identity/configuration and NetworkPolicies remained
+unchanged. No credentials, HBA rules, firewall settings or running applications
+were modified. Sanitized results and deletion receipts are bound in the evidence.
+
+### Guard failure after cleanup
+
+The runtime guard exited 78 and retained its stop latch at 19:17:13, **after
+all owned diagnostic resources were absent**. A delayed observation at
+19:17:09 followed by one at 19:17:13 produced intervals of 16.18 seconds and
+4.05 seconds; the latter violates the five-second minimum. The next collector
+write encountered the closed reader and the owned collector exited. This is
+not a successful complete watch, even though the local database reads in the
+received samples succeeded. Do not clear the latch or expand the limits to
+make this run green. Investigate observer timing and its fixed-schedule
+catch-up behavior before qualifying a replacement watch.
+
+### Restricted correction proposal, not applied
+
+The existing Langfuse Ansible role adds public node `/32` entries. The repository
+already documents same-host, unsnat'd Pod traffic in
+[the application checklist](ADD-NEW-APPLICATION.md) and
+[the Plausible runbook](PLAUSIBLE-BRINGUP.md). The observed source addresses and
+server rejection are consistent with that documented topology.
+
+Prepare a narrowly scoped candidate for review, after checking current rule
+order and live PodCIDR:
+
+```text
+hostssl langfuse langfuse 10.42.1.0/24 scram-sha-256
+```
+
+This allows only the named database/role over SSL from jaguar's current Pod
+subnet, still requiring a password. It does not isolate namespaces within that
+subnet; dependency credentials and NetworkPolicies remain necessary. The
+[PostgreSQL 16 HBA documentation](https://www.postgresql.org/docs/16/auth-pg-hba-conf.html)
+defines first-match processing and SSL-only records. Do not add broad `all`,
+`trust`, whole-cluster CIDRs or firewall openings to bypass the finding.
+
+Applying or reloading HBA requires a separate exact operation authorization.
+Do not rerun the entire database role for this one-rule repair: it also creates
+roles/databases, sets the password, grants privileges and changes firewall
+rules. Prepare an HBA-only diff with parse validation, a protected rollback
+copy and narrowly scoped reload before repeating the clients. That repeat also
+needs a verified fixture, repaired/qualified telemetry, fresh baseline and a
+new serialized window. No such repair or repeat was executed in this window.
 
 ## Measured baseline
 
@@ -122,7 +189,10 @@ a later authorized window, stop the owned diagnostic, preserve receipts and
 do not advance to sync when a guard trips. Any production recovery action
 requires the operation's own authority.
 
-### Executable guard commands (not run as a live watch in this stage)
+### Executable guard commands
+
+The first authorized live watch is the failed run recorded above. The following
+commands describe the reviewed interface; they do not waive its remaining gates.
 
 Use `policy.py summary RAW.jsonl BASELINE.json` to freeze a new complete
 baseline. For a later authorized diagnostic window, the following commands
@@ -194,8 +264,8 @@ DSNs. Then `prepare.py --output-dir NEW_DIRECTORY --live-contract SNAPSHOT.json
 --expected-namespace-uid FROZEN_UID` checks freshness, completeness, the expected
 web Service, workload/dependency references and NetworkPolicy selector
 equivalence, then writes one immutable script ConfigMap
-and two **separate** Job files locally. It never invokes Kubernetes. Execute
-neither file in this stage; the two profiles must later run sequentially.
+and two **separate** Job files locally. It never invokes Kubernetes. Preparation
+grants no execution authority; an approved window must run the profiles sequentially.
 The explicit `--schema-only` mode used by offline CI needs no cluster snapshot
 and produces **suspended** Jobs. It is not an execution-admitted package.
 
@@ -246,7 +316,7 @@ HEAD does not prove application PUT/DELETE permissions or backup resilience.
 Robson remains the owner of #437 admission. The Iteruno owner retains #438;
 coordination was posted there and sent to the Robson chat. Their source and
 authorization are not modified by this package. No overlapping jaguar operation
-was reported by Robson before the baseline. Host timer metadata did not list a
+was reported by Robson before the original baseline. Host timer metadata did not list a
 PgBackRest timer; listed APT/trim/backup timers had later next-run times. This
 is not proof that backup/recovery coverage is complete.
 

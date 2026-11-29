@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "status": "baseline_renewed_fixture_not_verified_pod_execution_waiting_for_serialized_window",
+  "status": "sequential_pod_diagnostics_executed_failed_hba_cleaned_up_admission_blocked",
   "source_commit": "0fd7e606d0b929503270b27d74be87cba49203ab",
-  "observed_at_utc": "2026-11-29T22:11:20.529429+00:00",
+  "observed_at_utc": "2026-11-29T22:23:43.616973+00:00",
   "baseline": {
     "samples": 31,
     "start_utc": "2026-11-29T22:05:14.586805+00:00",
@@ -451,16 +451,22 @@
   },
   "validation": {
     "server_side_dry_run_objects": 3,
-    "pods_created": 0,
+    "pods_created": 2,
     "langfuse_started": false,
     "merge_or_sync_performed": false,
-    "cleanup_uid_transport_test_passed": true
+    "cleanup_uid_transport_test_passed": true,
+    "jobs_created": 2,
+    "temporary_configmaps_created": 1,
+    "all_owned_resources_removed": true
   },
   "coordination": {
     "robson_window_start_brt": "2026-11-29T19:05:22-03:00",
     "robson_window_end_brt": "2026-11-29T19:25:22-03:00",
     "robson_held": true,
-    "iteruno_direct_ack_received": false
+    "iteruno_direct_ack_received": true,
+    "iteruno_window_start_brt": "2026-11-29T19:11:09-03:00",
+    "iteruno_window_end_brt": "2026-11-29T19:31:09-03:00",
+    "effective_common_window_end_brt": "2026-11-29T19:25:22-03:00"
   },
   "private_receipt_hashes": [
     {
@@ -488,12 +494,80 @@
       "sha256": "f87e9df01e0a712448854b65d642297bcf92881546169d8c9f4c7f1054677151"
     },
     {
+      "basename": "post-window-contract.json",
+      "sha256": "e3ec82d3662f6589eaf6c111ced7bbf3ee11930047a4ed96ae7ba9e1ec018890"
+    },
+    {
       "basename": "robson-window-ack.json",
       "sha256": "b02d3baeacd392f94753060c97931120d944de09a06af2c890d7d1baf0157092"
     },
     {
+      "basename": "iteruno-window-ack.json",
+      "sha256": "8ceed5c2fa247f63522648c7b74ef2956acb5d8fe3c94270e7e43c7b2a387e77"
+    },
+    {
       "basename": "cleanup-transport-test.json",
       "sha256": "47ce0becff28b34fba2fcf327c3dd38983a152f03d84429d06e7264e0d9eb6d9"
+    },
+    {
+      "basename": "admission.py",
+      "sha256": "c9d05b15d0c8dfdfd73d69d5079ea3e72d8a2f039c240a96f4dcd7c177df6702"
+    },
+    {
+      "basename": "watch.raw.jsonl",
+      "sha256": "e637686cd3034769081505289602bb7387cf204d93243b82d12c736b76937c8b"
+    },
+    {
+      "basename": "watch.state.jsonl",
+      "sha256": "a8a3a0893c91824bf19514765bef55541265ff94e85e018961792b57e98b1480"
+    },
+    {
+      "basename": "watch.stop.json",
+      "sha256": "864383ac553975dc97661572f7dc80efd7f552a4d0135a5e44e38def53c729c1"
+    },
+    {
+      "basename": "web-job.yml.created.json",
+      "sha256": "4dc6ba8891f715abcc25c03a8b846fb116fa85eedfea4fdfa67a87a7807735b7"
+    },
+    {
+      "basename": "worker-job.yml.created.json",
+      "sha256": "9b213802a34bcd540485cb25a6674bb450e1807b5024f1c9ae59530c8bb20d1c"
+    },
+    {
+      "basename": "client-config.yml.created.json",
+      "sha256": "e195477a309420049e7c2b0b5218bfbdbd0a65ccbd5146066638b4adf87c51a6"
+    },
+    {
+      "basename": "web-result.json",
+      "sha256": "abecd4574874c413b9384498f06a65c45d2e575e1a432cec57d2dd9dae02b990"
+    },
+    {
+      "basename": "worker-result.json",
+      "sha256": "749accefc64fbe99b398edbfdae572bf28a160a5ddf0916704c6428ec9c927e8"
+    },
+    {
+      "basename": "web-cleanup.json",
+      "sha256": "dce4af48c8a34039fc95f0c987a61eedf1ae51f8de7b0de631a7b928d33fa6fd"
+    },
+    {
+      "basename": "worker-cleanup.json",
+      "sha256": "c73dfd6f8dee2016ced205ba779ca5f30f1bdd456a277999ec39566868b500c4"
+    },
+    {
+      "basename": "config-cleanup.json",
+      "sha256": "161312317ef1c5739a0e8f72bebe16f14bdf2def6e5b696e4159014135094096"
+    },
+    {
+      "basename": "final-cleanup-verification.json",
+      "sha256": "a9957cef60346cf83fdb62bf2b4a08d1aa39b0ea14853244be9cafa1b00b9537"
+    },
+    {
+      "basename": "jaguar-postgres-settings.json",
+      "sha256": "80fcd598cb206d1e34edb3c3f6a6ea64c308d6ed3955a9e48cc5722136a46734"
+    },
+    {
+      "basename": "postgres-hba-refusals.json",
+      "sha256": "00386460df1dfd461af7a7f234e87e34423f67ac01009f0fdeb8415723fca3d7"
     }
   ],
   "prepared_source_hashes": [
@@ -521,5 +595,218 @@
       "path": "scripts/langfuse-preflight/prepare.py",
       "sha256": "293195759a26b8cb002f1142a058e70ec086c475d0a210e0ebf5ca87714aa54b"
     }
+  ],
+  "diagnostics": [
+    {
+      "observed_at_utc": "2026-11-29T22:15:10.751554+00:00",
+      "job": {
+        "kind": "Job",
+        "name": "rbx-langfuse-preflight-web-d8750e4d",
+        "uid": "1d2dba68-16e6-45ec-8ab7-4d28298b1838",
+        "namespace": "langfuse",
+        "created_at_utc": "2026-11-29T22:14:14Z",
+        "manifest_sha256": "747dd9bd3977d88a9d4e18d04a3c2eda92935275d2e24f005050c55c56330cf0",
+        "admission": {
+          "admitted_at_utc": "2026-11-29T22:14:12.922358+00:00",
+          "sample_at_utc": "2026-11-29T22:14:03.119912+00:00",
+          "guard_pid": 3721949,
+          "source": "same reviewed evaluator and fresh live samples",
+          "stage": "partial_dependency_diagnostic_not_application_admission",
+          "s3_fixture_precheck": "unverified_http_404"
+        }
+      },
+      "pod": {
+        "name": "rbx-langfuse-preflight-web-d8750e4d-zcgvc",
+        "uid": "6622e4d1-3ad6-40c3-9a8a-8b51e7009dc1",
+        "node": "jaguar",
+        "phase": "Failed",
+        "ready_service_endpoint_detected": false,
+        "source_identity_verified": true
+      },
+      "client_receipt": {
+        "schema_version": 1,
+        "profile": "web",
+        "passed": false,
+        "results": [
+          {
+            "dependency": "postgresql",
+            "passed": false,
+            "error_class": "postgres_auth_read_or_tls_failed",
+            "elapsed_ms": 1208.973
+          }
+        ],
+        "application_started": false,
+        "queue_consumed": false,
+        "object_written_or_deleted": false,
+        "customer_content_read": false
+      }
+    },
+    {
+      "observed_at_utc": "2026-11-29T22:16:35.450631+00:00",
+      "job": {
+        "kind": "Job",
+        "name": "rbx-langfuse-preflight-worker-d8750e4d",
+        "uid": "2b57725c-a3c9-4ff8-99bb-bc1abcbedd82",
+        "namespace": "langfuse",
+        "created_at_utc": "2026-11-29T22:16:07Z",
+        "manifest_sha256": "de0fa405951140a749602c6128b85b98a626aab797cc30483d8f397d44c3089a",
+        "admission": {
+          "admitted_at_utc": "2026-11-29T22:16:05.755879+00:00",
+          "sample_at_utc": "2026-11-29T22:16:03.493239+00:00",
+          "guard_pid": 3721949,
+          "source": "same reviewed evaluator and fresh live samples",
+          "stage": "partial_dependency_diagnostic_not_application_admission",
+          "s3_fixture_precheck": "unverified_http_404"
+        },
+        "web_cleanup_verified_before_creation": true
+      },
+      "pod": {
+        "name": "rbx-langfuse-preflight-worker-d8750e4d-pbnxf",
+        "uid": "e4ec2def-6519-4934-bc6f-d47f4ce3d16c",
+        "node": "jaguar",
+        "phase": "Failed",
+        "source_identity_verified": true,
+        "host_network": false,
+        "ready_condition": false
+      },
+      "client_receipt": {
+        "schema_version": 1,
+        "profile": "worker",
+        "passed": false,
+        "results": [
+          {
+            "dependency": "postgresql",
+            "passed": false,
+            "error_class": "postgres_auth_read_or_tls_failed",
+            "elapsed_ms": 1164.628
+          }
+        ],
+        "application_started": false,
+        "queue_consumed": false,
+        "object_written_or_deleted": false,
+        "customer_content_read": false
+      }
+    }
+  ],
+  "sequential_cleanup": [
+    {
+      "kind": "Job",
+      "name": "rbx-langfuse-preflight-web-d8750e4d",
+      "uid_precondition": "1d2dba68-16e6-45ec-8ab7-4d28298b1838",
+      "foreground_deletion": true,
+      "job_absent": true,
+      "owned_pods_absent": true,
+      "verified_at_utc": "2026-11-29T22:15:27.443734+00:00"
+    },
+    {
+      "kind": "Job",
+      "name": "rbx-langfuse-preflight-worker-d8750e4d",
+      "uid_precondition": "2b57725c-a3c9-4ff8-99bb-bc1abcbedd82",
+      "foreground_deletion": true,
+      "resource_absent": true,
+      "owned_pods_absent": true,
+      "verified_at_utc": "2026-11-29T22:16:52.256581+00:00"
+    },
+    {
+      "kind": "ConfigMap",
+      "name": "rbx-langfuse-preflight-d8750e4dd605",
+      "uid_precondition": "acfba23c-53e4-49bb-a6b3-080007950112",
+      "foreground_deletion": true,
+      "resource_absent": true,
+      "owned_pods_absent": true,
+      "verified_at_utc": "2026-11-29T22:16:54.592978+00:00"
+    }
+  ],
+  "final_cleanup_verification": {
+    "owned_observer_source_sha256": "1222e8abe1c36f94ad66713ede33df0a3513a6bd25fd076815449530dffcad42",
+    "matching_processes": [],
+    "owned_resources_remaining": [],
+    "diagnostic_pods_remaining": 0,
+    "verified_at_utc": "2026-11-29T22:19:34.123555+00:00"
+  },
+  "postgresql_followup": {
+    "read_only_verified": true,
+    "ssl_enabled": "on",
+    "ssl_min_protocol_version": "TLSv1.2",
+    "server_major": 16,
+    "langfuse_role_can_login": true,
+    "langfuse_role_not_expired": true,
+    "langfuse_has_connect": true,
+    "rollback_completed": true,
+    "configuration_changed": false
+  },
+  "postgresql_hba_rejections": {
+    "scope": "bounded PostgreSQL log tail; categories in diagnostic interval only",
+    "matching_errors": [
+      {
+        "time_utc": "2026-11-29T22:14:28.112000+00:00",
+        "category": "hba_rejected",
+        "source_address": "10.42.1.72",
+        "langfuse_user_and_database": true,
+        "ssl_encryption_reported": true
+      },
+      {
+        "time_utc": "2026-11-29T22:16:11.826000+00:00",
+        "category": "hba_rejected",
+        "source_address": "10.42.1.73",
+        "langfuse_user_and_database": true,
+        "ssl_encryption_reported": true
+      }
+    ],
+    "unparsed_timestamp_lines_not_attributed": 0,
+    "log_files_considered": 1,
+    "raw_lines_exported": false,
+    "production_changes": false,
+    "jaguar_pod_cidrs": [
+      "10.42.1.0/24"
+    ]
+  },
+  "guard_runtime": {
+    "samples_received": 26,
+    "normal_completion": false,
+    "pipeline_exit_code": 78,
+    "latched_stop": {
+      "state": "stop",
+      "latched": true,
+      "reasons": [
+        "sample_cadence_invalid"
+      ],
+      "do_not_advance": true
+    },
+    "latched_at_utc": "2026-11-29T22:17:13.423587+00:00",
+    "latched_after_all_owned_resources_removed": true,
+    "minimum_memory_available_GiB": 21.389,
+    "maximum_client_connections": 106,
+    "cadence_around_stop": [
+      {
+        "sample_index": 22,
+        "recorded_at_utc": "2026-11-29T22:16:53.079667+00:00"
+      },
+      {
+        "sample_index": 23,
+        "recorded_at_utc": "2026-11-29T22:17:09.258850+00:00"
+      },
+      {
+        "sample_index": 24,
+        "recorded_at_utc": "2026-11-29T22:17:13.306250+00:00"
+      }
+    ],
+    "stop_marker_preserved": true,
+    "interpretation": "Invalid sample cadence blocks further admission. No claim of a successful watch; do not clear/rebase during a live test."
+  },
+  "existing_contract_preserved": {
+    "namespace_uid": true,
+    "workload_identities_and_configs": {
+      "web": true,
+      "worker": true
+    },
+    "networkpolicies": true
+  },
+  "remaining_gates": [
+    "Prepare/review a narrowly scoped TLS/SCRAM HBA change for the observed jaguar PodCIDR; do not apply/reload under diagnostic authorization",
+    "Verify or separately authorize creation of the fixed empty S3 fixture",
+    "Investigate observer scheduling/emission jitter and qualify cadence guard before a new watch; preserve current latch",
+    "Repeat sequential dependency qualification in a new authorized serialized window; ClickHouse/Redis remain untested",
+    "Stable control-plane acceptance and explicit merge/sync/startup authority remain separate"
   ]
 }
