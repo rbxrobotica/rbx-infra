@@ -153,13 +153,13 @@ No item below is recorded as executed by this proposal.
    Merge/sync of #437 and any migration execution require direct operator
    authorization in the Robson chat.
 
-### Dependency diagnostic contract (not executed)
+### Dependency diagnostic contract
 
 The [dependency package and measured database baseline](LANGFUSE-DEPENDENCY-PREFLIGHT.md)
-now provide the exact client, pinned existing image, local manifest renderer
-and numerical stop limits. No diagnostic Job has been executed. Fixture
-verification, fresh live admission and explicit execution authority remain
-pending; this document grants none of them.
+provide the exact client, pinned image, local manifest renderer and numerical
+stop limits. Both earlier client Jobs were removed after PostgreSQL rejected
+their TLS connections under the existing HBA policy. The S3 fixture has since
+been created and verified. The restricted HBA correction is pending deployment.
 
 - Run two sequential bounded diagnostic Jobs on jaguar, one exercising each
   component identity. Use namespace `langfuse`, service account `langfuse`,

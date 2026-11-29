@@ -71,6 +71,14 @@ waits at least six seconds after emitting a sample before starting the next
 read. This prevents a delayed sample from causing a catch-up burst. The guard's
 five- to twenty-second cadence and silence limits are unchanged.
 
+The regression reproduces the 16.18-second delay and measures 6.08 seconds
+to the next observation. A new read-only baseline on jaguar completed all 31
+samples, followed by a seven-sample live guard run from 19:41:20 to 19:42:20
+BRT. The guard reached `complete` with 9.781–10.222 seconds between observations
+and no new stop latch. The original latch remains preserved, and no diagnostic
+Pod was created in the follow-up. See the
+[remediation receipts](../infra/evidence/langfuse-remediation-20261129.json).
+
 ### Restricted correction proposal, not applied
 
 The existing Langfuse Ansible role adds public node `/32` entries. The repository

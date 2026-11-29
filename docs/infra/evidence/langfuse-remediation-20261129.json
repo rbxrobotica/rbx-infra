@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "status": "hba_prepared_fixture_verified_cadence_validated",
+  "executable_source_commit": "55827ab673355d1931c1b33189f956f866ecfdba",
+  "hba": {
+    "ready_for_review": true,
+    "rule": "hostssl langfuse langfuse 10.42.1.0/24 scram-sha-256",
+    "rule_count_before": 92,
+    "current_sha256": "b33a3388cbc1e074b930e1f113cdef4ea547c2ba98d3a08e8a7b3b4a6254f11f",
+    "candidate_sha256": "d2af392fa8d98b412f15e09d6cc72c12bbc36bd5c08d014784151a310ccb9a4d",
+    "candidate_bytes_added": 53,
+    "existing_bytes_preserved": true,
+    "preceding_rule_numbers_that_may_match": [],
+    "hba_modified": false,
+    "reload_requested": false,
+    "isolated_parser": {
+      "postgres_major": 16,
+      "server_ssl": "on",
+      "parse_errors": 0,
+      "exact_rule_count": 1
+    }
+  },
+  "s3_fixture": {
+    "initial_head_http_status": 404,
+    "initial_put_http_status": 404,
+    "initial_bucket_location_result": {
+      "http_status": 404,
+      "curl_exit": 0,
+      "error_code": "NoSuchBucket"
+    },
+    "started_at_utc": "2026-11-29T22:39:05.654920+00:00",
+    "region": "eu2",
+    "bucket": "rbx-langfuse",
+    "key": "_rbx-infra-preflight/readonly-empty-v1",
+    "bucket_create_attempted": true,
+    "fixture_put_attempted": true,
+    "verified_empty": true,
+    "bucket_location_before": {
+      "http_status": 404,
+      "curl_exit": 0,
+      "error_code": "NoSuchBucket"
+    },
+    "bucket_create": {
+      "http_status": 200,
+      "curl_exit": 0,
+      "error_code": null
+    },
+    "bucket_acl": {
+      "http_status": 200,
+      "curl_exit": 0,
+      "error_code": null
+    },
+    "owner_only_acl": true,
+    "bucket_location_after": {
+      "http_status": 200,
+      "curl_exit": 0,
+      "error_code": null
+    },
+    "bucket_policy": {
+      "http_status": 404,
+      "curl_exit": 0,
+      "error_code": "NoSuchBucketPolicy"
+    },
+    "fixture_head_before": {
+      "http_status": 404,
+      "content_length_zero": false
+    },
+    "fixture_put": {
+      "curl_exit": 0,
+      "http_status": 200
+    },
+    "fixture_head_after": {
+      "http_status": 200,
+      "content_length_zero": true
+    },
+    "finished_at_utc": "2026-11-29T22:39:13.056787+00:00",
+    "anonymous_head_http_status": 401,
+    "anonymous_read_denied": true
+  },
+  "cadence": {
+    "fresh_baseline": {
+      "samples": 31,
+      "start_utc": "2026-11-29T22:36:14.456766+00:00",
+      "end_utc": "2026-11-29T22:41:14.441427+00:00",
+      "min_interval_seconds": 9.52,
+      "max_interval_seconds": 10.483
+    },
+    "live_guard_watch": {
+      "samples": 7,
+      "start_utc": "2026-11-29T22:41:20.712250+00:00",
+      "end_utc": "2026-11-29T22:42:20.681550+00:00",
+      "min_interval_seconds": 9.781,
+      "max_interval_seconds": 10.222
+    },
+    "guard_states": [
+      "hold",
+      "hold",
+      "ready",
+      "watching",
+      "watching",
+      "watching",
+      "watching",
+      "complete"
+    ],
+    "exit_code": 0,
+    "stop_latch_created": false,
+    "original_latch_preserved": true,
+    "existing_limits_preserved": true,
+    "late_sample_regression_seconds": [
+      16.18,
+      6.08
+    ],
+    "diagnostic_pods_created": 0
+  },
+  "coordination": {
+    "robson_receipt": "robson-coordination.json",
+    "robson_review_received": true,
+    "iteruno_ack_received": false,
+    "runtime_window_booked": false
+  },
+  "production_operations": {
+    "hba_applied": false,
+    "hba_reloaded": false,
+    "langfuse_started": false,
+    "merge_or_sync": false,
+    "additional_storage_contracted": false
+  },
+  "private_receipt_hashes": [
+    {
+      "basename": "s3-fixture.json",
+      "sha256": "ad6b59ce24de796316e557d54d76202ea3a38bca72b696673eb8e00b561fa8fc"
+    },
+    {
+      "basename": "s3-route.json",
+      "sha256": "5826e193ed0bc7c4519b858993efd62776e6258570e691f11426176773bf9bd0"
+    },
+    {
+      "basename": "s3-private-fixture.json",
+      "sha256": "565129710c2f57e6d505251c2770f84c9a1b04e12f72e7019a2c61470aee669e"
+    },
+    {
+      "basename": "s3-anonymous-verification.json",
+      "sha256": "e367c223b417b9d94c35b25500688b2c457f169bc869b090cec686d3f1c278c8"
+    },
+    {
+      "basename": "hba-preview.json",
+      "sha256": "9949830a5dfe8d15135efc103b814f99097a344b42010fc8fe158cd4d92e74d8"
+    },
+    {
+      "basename": "hba-postgres16-fixture.json",
+      "sha256": "eaa3e83701b7ba19a6141a66791b0d6ed514d8a7589824fb500c966e763c416e"
+    },
+    {
+      "basename": "cadence-baseline.raw.jsonl",
+      "sha256": "7246b394cd84c8d3399eeff73d61dd6bf19e1bd10aa7e125873630fcb3b6ac4d"
+    },
+    {
+      "basename": "cadence-guard-baseline.json",
+      "sha256": "fea855229ec6898504960e974af0b8b7bdcde9d2a22e3da96eb805790b70af5d"
+    },
+    {
+      "basename": "cadence-watch.raw.jsonl",
+      "sha256": "a2dcc12ad372d53e2be8a2768f0d6222e9c93740a4c2678b36064bcd7ee00310"
+    },
+    {
+      "basename": "cadence-watch.state.jsonl",
+      "sha256": "65da6718a8a17ef70b480096fbfdd254fbe8ad7357eb85f4287991c0453d5495"
+    },
+    {
+      "basename": "robson-coordination.json",
+      "sha256": "a646e932e4dacd105961fcce93fcafff3dfe43ec6d0e210e43155e2cdcc68c09"
+    },
+    {
+      "basename": "robson-review.json",
+      "sha256": "e4254edf42c35cb97be9d63fe1dc9609ee089c865bf1eba3a513241a9ef59a9d"
+    }
+  ]
+}
