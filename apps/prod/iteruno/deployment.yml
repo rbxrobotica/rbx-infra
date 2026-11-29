@@ -29,22 +29,23 @@ spec:
         app.kubernetes.io/name: iteruno
     spec:
       automountServiceAccountToken: false
-      # Where the two pods run, by decision of the operator on 2026-11-29: not
-      # on altaica, and one of them on the pilot node. ADR-0010 asks stateless
-      # workloads to opt in to that node with this toleration, and this site
-      # keeps no data: its only volume is an emptyDir. What led to keeping the
-      # site off altaica is recorded outside this repository. Without the
-      # toleration the only node left would be tiger, because the other three
-      # carry taints that this pod does not tolerate.
+      # Where the two pods run, by decision of the operator on 2026-11-29: on
+      # tiger and on the pilot node, bengal, and no longer on altaica. What led
+      # to it is recorded outside this repository. ADR-0010, which is accepted
+      # conditionally, has stateless workloads opt in to the pilot node with
+      # this toleration, and this site keeps no data: its only volume is an
+      # emptyDir. The two nodes are named, so a change of taints elsewhere in
+      # the cluster does not change where this site runs.
       #
       # The spread is a hard constraint and not the anti-affinity preference of
-      # the sibling manifests, because a preference can be outweighed and the
-      # placement to avoid is both pods on the pilot node. With nodeTaintsPolicy
-      # Honor only the nodes this pod may use are counted. While tiger and the
-      # pilot node are both schedulable, each holds one pod. When one of them
-      # is cordoned, not ready or gone, both pods may run on the other instead
-      # of one staying Pending. Nothing moves a pod back afterwards: the next
-      # roll does.
+      # the sibling manifests, because a preference can be outweighed. While
+      # both nodes can take a pod, each holds one. The count leaves out a node
+      # that carries a taint this pod does not tolerate, which is how
+      # Kubernetes marks a node once it has seen it cordoned or not ready. A
+      # pod scheduled then may share the other node, if that node has room. A
+      # node that stays in the count and cannot take the pod for another
+      # reason, no room for instance, leaves that pod Pending even with room on
+      # the other. Nothing moves a pod back afterwards: the next roll does.
       #
       # These rules act when a pod is scheduled. They do not move a running pod;
       # the roll that this change causes does. None of this was exercised in
@@ -55,9 +56,10 @@ spec:
             nodeSelectorTerms:
               - matchExpressions:
                   - key: kubernetes.io/hostname
-                    operator: NotIn
+                    operator: In
                     values:
-                      - altaica
+                      - tiger
+                      - bengal
       tolerations:
         - key: rbx.io/os-pilot
           operator: Equal
