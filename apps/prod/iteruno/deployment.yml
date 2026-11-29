@@ -29,6 +29,49 @@ spec:
         app.kubernetes.io/name: iteruno
     spec:
       automountServiceAccountToken: false
+      # Where the two pods run, by decision of the operator on 2026-11-29: not
+      # on altaica, and one of them on the pilot node. ADR-0010 asks stateless
+      # workloads to opt in to that node with this toleration, and this site
+      # keeps no data: its only volume is an emptyDir. What led to keeping the
+      # site off altaica is recorded outside this repository. Without the
+      # toleration the only node left would be tiger, because the other three
+      # carry taints that this pod does not tolerate.
+      #
+      # The spread is a hard constraint and not the anti-affinity preference of
+      # the sibling manifests, because a preference can be outweighed and the
+      # placement to avoid is both pods on the pilot node. With nodeTaintsPolicy
+      # Honor only the nodes this pod may use are counted. While tiger and the
+      # pilot node are both schedulable, each holds one pod. When one of them
+      # is cordoned, not ready or gone, both pods may run on the other instead
+      # of one staying Pending. Nothing moves a pod back afterwards: the next
+      # roll does.
+      #
+      # These rules act when a pod is scheduled. They do not move a running pod;
+      # the roll that this change causes does. None of this was exercised in
+      # this cluster before that roll.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values:
+                      - altaica
+      tolerations:
+        - key: rbx.io/os-pilot
+          operator: Equal
+          value: ubuntu-2604
+          effect: NoSchedule
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: iteruno
       imagePullSecrets:
         - name: ghcr-pull-secret
       securityContext:
