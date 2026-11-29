@@ -12,7 +12,7 @@ tests:
     values: 300+0x10
   - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
     values: 0+0.01x10
-  - series: apiserver_request_total{instance="node-a",code="500",verb="GET"}
+  - series: apiserver_request_total{instance="node-a:6443",code="500",verb="GET"}
     values: 0+0x10
   alert_rule_test:
   - eval_time: 8m
@@ -33,7 +33,7 @@ tests:
     values: 50+0x10
   - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
     values: 0+6x10
-  - series: apiserver_request_total{instance="node-a",code="500",verb="GET"}
+  - series: apiserver_request_total{instance="node-a:6443",code="500",verb="GET"}
     values: 0+1x10
   alert_rule_test:
   - eval_time: 8m
@@ -58,15 +58,16 @@ tests:
         summary: Node node-a is stalled on memory
         description: All non-idle tasks have waited on memory for over 5% of the observed interval. Correlate refaults,
           available memory and API latency.
-  - eval_time: 8m
+  - &id001
+    eval_time: 8m
     alertname: RBXControlPlaneAPIServerErrors
     exp_alerts:
     - exp_labels:
-        instance: node-a
+        instance: node-a:6443
         severity: critical
         rbx_workstream: infra
       exp_annotations:
-        summary: Kubernetes API node-a returned server errors
+        summary: Kubernetes API node-a:6443 returned server errors
         description: Hold application rollouts and inspect each API endpoint and host pressure. A Ready node alone
           does not clear this alert.
 - name: brief memory dip and old API errors resolve
@@ -78,7 +79,7 @@ tests:
     values: 50 300+0x9
   - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
     values: 0+0.01x10
-  - series: apiserver_request_total{instance="node-a",code="500",verb="GET"}
+  - series: apiserver_request_total{instance="node-a:6443",code="500",verb="GET"}
     values: 0 1+0x9
   alert_rule_test:
   - eval_time: 8m
@@ -87,6 +88,26 @@ tests:
   - eval_time: 8m
     alertname: RBXNodeMemoryStallHigh
     exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts: []
+- name: duplicate kubelet scrape creates only one canonical API alert
+  interval: 1m
+  input_series:
+  - series: apiserver_request_total{instance="node-a:6443",code="500",verb="GET"}
+    values: 0+1x10
+  - series: apiserver_request_total{instance="node-a:10250",code="500",verb="GET"}
+    values: 0+1x10
+  alert_rule_test:
+  - *id001
+- name: noncanonical scrape alone does not create a duplicate API alert
+  interval: 1m
+  input_series:
+  - series: apiserver_request_total{instance="node-a:6443",code="500",verb="GET"}
+    values: 0+0x10
+  - series: apiserver_request_total{instance="node-a:10250",code="500",verb="GET"}
+    values: 0+1x10
+  alert_rule_test:
   - eval_time: 8m
     alertname: RBXControlPlaneAPIServerErrors
     exp_alerts: []

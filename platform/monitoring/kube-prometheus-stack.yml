@@ -939,7 +939,9 @@ spec:
                       summary: Node {{ $labels.instance }} is stalled on memory
                       description: All non-idle tasks have waited on memory for over 5% of the observed interval. Correlate refaults, available memory and API latency.
                   - alert: RBXControlPlaneAPIServerErrors
-                    expr: sum by (instance) (increase(apiserver_request_total{code=~"5.."}[5m])) > 0
+                    # k3s also exposes this family on kubelet :10250. Use the
+                    # observed canonical API scrape to avoid duplicate pages.
+                    expr: sum by (instance) (increase(apiserver_request_total{instance=~".*:6443",code=~"5.."}[5m])) > 0
                     for: 1m
                     labels:
                       severity: critical

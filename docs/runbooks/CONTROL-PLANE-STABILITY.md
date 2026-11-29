@@ -85,10 +85,20 @@ Jaguar also hosts production databases outside Kubernetes. Its apparently
 large Allocatable is not a budget for filling it with Pods. The sampled free
 RAM includes the current host workload, but does not establish database peaks
 or N-1 capacity. A 24-hour minimum-memory query by nodename returned no series;
-it is not evidence of 24-hour headroom. Keep at least 8 GiB available as an
-initial RBX admission/abort margin for this mitigation, recheck the database
-owner's budget, account for overlapping backup work, and observe database
-latency and host pressure before and during any later authorized rollout.
+it is not evidence of 24-hour headroom. Preserve at least 8 GiB **after the peak
+incremental stage load**, not merely before startup. Subtract the new pods'
+combined memory limits (2.5 GiB), any simultaneous diagnostic client limit and
+any incremental backup peak before comparing projected available RAM to 8 GiB.
+The two Deployments alone therefore require at least 10.5 GiB available before
+starting. With one 128 MiB client and an additional 512 MiB backup peak, require
+at least 11.125 GiB. Avoid double-counting a peak already present in the host
+baseline. Recheck this against the database owner's actual budget and preserve
+the 8 GiB observed margin during execution as well.
+
+Before admission, record the database's baseline latency and the database
+owner's numerical abort thresholds for latency, CPU and I/O pressure. An
+unfilled threshold or missing metric blocks the window; this proposal does
+not invent a safe latency budget for all databases from one host snapshot.
 
 Moving these unrequested processes may relieve about 1 GiB of physical
 pressure on altaica. It does **not** free declared requests there. It does not
@@ -108,15 +118,17 @@ No item below is recorded as executed by this proposal.
    auto-sync, so **merging can apply those rules**. Langfuse remains manual-sync.
 2. Recheck jaguar Ready, the exact taint, host headroom/pressure, current Pod and
    host workloads, backup concurrency and the external database budget. Abort
-   on unavailable metrics, new pressure, less than 8 GiB available or a conflict
-   with another maintenance operation. Do not automatically use bengal or tiger
-   as a fallback.
+   if projected post-peak available RAM is below 8 GiB, observed RAM crosses
+   that margin, agreed database/pressure thresholds are exceeded, telemetry is
+   missing, or another maintenance operation conflicts. Do not automatically
+   use bengal or tiger as a fallback.
 3. Qualify DNS, network policy and access from the intended jaguar Pod network
    to PostgreSQL, ClickHouse, Redis and object storage using the existing
    application identities. Host TCP success alone is not authenticated Pod
    access. Repository HBA intent includes k3s agents, but is not proof of live
    HBA rules or of application access. Creating a canary is a production change
-   and needs its own explicit authorization.
+   and needs its own explicit authorization. Use the diagnostic contract below,
+   not the web entrypoint or a running Langfuse worker.
 4. Require the operator's exact merge/sync authorization. Keep resources,
    image versions and dependency manifests frozen. A normal web startup can
    run its existing initialization: do not treat a relocation as a guarantee
@@ -141,6 +153,68 @@ No item below is recorded as executed by this proposal.
    Merge/sync of #437 and any migration execution require direct operator
    authorization in the Robson chat.
 
+### Dependency diagnostic contract (not executed)
+
+Before requesting a canary operation, prepare and review its exact client image
+digest, command/script, manifest, fixture object reference and sanitized receipt
+schema. These are still pending; the document is not an executable canary.
+
+- Run two sequential bounded diagnostic Jobs on jaguar, one exercising each
+  component identity. Use namespace `langfuse`, service account `langfuse`,
+  `automountServiceAccountToken: false`, the exact analytics toleration and no
+  PVC. Each client requests 50m/64 MiB and is limited to 200m/128 MiB, with
+  `activeDeadlineSeconds: 120`, `backoffLimit: 0` and `restartPolicy: Never`.
+  Budget that limit in the peak calculation whenever a client overlaps another
+  step. Use a reviewed client-only command, never the application entrypoint.
+- The observed policy labels are `app.kubernetes.io/name=langfuse`,
+  `app.kubernetes.io/instance=langfuse`, `app.kubernetes.io/component=web|worker`
+  and `app=web|worker`. Recheck live NetworkPolicies and selectors before using
+  them. A web-labelled client also matches the real web Service: keep it
+  permanently unready with a custom readiness gate that has no Ready=True
+  condition, and verify no matching Service publishes unready addresses. Abort
+  if it could receive application traffic. Job ownership must prevent existing
+  ReplicaSets from adopting the diagnostic Pod.
+- Reference only existing dependency keys: `langfuse-postgresql-auth/password`,
+  `langfuse-clickhouse-auth/password`, `langfuse-redis-auth/password`, and
+  `langfuse-s3-auth/{accessKeyId,secretAccessKey}`. Do not mount core encryption,
+  SALT or NextAuth keys, export values, grant new database privileges or broaden
+  network rules. Existing dependency credentials are not newly restricted by
+  this proposal; the reviewed command must be strictly read-only.
+- Connect with the intended database/user, execute a read-only transaction with
+  `SELECT 1` and `ROLLBACK`; authenticate to ClickHouse for read-only `SELECT 1`,
+  Redis for `PING`, and object storage for `HEAD` of a preapproved non-sensitive
+  existing test object. Do not fetch document content, consume queues, write
+  objects or initialize schemas. Preserve existing TLS verification; do not
+  change authentication/TLS policy to pass a probe.
+- Report only status, duration, sanitized error class and source bindings.
+  Abort on authorization failures or pressure/latency thresholds. Remove and
+  verify removal of the owned diagnostic Jobs/Pods before the deployment stage;
+  do not delete application resources or credentials. Keep diagnostic and real
+  application-startup receipts separate.
+
+### Joint budget for Robson and Iteruno
+
+At 17:21 BRT, tiger had 470m CPU / 1,847 MiB free by declared requests, with
+one existing Iteruno replica already counted. Conservatively budget 350m /
+576 MiB for Robson's hook plus a possible replacement daemon, and 20m / 24 MiB
+for one additional Iteruno replica or terminating overlap. That leaves **100m /
+1,247 MiB**. These are not scheduler reservations or a physical CPU guarantee.
+The CPU margin is narrow and is not a qualified permanent operating model.
+
+Keep #437 (Robson), #438 (Iteruno) and this mitigation separate. Iteruno's
+`maxSurge: 0` / `maxUnavailable: 1` avoids requesting a third desired replica,
+but terminating overlap and node-failure placement still need accounting.
+With both eligible nodes, #438 is intended to spread across tiger and bengal;
+it does not qualify bengal for arbitrary production workloads. Do not assume
+cordon alone removes a topology-spread domain without testing that mode.
+
+Langfuse's two proposed placements add nothing to tiger's budget. First qualify
+the pressure mitigation and API/Argo comparison stability, then serialize each
+authorized application rollout, refreshing the shared budget between them.
+Concurrent changes invalidate attributing an improvement solely to Langfuse.
+The Iteruno owner retains its worktree and authorization; this front changes
+no Iteruno manifests and does not override another chat's authority.
+
 Rollback requires its own authorized GitOps change. Check capacity before
 reverting a node selector: blindly returning both components to altaica can
 restore the original pressure. Preserve all PVCs, application credentials and
@@ -153,9 +227,11 @@ actual controller state before deciding what to do.
 Keep the existing 15% memory warning. The proposed monitoring change adds a
 10% memory critical alert (two minutes), full memory PSI above 5% over five
 minutes (one minute pending), and fresh API 5xx errors (one minute pending).
-Node-exporter pressure metrics were observed on all five nodes. Synthetic
-promtool cases cover healthy inputs, sustained faults and recovery after a
-short memory dip/old API errors. No fault was injected into production.
+Node-exporter pressure metrics were observed on all five nodes. API errors use
+the observed `:6443` scrape, excluding the duplicate family exposed on `:10250`.
+Validate that canonical coverage still includes all three servers before
+accepting alerts. Synthetic promtool cases cover healthy inputs, sustained
+faults, recovery and duplicated scrapes. No fault was injected into production.
 
 The repository's container test launcher was blocked by local rootless
 `newuidmap` permissions. Equivalent extraction, rule checks and tests passed

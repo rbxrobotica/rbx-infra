@@ -1026,7 +1026,7 @@
     "promtool_version": "3.0.1",
     "promtool_official_archive_sha256": "43f6f228ef59e0c2f6994e489c5c76c6671553eaa99ded0aea1cd31366222916",
     "prometheus_rule_checks_passed": true,
-    "new_synthetic_alert_cases_passed": 3,
+    "new_synthetic_alert_cases_passed": 5,
     "existing_prometheus_rule_tests_passed": true,
     "podman_launcher_result": "blocked_by_newuidmap_without_runtime_changes",
     "native_promtool_equivalent_result": "passed",
@@ -1039,7 +1039,7 @@
       },
       {
         "path": "platform/monitoring/kube-prometheus-stack.yml",
-        "sha256": "2afcd8a908e0fe5dfdf8cafb14b9c029c38560bec52cca5cd8435e94460127fb"
+        "sha256": "ddb0f0fd13fbfe84903fb12de3906b4f8b5f3076420c710c5d141e64a1cee36e"
       },
       {
         "path": "scripts/validate-langfuse-placement.py",
@@ -1047,7 +1047,153 @@
       },
       {
         "path": "scripts/tests/prometheus-rules/infra-pressure.test.yml",
-        "sha256": "8320885aefaf520d8d1850a515fa67b0fcedfe622aa3cc5c87c74462ae3040eb"
+        "sha256": "cbe8545e32f467d2cf45366affe98c506cc39e3cd93519b07d2663bbd7e15311"
+      }
+    ]
+  },
+  "joint_scheduling_budget": {
+    "recorded_at_utc": "2026-11-29T20:21:34.795076+00:00",
+    "scope": "read-only scheduler requests, not a reservation or host-health proof",
+    "nodes": [
+      {
+        "node": "altaica",
+        "active_pods": 50,
+        "allocated_cpu_m": 3940.0,
+        "allocated_memory_MiB": 7900.0,
+        "free_cpu_m": 60.0,
+        "free_memory_MiB": 41.1875,
+        "ready": true,
+        "taints": [],
+        "iteruno_replica_count": 1
+      },
+      {
+        "node": "bengal",
+        "active_pods": 3,
+        "allocated_cpu_m": 30.0,
+        "allocated_memory_MiB": 96.0,
+        "free_cpu_m": 3970.0,
+        "free_memory_MiB": 7839.98046875,
+        "ready": true,
+        "taints": [
+          {
+            "effect": "NoSchedule",
+            "key": "rbx.io/os-pilot",
+            "value": "ubuntu-2604"
+          }
+        ],
+        "iteruno_replica_count": 0
+      },
+      {
+        "node": "jaguar",
+        "active_pods": 3,
+        "allocated_cpu_m": 460.0,
+        "allocated_memory_MiB": 1568.0,
+        "free_cpu_m": 7540.0,
+        "free_memory_MiB": 22463.8046875,
+        "ready": true,
+        "taints": [
+          {
+            "effect": "NoSchedule",
+            "key": "robson.io/dedicated",
+            "value": "analytics"
+          }
+        ],
+        "iteruno_replica_count": 0
+      },
+      {
+        "node": "sumatrae",
+        "active_pods": 15,
+        "allocated_cpu_m": 1090.0,
+        "allocated_memory_MiB": 4416.0,
+        "free_cpu_m": 2160.0,
+        "free_memory_MiB": 465.18359375,
+        "ready": true,
+        "taints": [
+          {
+            "effect": "NoSchedule",
+            "key": "rbx.io/maintenance",
+            "value": "stabilization"
+          }
+        ],
+        "iteruno_replica_count": 0
+      },
+      {
+        "node": "tiger",
+        "active_pods": 63,
+        "allocated_cpu_m": 3530.0,
+        "allocated_memory_MiB": 6094.0,
+        "free_cpu_m": 470.0,
+        "free_memory_MiB": 1847.1796875,
+        "ready": true,
+        "taints": [],
+        "iteruno_replica_count": 1
+      }
+    ],
+    "conservative_tiger_budget": {
+      "hook_and_future_daemon_cpu_m": 350,
+      "hook_and_future_daemon_memory_MiB": 576,
+      "one_additional_iteruno_cpu_m": 20,
+      "one_additional_iteruno_memory_MiB": 24,
+      "remaining_cpu_m": 100.0,
+      "remaining_memory_MiB": 1247.1796875,
+      "counts_existing_tiger_iteruno_in_current_allocations": true
+    },
+    "jaguar_after_langfuse_requests": {
+      "free_cpu_m": 7140.0,
+      "free_memory_MiB": 21055.8046875,
+      "host_database_usage_not_in_scheduler_requests": true
+    }
+  },
+  "operational_review": {
+    "reviewed_commit": "73962132ef2bbf6b34c980148edcf50747c560ad",
+    "review_sha256": "dfe77cc2304bb27bbfecc320fee37af7be7669e914096d9e9f9dcd04dfe26f9b",
+    "scope": "read-only operational review by Robson coordinator; not production authorization",
+    "findings_addressed_in_candidate": [
+      "Preserve 8GiB after projected peak plus diagnostic/backup overlap",
+      "Specify client-only dependency qualification and traffic/credential boundaries",
+      "Select observed canonical :6443 API scrape and test duplicate :10250 series"
+    ],
+    "not_claiming_independent_review_of_later_commit": true
+  },
+  "duplicate_api_scrape_evidence": {
+    "observed_utc": "2026-11-29T18:57:44.989839+00:00",
+    "query": "sum by (instance, code) (increase(apiserver_request_total{code=~\"50[034]\"}[15m]))",
+    "scrapes": [
+      {
+        "node": "tiger",
+        "scrape_port": 6443,
+        "status": "500",
+        "counter_increase": 3.1
+      },
+      {
+        "node": "tiger",
+        "scrape_port": 10250,
+        "status": "500",
+        "counter_increase": 3.1
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 6443,
+        "status": "500",
+        "counter_increase": 45.51
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 10250,
+        "status": "500",
+        "counter_increase": 45.52
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 10250,
+        "status": "504",
+        "counter_increase": 14.48
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 6443,
+        "status": "504",
+        "counter_increase": 14.48
       }
     ]
   }
