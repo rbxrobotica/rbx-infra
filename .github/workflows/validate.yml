@@ -99,7 +99,7 @@ jobs:
 
       - name: Validate prepared dependency diagnostics without applying them
         run: |
-          python3 -B scripts/langfuse-preflight/prepare.py --output-dir "$RUNNER_TEMP/langfuse-preflight"
+          python3 -B scripts/langfuse-preflight/prepare.py --schema-only --output-dir "$RUNNER_TEMP/langfuse-preflight"
           kubeconform -strict -summary "$RUNNER_TEMP/langfuse-preflight/"*.yml
 
       - name: Validate Kubernetes manifests

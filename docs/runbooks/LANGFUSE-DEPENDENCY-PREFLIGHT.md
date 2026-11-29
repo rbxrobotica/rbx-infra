@@ -85,7 +85,7 @@ the host and keep the 8 GiB margin throughout.
 One sequential diagnostic adds at most one PostgreSQL connection. For real
 application startup, count configured web/worker pools and old/new overlap
 before sync: with a measured maximum of 91, the sustained guard leaves only
-59 additional connections. The current four Langfuse backends do not prove
+59 connections up to the stop line (so admission must stay below that). The current four Langfuse backends do not prove
 its maximum pool demand. Unknown peak pool demand blocks application startup;
 do not infer it from idle connection counts.
 
@@ -95,13 +95,68 @@ a later authorized window, stop the owned diagnostic, preserve receipts and
 do not advance to sync when a guard trips. Any production recovery action
 requires the operation's own authority.
 
+### Executable guard commands (not run as a live watch in this stage)
+
+Use `policy.py summary RAW.jsonl BASELINE.json` to freeze a new complete
+baseline. For a later authorized diagnostic window, the following commands
+connect the same bounded observer to the guard. They only perform host/database
+reads and write local receipts; they never create Jobs or change applications.
+Run from the checked repository root, keep these private paths on the primary
+SSD and use a new stop-file path per reviewed window:
+
+```bash
+set -o pipefail
+python3 -I -B scripts/langfuse-preflight/collect.py --samples 31 \
+  --output /PRIVATE/diagnostic-window.raw.jsonl |
+  python3 -I -B scripts/langfuse-preflight/policy.py watch \
+    --baseline /PRIVATE/BASELINE.json --stage diagnostic \
+    --additional-connections 1 --expected-samples 31 \
+    --stop-file /PRIVATE/diagnostic-window.stop.json
+```
+
+The collector uses only the established strict-host-key SSH route through
+ThinkCentre to jaguar. The observer initializes CPU/disk deltas before its
+first emitted sample. A known idle disk has null await and zero read/write
+counters; an absent/invalid metric is not treated as an idle disk.
+
+The reader validates **every** retained sample, including server identity,
+finite/ranged values and cadence. Before the first `ready`, it subtracts the
+declared stage peak and connection increment. `diagnostic` budgets 128 MiB plus
+the 512 MiB backup increment; `deployment` also budgets the 2,560 MiB application
+peak and requires the explicitly established pool increment. A deployment with
+only 8.1 GiB before startup is rejected even though it is above the runtime
+8 GiB floor.
+
+`ready` is a twenty-second admission observation, not a reservation or execution
+authorization. Start no stage from an expired ready observation. After admission,
+the watcher uses actual runtime margins rather than subtracting the full peak
+again. A new stage needs a fresh check; use `policy.py check --baseline ...
+--input RECENT.jsonl --stage ... --additional-connections ... --stop-file ...`
+with the same three fresh/cadenced observations immediately before it.
+
+A failed probe, invalid history, stream silence over twenty seconds, missing
+completion, projected-budget failure or threshold breach creates the local
+stop marker and exits **78**. The marker is never cleared automatically and an
+existing marker blocks reuse. A normal completion must match the declared
+sample count. Interrupting/killing the guard or a nonzero collector/reader exit
+is not a successful watch. Do not start a later stage after guard completion;
+start a new reviewed watch with current admission data instead.
+
 ## Exact diagnostic package
 
 Sources are in [`scripts/langfuse-preflight`](../../scripts/langfuse-preflight/).
-`prepare.py --output-dir NEW_DIRECTORY --live-contract SNAPSHOT.json` checks
-the observed service account and matching Service selectors, then writes one immutable script ConfigMap
+`snapshot.py --kubeconfig CONFIG --output SNAPSHOT.json` performs bounded raw
+API GETs, preserving server list versions/completeness rather than an aggregated
+kubectl List. It saves namespace UID, current workload identities/routes and
+selectors, and native NetworkPolicies; it does not fetch Secret values or save
+DSNs. Then `prepare.py --output-dir NEW_DIRECTORY --live-contract SNAPSHOT.json
+--expected-namespace-uid FROZEN_UID` checks freshness, completeness, the expected
+web Service, workload/dependency references and NetworkPolicy selector
+equivalence, then writes one immutable script ConfigMap
 and two **separate** Job files locally. It never invokes Kubernetes. Execute
 neither file in this stage; the two profiles must later run sequentially.
+The explicit `--schema-only` mode used by offline CI needs no cluster snapshot
+and produces **suspended** Jobs. It is not an execution-admitted package.
 
 - Image: the existing `ghcr.io/rbxrobotica/comms-backup` artifact pinned to
   `sha256:3f5ddf6636672be688670d9fe9361697cd73a24775c264f02a30e51f96297248`.

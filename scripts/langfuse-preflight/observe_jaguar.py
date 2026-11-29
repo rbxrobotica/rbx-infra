@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded root-side observer; socket catalog reads run as postgres, no user data."""
 from datetime import datetime, timezone
+import argparse
 import json
 import os
 from pathlib import Path
@@ -114,9 +115,15 @@ def sample(previous=None):
 def main():
     if os.geteuid() != 0:
         raise SystemExit('Run through the reviewed administrative route')
-    previous = None
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--samples', type=int, default=31)
+    args = parser.parse_args()
+    if not 4 <= args.samples <= 91:
+        raise ValueError('sample_count_out_of_bounds')
+    previous = host()
+    time.sleep(1)
     started = time.monotonic()
-    for index in range(31):
+    for index in range(args.samples):
         if index:
             delay = started+index*10-time.monotonic()
             if delay > 0:
@@ -130,7 +137,7 @@ def main():
             print(json.dumps({'ok': False, 'stage': 'baseline_admission',
                               'error_type': 'HostMemoryBelowGuard'}), flush=True)
             return 1
-    print(json.dumps({'baseline_completed': True, 'samples': 31,
+    print(json.dumps({'baseline_completed': True, 'samples': args.samples,
                       'elapsed_seconds': round(time.monotonic()-started, 3),
                       'production_mutation_requested': False}), flush=True)
     return 0

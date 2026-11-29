@@ -394,8 +394,8 @@
   "measurement_source": {
     "sha256": "6f6ba6f36bc3722b4af00241ed471a74567c56118ef065cba0497001397db177",
     "scope": "31 socket read-only samples, 10 seconds apart; no production writes",
-    "prepared_source_sha256": "86726632f9560b2be48660614309e51a0c400a187548794feac4e876d9c3e126",
-    "change_after_measurement": "Prepared reader adds explicit pg_catalog search_path and removes unused import. Original executed source preserved with its verified hash."
+    "prepared_source_sha256": "1222e8abe1c36f94ad66713ede33df0a3513a6bd25fd076815449530dffcad42",
+    "change_after_measurement": "Prepared reader adds explicit pg_catalog search_path, an initial host-counter interval and a bounded sample-count option. Original executed source and its hash are preserved."
   },
   "live_contract_check": {
     "matching_services": {
@@ -425,20 +425,28 @@
   },
   "prepared_source_hashes": [
     {
-      "path": "scripts/langfuse-preflight/observe_jaguar.py",
-      "sha256": "86726632f9560b2be48660614309e51a0c400a187548794feac4e876d9c3e126"
-    },
-    {
       "path": "scripts/langfuse-preflight/client.py",
       "sha256": "d8750e4dd605910e98712b4661965f73730b671d45773377e673914663d620c0"
     },
     {
+      "path": "scripts/langfuse-preflight/collect.py",
+      "sha256": "97709b76b3e1bc6a038fa6d1b345ec3f97c4d56e5a8665b6a5bfda1a86b1ecc2"
+    },
+    {
+      "path": "scripts/langfuse-preflight/observe_jaguar.py",
+      "sha256": "1222e8abe1c36f94ad66713ede33df0a3513a6bd25fd076815449530dffcad42"
+    },
+    {
       "path": "scripts/langfuse-preflight/policy.py",
-      "sha256": "048e71d4f2132c84a3147c87b28f362181cf30dae2fa8925246ba82a80e6c15f"
+      "sha256": "83293c335263be5032107fc4defe4df9a92fb8df26ff561a998214a58d412b59"
     },
     {
       "path": "scripts/langfuse-preflight/prepare.py",
-      "sha256": "99b54e2333eeab656022bc585332b1e34dacb7832717ed35404b34aaaa46184e"
+      "sha256": "1a930a38f63c3fe76fedff68cb7033e4b5caa4ae544d104f4511fdea4d7a9d52"
+    },
+    {
+      "path": "scripts/langfuse-preflight/snapshot.py",
+      "sha256": "b9b0f615d9b3c0dc0f0310f5de0e5f4949b729222c3afd53d9cfc7ba847cc22f"
     }
   ],
   "private_receipt_hashes": [
@@ -457,11 +465,15 @@
     {
       "basename": "client-image-provenance.json",
       "sha256": "531ad9399f90c3c3880a28345c85ff8da2ef9586f1fb8002432c5934a807162f"
+    },
+    {
+      "basename": "live-contract-v4.json",
+      "sha256": "3496047457f648e109c39cfbc045cc4ed487b57912983c039e2d299b4d32693e"
     }
   ],
   "validation": {
-    "local_tests_selected": 25,
-    "local_tests_passed": 24,
+    "local_tests_selected": 42,
+    "local_tests_passed": 41,
     "local_tests_skipped": 1,
     "skipped_test": "exact image PG16 client path; exercised in CI with no network/credentials",
     "production_canary_executed": false,
@@ -482,5 +494,30 @@
     "iteruno_head_observed": "a5191d31f401cb57e41b596b23b40572964c341d",
     "direct_iteruno_acknowledgement_not_yet_observed": true
   },
-  "collection_setup_note": "An initial local output-file setup failed before sampling; its SSH was closed and a source-hash check found no owned remote observer. The successful full run is preserved separately."
+  "collection_setup_note": "An initial local output-file setup failed before sampling; its SSH was closed and a source-hash check found no owned remote observer. The successful full run is preserved separately.",
+  "live_contract_namespace_uid": "74b6c8bf-bc2c-44c8-93db-90b41cd47f6e",
+  "live_contract_observed_at_utc": "2026-11-29T21:16:50.395050+00:00",
+  "review_followup": {
+    "reviewed_commit": "bcdf0523c8add90a13a1c7b8984b404e9e8e746a",
+    "findings": [
+      "Validate every history sample and ranges",
+      "Wire executable stage-budget checks and latched live supervision",
+      "Require fresh complete namespace UID/workload/NetworkPolicy-bound contract; suspend schema-only Jobs"
+    ],
+    "status": "implemented_with_regression_tests; delta review pending"
+  },
+  "packet_hashes": [
+    {
+      "basename": "client-config.yml",
+      "sha256": "ba5453d23e0871e816f0010ba1a3441dd8b47d87f47ce1d98e64db249ff6c32a"
+    },
+    {
+      "basename": "web-job.yml",
+      "sha256": "747dd9bd3977d88a9d4e18d04a3c2eda92935275d2e24f005050c55c56330cf0"
+    },
+    {
+      "basename": "worker-job.yml",
+      "sha256": "de0fa405951140a749602c6128b85b98a626aab797cc30483d8f397d44c3089a"
+    }
+  ]
 }
