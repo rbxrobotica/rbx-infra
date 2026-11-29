@@ -40,12 +40,14 @@ spec:
       # The spread is a hard constraint and not the anti-affinity preference of
       # the sibling manifests, because a preference can be outweighed. While
       # both nodes can take a pod, each holds one. The count leaves out a node
-      # that carries a taint this pod does not tolerate, which is how
-      # Kubernetes marks a node once it has seen it cordoned or not ready. A
-      # pod scheduled then may share the other node, if that node has room. A
-      # node that stays in the count and cannot take the pod for another
-      # reason, no room for instance, leaves that pod Pending even with room on
-      # the other. Nothing moves a pod back afterwards: the next roll does.
+      # that carries a NoSchedule or NoExecute taint this pod does not
+      # tolerate, which is how Kubernetes marks a node once it has seen it
+      # cordoned, not ready or short of disk. A pod scheduled then may share
+      # the other node, if that node has room. A node that stays in the count
+      # and cannot take the pod for another reason, no room for instance, can
+      # leave that pod Pending: while that node holds no pod of this site, a
+      # second one is not allowed on the other. Nothing moves a pod back
+      # afterwards: the next roll does.
       #
       # These rules act when a pod is scheduled. They do not move a running pod;
       # the roll that this change causes does. None of this was exercised in
