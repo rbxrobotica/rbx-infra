@@ -3,8 +3,8 @@
 Status: **two authorized client-only Jobs executed; qualification failed;
 temporary resources removed**. Langfuse was not started. The original proposal
 and baseline below remain historical; the later diagnostic window is recorded
-separately. Fixture creation, merge/sync, HBA changes and application startup
-were not performed.
+separately. The follow-up prepared the HBA correction and verified the S3
+fixture. The Langfuse rollout remains blocked.
 
 ## Renewed observation and current diagnostic window
 
@@ -66,8 +66,10 @@ all owned diagnostic resources were absent**. A delayed observation at
 write encountered the closed reader and the owned collector exited. This is
 not a successful complete watch, even though the local database reads in the
 received samples succeeded. Do not clear the latch or expand the limits to
-make this run green. Investigate observer timing and its fixed-schedule
-catch-up behavior before qualifying a replacement watch.
+make this run green. The revised observer targets a ten-second schedule and
+waits at least six seconds after emitting a sample before starting the next
+read. This prevents a delayed sample from causing a catch-up burst. The guard's
+five- to twenty-second cadence and silence limits are unchanged.
 
 ### Restricted correction proposal, not applied
 
@@ -77,8 +79,8 @@ already documents same-host, unsnat'd Pod traffic in
 [the Plausible runbook](PLAUSIBLE-BRINGUP.md). The observed source addresses and
 server rejection are consistent with that documented topology.
 
-Prepare a narrowly scoped candidate for review, after checking current rule
-order and live PodCIDR:
+The [reviewed line](../../bootstrap/ansible/roles/langfuse-database/files/jaguar-pod-hba.conf)
+is scoped to the observed jaguar PodCIDR:
 
 ```text
 hostssl langfuse langfuse 10.42.1.0/24 scram-sha-256
@@ -91,13 +93,35 @@ subnet; dependency credentials and NetworkPolicies remain necessary. The
 defines first-match processing and SSL-only records. Do not add broad `all`,
 `trust`, whole-cluster CIDRs or firewall openings to bypass the finding.
 
-Applying or reloading HBA requires a separate exact operation authorization.
-Do not rerun the entire database role for this one-rule repair: it also creates
-roles/databases, sets the password, grants privileges and changes firewall
-rules. Prepare an HBA-only diff with parse validation, a protected rollback
-copy and narrowly scoped reload before repeating the clients. That repeat also
-needs a verified fixture, repaired/qualified telemetry, fresh baseline and a
-new serialized window. No such repair or repeat was executed in this window.
+The [read-only preview](../../scripts/langfuse-preflight/preview_hba.py)
+checked the file path, TLS setting, PostgreSQL major version, observed PodCIDR,
+parser errors and preceding rules. It found 92 valid rules and no possible
+earlier match for the proposed TLS connection. The candidate preserves the
+existing file bytes and appends 53 bytes. An isolated PostgreSQL 16 parsed the
+exact new line with TLS enabled and zero errors.
+
+For an authorized HBA-only operation, refresh the PodCIDR and preview, and
+bind the change to the reviewed current/candidate SHA-256 values. Preserve a
+protected rollback copy and file ownership/mode before the atomic single-line
+update. Check the candidate hash and `pg_hba_file_rules` before reloading only
+PostgreSQL 16/main. Restore the original bytes if validation fails. If the
+post-reload checks fail, restore the original bytes, reload and verify recovery
+under the same approved window. The full database role also changes passwords,
+grants and firewall rules and is outside the scope of this HBA correction.
+Any repeat of the diagnostic Jobs needs a fresh baseline and a coordinated
+window. The HBA change and reload have not been applied.
+
+### Verified S3 fixture
+
+The initial signed PUT failed with HTTP 404. A bucket-location read returned
+`NoSuchBucket` on the configured European endpoint. With subsequent operator
+authorization, the existing EU2 storage received one private bucket,
+`rbx-langfuse`, and one zero-byte object,
+`_rbx-infra-preflight/readonly-empty-v1`. The bucket ACL grants access only to
+the owner and there is no bucket policy. The exact client's signed HEAD
+returned HTTP 200 with `Content-Length: 0`; an unauthenticated HEAD was
+rejected with HTTP 401. A new sequential Pod run will test this access from
+the intended network. Preserve the fixed fixture for that run.
 
 ## Measured baseline
 
@@ -305,11 +329,10 @@ It is not a `verify-full` certificate deployment. ClickHouse and Redis retain
 the current internal transport modes; the receipt does not claim end-to-end
 encryption for them.
 
-The exact fixture key is `_rbx-infra-preflight/readonly-empty-v1` in the existing
-Langfuse bucket. Its existence and zero-byte size are **not yet verified**.
-The client fails if it is absent, denied or nonempty; it never creates it. Any
-fixture creation is a separate write requiring authorization. A successful
-HEAD does not prove application PUT/DELETE permissions or backup resilience.
+The exact fixture key is `_rbx-infra-preflight/readonly-empty-v1` in the
+Langfuse bucket. Its zero-byte size was verified during the S3 follow-up.
+The client fails if the fixture is absent, denied or nonempty and performs
+only a HEAD. A successful HEAD does not prove backup resilience.
 
 ## Coordination and next execution boundary
 

@@ -8,6 +8,10 @@ from pathlib import Path
 import subprocess
 import time
 
+SAMPLE_INTERVAL_SECONDS = 10
+# Leave one second of margin above the guard's five-second minimum.
+MINIMUM_AFTER_EMISSION_SECONDS = 6
+
 DATABASE_READER = r'''
 import json,time
 import psycopg2
@@ -123,16 +127,18 @@ def main():
     previous = host()
     time.sleep(1)
     started = time.monotonic()
+    next_sample = started
     for index in range(args.samples):
-        if index:
-            delay = started+index*10-time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
+        delay = next_sample-time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
         row, previous = sample(previous)
         row['sample_index'] = index
         print(json.dumps(row), flush=True)
         if not row['ok']:
             return 1
+        next_sample = max(started + (index + 1)*SAMPLE_INTERVAL_SECONDS,
+                          time.monotonic() + MINIMUM_AFTER_EMISSION_SECONDS)
         if row['host']['memory_bytes']['MemAvailable'] < 8*1024**3:
             print(json.dumps({'ok': False, 'stage': 'baseline_admission',
                               'error_type': 'HostMemoryBelowGuard'}), flush=True)

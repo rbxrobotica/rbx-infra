@@ -50,6 +50,37 @@ def sample(seconds=0):
 
 
 class OperationalGuardTests(unittest.TestCase):
+    def test_delayed_observer_sample_does_not_trigger_a_catch_up_burst(self):
+        observer = module('observe_jaguar')
+        elapsed = 0.0
+        durations = iter([0.05, 6.23, 0.08, 0.05])
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def observe(previous):
+            sleep(next(durations))
+            row = sample(-elapsed)
+            return row, previous
+
+        output = io.StringIO()
+        with patch.object(observer.os, 'geteuid', return_value=0), \
+             patch.object(sys, 'argv', ['observe', '--samples', '4']), \
+             patch.object(observer, 'host', return_value={}), \
+             patch.object(observer, 'sample', side_effect=observe), \
+             patch.object(observer.time, 'monotonic', side_effect=lambda: elapsed), \
+             patch.object(observer.time, 'sleep', side_effect=sleep), \
+             patch.object(sys, 'stdout', output):
+            self.assertEqual(observer.main(), 0)
+
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        first_three = [dt.datetime.fromisoformat(row['recorded_at_utc']) for row in rows[:3]]
+        self.assertAlmostEqual((first_three[1] - first_three[0]).total_seconds(), 16.18)
+        self.assertAlmostEqual((first_three[2] - first_three[1]).total_seconds(), 6.08)
+        self.assertEqual(policy.evaluate(rows[2], baseline(), rows[:2], now=first_three[2]), [])
+        self.assertTrue(rows[-1]['baseline_completed'])
+
     def test_healthy_cadenced_samples_allow_next_step(self):
         self.assertEqual(policy.evaluate(sample(), baseline(), [sample(20), sample(10)], now=NOW), [])
 
@@ -115,6 +146,29 @@ class OperationalGuardTests(unittest.TestCase):
 
     def test_incomplete_baseline_is_rejected(self):
         with self.assertRaises(ValueError):policy.summarize([{'baseline_completed': True, 'elapsed_seconds': 300}])
+
+
+class HbaPreviewTests(unittest.TestCase):
+    def test_candidate_preserves_current_rules_and_refuses_earlier_overlapping_rule(self):
+        hba = module('preview_hba')
+        rule_file = ROOT/'bootstrap/ansible/roles/langfuse-database/files/jaguar-pod-hba.conf'
+        rule = rule_file.read_text().strip()
+        existing = b'host all all 127.0.0.1/32 scram-sha-256\n'
+        other_network = {'rule_number': 1, 'type': 'host', 'database': ['all'], 'user_name': ['all'],
+                         'address': '127.0.0.1', 'netmask': '255.255.255.255', 'error': None}
+        config = {'ssl': 'on', 'version': '160015', 'rules': [other_network]}
+
+        result = hba.preview(existing, config, rule, '10.42.1.0/24')
+        self.assertTrue(result['ready_for_review'])
+        self.assertTrue(result['existing_bytes_preserved'])
+        self.assertEqual(result['candidate_bytes_added'], len(rule_file.read_bytes()))
+
+        config['rules'].append({**other_network, 'rule_number': 2, 'address': '10.42.1.72'})
+        result = hba.preview(existing, config, rule, '10.42.1.0/24')
+        self.assertFalse(result['ready_for_review'])
+        self.assertEqual(result['preceding_rule_numbers_that_may_match'], [2])
+        with self.assertRaisesRegex(ValueError, 'candidate_or_node_cidr_changed'):
+            hba.preview(existing, config, rule, '10.42.2.0/24')
 
 
 class DiagnosticManifestTests(unittest.TestCase):
