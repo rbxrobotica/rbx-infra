@@ -1,0 +1,81 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: iteruno
+  labels:
+    app.kubernetes.io/name: iteruno
+spec:
+  replicas: 2
+  # Replace in place, one pod at a time. On 2026-11-28 a rolling update of two
+  # other sites stalled waiting for a surge pod that no schedulable node had
+  # room for (#432). With maxSurge 0 a later promotion stops one pod before it
+  # creates the replacement, so it does not ask for a third replica. That is
+  # not a guarantee: the replacement still has to be scheduled, a terminating
+  # pod can overlap it for a moment, and one pod serves the site meanwhile. A
+  # roll that stalls is not rolled back by itself. The first deployment creates
+  # both pods and needs room for both.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: iteruno
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iteruno
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nginx
+          image: ghcr.io/rbxrobotica/iteruno
+          ports:
+            - name: http
+              containerPort: 8080
+          # A precaution, not a diagnosed fix. Without timeoutSeconds a probe
+          # that takes longer than 1 second counts as failed, and three failed
+          # liveness probes in a row make the kubelet restart a healthy nginx.
+          # Whether that is what has been restarting the sibling site, which
+          # keeps the default, has not been established. 3 seconds is what
+          # apps/prod/merovelis and apps/prod/kulinaryos already use. It gives
+          # the probe more room; a longer stall still restarts the pod.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 20m
+              memory: 24Mi
+            limits:
+              cpu: 150m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
