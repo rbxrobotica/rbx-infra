@@ -5,6 +5,33 @@ resources and do not start Langfuse. The baseline below used authorized,
 bounded administrative reads. Production canary creation, fixture creation,
 merge/sync and application startup remain outside that measurement.
 
+## Renewed observation and current diagnostic window
+
+The operator subsequently authorized the two sequential client-only Pod
+diagnostics, with no Langfuse startup or merge/sync. The
+[renewed-window evidence](../infra/evidence/langfuse-live-20261129.json) records
+the actual operations and remaining gates separately from the earlier proposal.
+
+At 19:04:52 BRT the fixed signed S3 HEAD returned HTTP 404. No fixture was
+created, changed or downloaded. The fixture remains unverified and complete
+dependency qualification is blocked. An authorized partial client diagnostic
+can still report earlier dependencies; if it reaches the same S3 404, the
+unchanged client fails and the Job must not be presented as successful.
+
+A new 31-sample read-only baseline ran from 19:05:14 to 19:10:14 BRT: minimum
+available memory 21.429 GiB, local SELECT 1 p95 6.927 ms, socket connection p95
+35.058 ms, 78–82 other clients and no lock waiters. The previously reviewed
+guard limits are preserved; a new distribution does not silently relax them.
+These observations still expire for admission after fifteen minutes.
+
+All three API peers returned ready in the bounded preflight, and the three
+diagnostic artifacts passed server-side dry-run. These are snapshots, not proof
+that the etcd/API incident is resolved. Robson acknowledged a no-conflict window
+until 19:25 BRT. Direct Iteruno acknowledgement remains pending; no diagnostic
+Pod has been created at this checkpoint. Never reuse an expired window or
+admission observation. The operator has not authorized fixture creation or
+application merge/sync through this diagnostic window.
+
 ## Measured baseline
 
 On 29 November 2026, 17:35:59–17:40:59 São Paulo time, the observer collected
