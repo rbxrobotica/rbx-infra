@@ -193,10 +193,12 @@ def projected_reasons(sample, summary, stage, additional_connections):
 def stream_records(fd, timeout=20):
     """Bound line size and detect a stalled/ended producer without waiting forever."""
     pending = b''
+    progress_deadline = time.monotonic()+timeout
     with selectors.DefaultSelector() as selector:
         selector.register(fd, selectors.EVENT_READ)
         while True:
-            if not selector.select(timeout):
+            left = progress_deadline-time.monotonic()
+            if left <= 0 or not selector.select(left):
                 yield {'ok': False, 'error_type': 'TelemetryTimeout'}
                 return
             chunk = os.read(fd, 65536)
@@ -211,7 +213,9 @@ def stream_records(fd, timeout=20):
                     yield {'ok': False, 'error_type': 'TelemetrySizeLimit'}
                     return
                 try:
-                    yield json.loads(line)
+                    row = json.loads(line)
+                    progress_deadline = time.monotonic()+timeout
+                    yield row
                 except ValueError:
                     yield {'ok': False, 'error_type': 'InvalidTelemetry'}
                     return

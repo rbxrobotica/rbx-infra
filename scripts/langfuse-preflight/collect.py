@@ -18,10 +18,11 @@ class CollectorDeadline(Exception):
 
 def records(stream, deadline, idle_seconds=20):
     pending = b''
+    progress_deadline = time.monotonic()+idle_seconds
     with selectors.DefaultSelector() as selector:
         selector.register(stream, selectors.EVENT_READ)
         while True:
-            left = min(idle_seconds, deadline-time.monotonic())
+            left = min(progress_deadline, deadline)-time.monotonic()
             if left <= 0 or not selector.select(left):
                 raise CollectorDeadline()
             chunk = os.read(stream.fileno(), 65536)
@@ -34,7 +35,9 @@ def records(stream, deadline, idle_seconds=20):
                 line, pending = pending.split(b'\n', 1)
                 if len(line) > 128*1024:
                     raise ValueError('record_limit')
-                yield json.loads(line)
+                row = json.loads(line)
+                progress_deadline = time.monotonic()+idle_seconds
+                yield row
             if len(pending) > 128*1024:
                 raise ValueError('record_limit')
 

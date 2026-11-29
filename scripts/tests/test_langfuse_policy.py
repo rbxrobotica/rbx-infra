@@ -217,6 +217,34 @@ class GuardCommandTests(unittest.TestCase):
         finally:
             os.close(w)
 
+    def test_partial_bytes_do_not_extend_complete_record_deadline(self):
+        import os
+        import threading
+        import time
+        collector = module('collect')
+        for reader in ('guard', 'collector'):
+            r, w = os.pipe(); done = threading.Event()
+
+            def partial_writer():
+                try:
+                    for _ in range(20):
+                        if done.wait(.015):break
+                        os.write(w, b' ')
+                except BrokenPipeError:
+                    pass
+                finally:os.close(w)
+
+            writer = threading.Thread(target=partial_writer); writer.start()
+            try:
+                with os.fdopen(r, 'rb') as handle:
+                    if reader == 'guard':
+                        self.assertEqual(next(policy.stream_records(handle.fileno(), timeout=.06))['error_type'], 'TelemetryTimeout')
+                    else:
+                        with self.assertRaises(collector.CollectorDeadline):
+                            next(collector.records(handle, time.monotonic()+1, idle_seconds=.06))
+            finally:
+                done.set(); writer.join(timeout=1)
+
     def test_collector_terminates_then_kills_an_unresponsive_owned_process(self):
         collector = module('collect'); process = Mock()
         process.poll.return_value = None

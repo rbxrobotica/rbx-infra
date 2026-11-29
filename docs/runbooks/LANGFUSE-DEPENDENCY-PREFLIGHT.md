@@ -116,9 +116,10 @@ python3 -I -B scripts/langfuse-preflight/collect.py --samples 31 \
 
 The collector uses only the established strict-host-key SSH route through
 ThinkCentre to jaguar. Both SSH hops have keepalives, the local reader has a
-twenty-second no-progress limit, and the owned remote observer has an overall
+twenty-second limit since the last complete record, and the owned remote observer has an overall
 deadline. Local cleanup terminates only its owned SSH process, with a bounded
 kill fallback. No unrelated remote process or workload is targeted.
+Partial bytes without a complete sample never extend the sampling deadline.
 The observer initializes CPU/disk deltas before its
 first emitted sample. A known idle disk has null await and zero read/write
 counters; an absent/invalid metric is not treated as an idle disk.

@@ -431,7 +431,7 @@
     },
     {
       "path": "scripts/langfuse-preflight/collect.py",
-      "sha256": "11e0b3e00aa3854c9f4cbebcaef9dd0fc882df0098823c95aacb5b81655a7868"
+      "sha256": "0e4de1fafbb308d555d5a98da049d35f2258b6c29433f01a34122b7a060f24fa"
     },
     {
       "path": "scripts/langfuse-preflight/observe_jaguar.py",
@@ -439,7 +439,7 @@
     },
     {
       "path": "scripts/langfuse-preflight/policy.py",
-      "sha256": "9004fab65d2c48d6a406122974a28d567690ac0d421f93342b4d93585869acb2"
+      "sha256": "a673b1ace76b9caec06dd3506c42935c6fe63acac5793a047494b18550f9421d"
     },
     {
       "path": "scripts/langfuse-preflight/prepare.py",
@@ -477,15 +477,17 @@
     }
   ],
   "validation": {
-    "local_tests_selected": 52,
-    "local_tests_passed": 51,
+    "local_tests_selected": 53,
+    "local_tests_passed": 52,
     "local_tests_skipped": 1,
     "skipped_test": "exact image PG16 client path; exercised in CI with no network/credentials",
     "production_canary_executed": false,
     "actual_dependency_authentication_from_jaguar_pod_network": false,
     "fixture_existence_verified": false,
     "guard_cli_synthetic_success_and_failure_paths_tested": true,
-    "collector_no_progress_deadline_and_termination_fallback_tested": true
+    "collector_no_progress_deadline_and_termination_fallback_tested": true,
+    "partial_bytes_do_not_extend_record_deadline_tested": true,
+    "ci_all_nine_passed_at_commit": "93f239f057d90dd3e463bfcf35ba080ec3b1f811"
   },
   "execution_gates": [
     "Refresh baseline within 15 minutes and selectors/identity before admission",
@@ -498,20 +500,18 @@
     "robson_thread": "01a1f07a-b0d7-72f3-8412-688be969ed40",
     "iteruno_pr": "https://github.com/rbxrobotica/rbx-infra/pull/438",
     "iteruno_message": "https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7262166655",
-    "iteruno_head_observed": "a5191d31f401cb57e41b596b23b40572964c341d",
-    "direct_iteruno_acknowledgement_not_yet_observed": true
+    "iteruno_head_observed": "dd6e7af6648cbe23780a2e0bb09632b5fbf04882",
+    "direct_iteruno_acknowledgement_not_yet_observed": true,
+    "iteruno_followup_message": "https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7263029796"
   },
   "collection_setup_note": "An initial local output-file setup failed before sampling; its SSH was closed and a source-hash check found no owned remote observer. The successful full run is preserved separately.",
   "live_contract_namespace_uid": "74b6c8bf-bc2c-44c8-93db-90b41cd47f6e",
   "live_contract_observed_at_utc": "2026-11-29T21:35:27.847705+00:00",
   "review_followup": {
-    "reviewed_commit": "cbde3f117cf6a9296eaf0768e6a46c3ffd2fff58",
-    "findings": [
-      "Reject explicit failure and incomplete collection in standalone check",
-      "Bound collector no-progress/overall time and owned-process cleanup",
-      "Bind Pod -> ReplicaSet -> Deployment controller UIDs and active configuration"
-    ],
-    "status": "implemented_with_regression_tests; exact delta review pending"
+    "reviewed_commit": "93f239f057d90dd3e463bfcf35ba080ec3b1f811",
+    "prior_three_findings": "closed by independent delta review",
+    "residual_finding": "Do not reset sampling deadline on partial byte reads",
+    "status": "fixed with fragmented-stream regression; exact delta review pending"
   },
   "packet_hashes": [
     {
