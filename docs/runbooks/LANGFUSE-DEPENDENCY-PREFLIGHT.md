@@ -1,0 +1,167 @@
+# Langfuse dependency preflight and jaguar baseline
+
+Status: **prepared, not executed in Kubernetes**. These artifacts add no live
+resources and do not start Langfuse. The baseline below used authorized,
+bounded administrative reads. Production canary creation, fixture creation,
+merge/sync and application startup remain outside that measurement.
+
+## Measured baseline
+
+On 29 November 2026, 17:35:59–17:40:59 São Paulo time, the observer collected
+31 samples ten seconds apart. Each used one short local PostgreSQL 16 socket
+connection as `postgres`, a verified read-only transaction and rollback. It
+read system statistics only, never application rows or query text. The host
+observer read `/proc` memory, CPU, disk and PSI counters.
+
+[Sanitized evidence](../infra/evidence/langfuse-jaguar-baseline-20261129.json)
+contains distributions, pseudonymous per-database counter deltas and raw/source
+hashes. Raw database names remain in the private handoff directory.
+
+| Metric | Observed |
+| --- | --- |
+| Available memory | minimum 21.392 GiB; median 21.409 GiB |
+| Local `SELECT 1` | median 0.532 ms; sampled p95 5.966 ms; maximum 11.910 ms |
+| Local socket connection | median 9.299 ms; p95 49.466 ms; maximum 68.355 ms |
+| Other client connections | 88–91 of `max_connections=200` |
+| Host non-idle CPU | median 4.779%; p95 7.144% |
+| Memory full PSI avg10 | maximum 0% |
+| I/O full PSI avg10 | maximum 0.22% |
+| Whole-device disk await | p95 2.692 ms; maximum 10.885 ms |
+| Active lock waiters / ungranted locks | zero throughout |
+| Database coverage | 23 database statistics rows |
+| New deadlocks / temporary bytes | zero in this window |
+
+At most two clients were idle in transaction in any sample, and no client transaction exceeded five
+minutes. This is not attribution to any particular application. PostgreSQL
+`track_io_timing` was **off**; zero block timing counters are not proof of zero
+I/O latency. Do not enable it or change configuration just to fill a chart.
+
+This is a five-minute operational reference under existing activity, not a
+daily peak profile, an application transaction benchmark, or a Pod-network
+authentication test. The observer itself adds local connections and rollbacks
+to `postgres` statistics; that database is marked in the evidence. Statistics
+can lag activity, and resets/server restarts invalidate comparisons.
+
+## Operational stop limits
+
+The operator authorized defining these RBX guards from the observation. They
+are conservative advancement/abort limits, not contractual service SLAs.
+[`policy.py`](../../scripts/langfuse-preflight/policy.py) derives and evaluates
+them without changing a workload or database.
+
+| Signal | Stop advancing / interrupt the owned diagnostic |
+| --- | --- |
+| Available memory during execution | below 8 GiB immediately |
+| Projected available memory before a stage | less than 8 GiB after its full incremental peak |
+| Local `SELECT 1` | above 50 ms for three consecutive samples |
+| Local socket connection | above 149 ms for three consecutive samples |
+| Client connections | at least 150 for three samples; at least 170 immediately |
+| Memory full PSI avg10 | at least 1% for three samples |
+| I/O full PSI avg10 | at least 5% for three samples |
+| CPU some PSI avg10 / non-idle CPU | at least 50% / 85% for three samples |
+| Whole-device `sda` await | at least 25 ms for three samples |
+| Active lock waiter / ungranted lock | present for three samples |
+| Probe error, missing required telemetry or database restart | block immediately |
+
+Three samples at ten-second cadence span about twenty seconds between first
+and last. Reject stale samples (over twenty seconds), duplicate timestamps,
+missing metrics and inadequate history. The baseline is valid for admission
+for fifteen minutes after its end; refresh it before a later window. Do not
+automatically rebase limits on a degraded host to make a test pass.
+
+The latency guards apply to **the same local observer**, not to the total
+network/TLS timing of a Pod client. They are computed as three times the sampled
+p95 with a 50 ms query floor / 100 ms connection floor and caps of 250 / 500 ms.
+The measured values yield 50 / 149 ms. Existing application timeouts remain
+unchanged.
+
+The full conservative memory scenario remains 2,560 MiB for the two new
+application containers + 128 MiB for one diagnostic + 512 MiB incremental backup
+peak. It requires **11.125 GiB before starting** to retain 8 GiB. The measured
+minimum would leave about 18.267 GiB under that scenario. This arithmetic is
+not a promise about database peaks or image-pull CPU/I/O; continue observing
+the host and keep the 8 GiB margin throughout.
+
+One sequential diagnostic adds at most one PostgreSQL connection. For real
+application startup, count configured web/worker pools and old/new overlap
+before sync: with a measured maximum of 91, the sustained guard leaves only
+59 additional connections. The current four Langfuse backends do not prove
+its maximum pool demand. Unknown peak pool demand blocks application startup;
+do not infer it from idle connection counts.
+
+The evaluator only reports reasons to stop. It is **not installed**, does not
+pause Argo or kill application pods, and does not grant rollback authority. In
+a later authorized window, stop the owned diagnostic, preserve receipts and
+do not advance to sync when a guard trips. Any production recovery action
+requires the operation's own authority.
+
+## Exact diagnostic package
+
+Sources are in [`scripts/langfuse-preflight`](../../scripts/langfuse-preflight/).
+`prepare.py --output-dir NEW_DIRECTORY --live-contract SNAPSHOT.json` checks
+the observed service account and matching Service selectors, then writes one immutable script ConfigMap
+and two **separate** Job files locally. It never invokes Kubernetes. Execute
+neither file in this stage; the two profiles must later run sequentially.
+
+- Image: the existing `ghcr.io/rbxrobotica/comms-backup` artifact pinned to
+  `sha256:3f5ddf6636672be688670d9fe9361697cd73a24775c264f02a30e51f96297248`.
+  Registry metadata confirmed amd64 and UID 10001. The existing backup
+  entrypoint is overridden explicitly with `/usr/bin/python3 -I -B
+  /preflight/client.py --client-only`; no backup, web or worker entrypoint runs.
+  CI tests the client in this exact image offline, without credentials, and
+  verifies the PostgreSQL 16 client path. No new image is built or published.
+- Both Jobs use the intended `langfuse` service account and original component
+  labels on jaguar, with no service-account token, no PVC, a read-only root
+  filesystem, no Linux capabilities and a 16 MiB scratch volume. Requests are
+  50m/64 MiB and limits 200m/128 MiB. Hard Job deadline is 120 seconds, client
+  deadline 45 seconds, and retries are disabled.
+- Web labels also match the real web Service. A custom readiness gate remains
+  false/missing, so the diagnostic cannot become a ready endpoint. Before
+  creation, check every matching live Service rejects unready endpoints and
+  confirm NetworkPolicies and service-account identity still match the frozen
+  contract. Job ownership prevents ReplicaSet adoption. Remove the owned
+  diagnostic objects and verify removal before proceeding to deployment.
+- Only the existing PostgreSQL, ClickHouse, Redis and S3 dependency keys are
+  referenced; no core encryption, SALT, NextAuth, owner/API-management key or
+  Kubernetes token is used. Values never enter Git, command arguments or
+  receipts. Errors expose safe categories/status codes, not response bodies,
+  URLs, passwords or exception messages.
+
+| Dependency | Fixed operation | Scope and transport |
+| --- | --- | --- |
+| PostgreSQL | read-only transaction, constant query, TLS check, rollback | Langfuse database/user; TLS required; this mode does not verify the certificate hostname |
+| ClickHouse | authenticated `SELECT 1` with `readonly=1` and one-second server timeout | existing cluster HTTP endpoint; no schema/data reads |
+| Redis | `AUTH`, `PING`, close | existing cluster TCP mode; no queue read/consume |
+| Object storage | signed HTTPS `HEAD` of the fixed empty fixture | certificate verification; zero content download, write or delete |
+
+The PostgreSQL diagnostic requires encryption and does not relax it to pass.
+It is not a `verify-full` certificate deployment. ClickHouse and Redis retain
+the current internal transport modes; the receipt does not claim end-to-end
+encryption for them.
+
+The exact fixture key is `_rbx-infra-preflight/readonly-empty-v1` in the existing
+Langfuse bucket. Its existence and zero-byte size are **not yet verified**.
+The client fails if it is absent, denied or nonempty; it never creates it. Any
+fixture creation is a separate write requiring authorization. A successful
+HEAD does not prove application PUT/DELETE permissions or backup resilience.
+
+## Coordination and next execution boundary
+
+Robson remains the owner of #437 admission. The Iteruno owner retains #438;
+coordination was posted there and sent to the Robson chat. Their source and
+authorization are not modified by this package. No overlapping jaguar operation
+was reported by Robson before the baseline. Host timer metadata did not list a
+PgBackRest timer; listed APT/trim/backup timers had later next-run times. This
+is not proof that backup/recovery coverage is complete.
+
+Before requesting canary execution: freeze the generated artifacts and hashes,
+refresh the host baseline and live selectors, verify the exact fixture, and
+record a serialized window with the other fronts. Client preparation and host
+measurement do not authorize Job creation or real Langfuse startup. Afterwards,
+the [control-plane acceptance window](CONTROL-PLANE-STABILITY.md) and each
+application's own gates still apply.
+
+References: [PostgreSQL 16 statistics](https://www.postgresql.org/docs/16/monitoring-stats.html)
+explain collection lag and optional I/O timing; [Kubernetes readiness gates](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-readiness-gate)
+define missing custom conditions as false. Host-specific conclusions come from
+the bound measurements, not those general documents.

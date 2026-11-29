@@ -155,9 +155,11 @@ No item below is recorded as executed by this proposal.
 
 ### Dependency diagnostic contract (not executed)
 
-Before requesting a canary operation, prepare and review its exact client image
-digest, command/script, manifest, fixture object reference and sanitized receipt
-schema. These are still pending; the document is not an executable canary.
+The [dependency package and measured database baseline](LANGFUSE-DEPENDENCY-PREFLIGHT.md)
+now provide the exact client, pinned existing image, local manifest renderer
+and numerical stop limits. No diagnostic Job has been executed. Fixture
+verification, fresh live admission and explicit execution authority remain
+pending; this document grants none of them.
 
 - Run two sequential bounded diagnostic Jobs on jaguar, one exercising each
   component identity. Use namespace `langfuse`, service account `langfuse`,
