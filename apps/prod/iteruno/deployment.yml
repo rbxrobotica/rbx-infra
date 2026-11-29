@@ -43,12 +43,13 @@ spec:
           ports:
             - name: http
               containerPort: 8080
-          # Without timeoutSeconds a probe that takes longer than 1 second
-          # counts as failed, and three failed liveness probes in a row make
-          # the kubelet restart a healthy nginx. Other workloads here have
-          # been restarted that way. 3 seconds is what apps/prod/merovelis and
-          # apps/prod/kulinaryos already use. It gives the probe more room; it
-          # does not guarantee that a longer stall never restarts the pod.
+          # A precaution, not a diagnosed fix. Without timeoutSeconds a probe
+          # that takes longer than 1 second counts as failed, and three failed
+          # liveness probes in a row make the kubelet restart a healthy nginx.
+          # Whether that is what has been restarting the sibling site, which
+          # keeps the default, has not been established. 3 seconds is what
+          # apps/prod/merovelis and apps/prod/kulinaryos already use. It gives
+          # the probe more room; a longer stall still restarts the pod.
           readinessProbe:
             httpGet:
               path: /healthz
