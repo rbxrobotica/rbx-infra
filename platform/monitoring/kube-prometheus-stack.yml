@@ -920,6 +920,33 @@ spec:
                     annotations:
                       summary: Node {{ $labels.instance }} has less than 15% available memory
                       description: Investigate before evictions or API overload; do not drain local-path workloads blindly.
+                  - alert: RBXNodeMemoryHeadroomCritical
+                    expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+                    for: 2m
+                    labels:
+                      severity: critical
+                      rbx_workstream: infra
+                    annotations:
+                      summary: Node {{ $labels.instance }} has less than 10% available memory
+                      description: Check memory stalls and working sets. Preserve local volumes; use the control-plane stability runbook before any maintenance.
+                  - alert: RBXNodeMemoryStallHigh
+                    expr: rate(node_pressure_memory_stalled_seconds_total[5m]) > 0.05
+                    for: 1m
+                    labels:
+                      severity: critical
+                      rbx_workstream: infra
+                    annotations:
+                      summary: Node {{ $labels.instance }} is stalled on memory
+                      description: All non-idle tasks have waited on memory for over 5% of the observed interval. Correlate refaults, available memory and API latency.
+                  - alert: RBXControlPlaneAPIServerErrors
+                    expr: sum by (instance) (increase(apiserver_request_total{code=~"5.."}[5m])) > 0
+                    for: 1m
+                    labels:
+                      severity: critical
+                      rbx_workstream: infra
+                    annotations:
+                      summary: Kubernetes API {{ $labels.instance }} returned server errors
+                      description: Hold application rollouts and inspect each API endpoint and host pressure. A Ready node alone does not clear this alert.
         prometheusOperator:
           admissionWebhooks:
             enabled: false

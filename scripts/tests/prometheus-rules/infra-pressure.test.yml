@@ -1,0 +1,92 @@
+# Synthetic pressure and API counters; no production fault injection.
+rule_files:
+- rules/rbx-infra-continuity.yml
+evaluation_interval: 1m
+tests:
+- name: healthy hosts do not page
+  interval: 1m
+  input_series:
+  - series: node_memory_MemTotal_bytes{instance="node-a"}
+    values: 1000+0x10
+  - series: node_memory_MemAvailable_bytes{instance="node-a"}
+    values: 300+0x10
+  - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
+    values: 0+0.01x10
+  - series: apiserver_request_total{instance="node-a",code="500",verb="GET"}
+    values: 0+0x10
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: RBXNodeMemoryHeadroomCritical
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXNodeMemoryStallHigh
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts: []
+- name: sustained low memory, memory stalls and API errors page
+  interval: 1m
+  input_series:
+  - series: node_memory_MemTotal_bytes{instance="node-a"}
+    values: 1000+0x10
+  - series: node_memory_MemAvailable_bytes{instance="node-a"}
+    values: 50+0x10
+  - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
+    values: 0+6x10
+  - series: apiserver_request_total{instance="node-a",code="500",verb="GET"}
+    values: 0+1x10
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: RBXNodeMemoryHeadroomCritical
+    exp_alerts:
+    - exp_labels:
+        instance: node-a
+        severity: critical
+        rbx_workstream: infra
+      exp_annotations:
+        summary: Node node-a has less than 10% available memory
+        description: Check memory stalls and working sets. Preserve local volumes; use the control-plane stability
+          runbook before any maintenance.
+  - eval_time: 8m
+    alertname: RBXNodeMemoryStallHigh
+    exp_alerts:
+    - exp_labels:
+        instance: node-a
+        severity: critical
+        rbx_workstream: infra
+      exp_annotations:
+        summary: Node node-a is stalled on memory
+        description: All non-idle tasks have waited on memory for over 5% of the observed interval. Correlate refaults,
+          available memory and API latency.
+  - eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts:
+    - exp_labels:
+        instance: node-a
+        severity: critical
+        rbx_workstream: infra
+      exp_annotations:
+        summary: Kubernetes API node-a returned server errors
+        description: Hold application rollouts and inspect each API endpoint and host pressure. A Ready node alone
+          does not clear this alert.
+- name: brief memory dip and old API errors resolve
+  interval: 1m
+  input_series:
+  - series: node_memory_MemTotal_bytes{instance="node-a"}
+    values: 1000+0x10
+  - series: node_memory_MemAvailable_bytes{instance="node-a"}
+    values: 50 300+0x9
+  - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
+    values: 0+0.01x10
+  - series: apiserver_request_total{instance="node-a",code="500",verb="GET"}
+    values: 0 1+0x9
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: RBXNodeMemoryHeadroomCritical
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXNodeMemoryStallHigh
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts: []
