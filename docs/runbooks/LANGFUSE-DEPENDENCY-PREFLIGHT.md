@@ -328,7 +328,7 @@ and produces **suspended** Jobs. It is not an execution-admitted package.
 | Dependency | Fixed operation | Scope and transport |
 | --- | --- | --- |
 | PostgreSQL | read-only transaction, constant query, TLS check, rollback | Langfuse database/user; TLS required; this mode does not verify the certificate hostname |
-| ClickHouse | authenticated `SELECT 1` with `readonly=1` and one-second server timeout | existing cluster HTTP endpoint; no schema/data reads |
+| ClickHouse | authenticated HTTP GET of a constant expression proving the effective read-only mode | existing cluster HTTP endpoint; three-second client socket timeout; no URL settings or table reads |
 | Redis | `AUTH`, `PING`, close | existing cluster TCP mode; no queue read/consume |
 | Object storage | signed HTTPS `HEAD` of the fixed empty fixture | certificate verification; zero content download, write or delete |
 

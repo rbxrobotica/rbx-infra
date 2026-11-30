@@ -7,6 +7,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -66,9 +67,21 @@ class DependencyClientTests(unittest.TestCase):
             self.assertTrue(client.clickhouse(ENV)['read_only'])
         request = open_mock.open.call_args.args[0]
         self.assertEqual(request.get_method(), 'GET')
-        self.assertIn('readonly=1', request.full_url)
-        self.assertIn('SELECT+1+FORMAT+TabSeparated', request.full_url)
+        self.assertEqual(parse_qs(urlsplit(request.full_url).query), {
+            'query': ["SELECT toUInt8(getSetting('readonly') IN (1, 2)) FORMAT TabSeparated"],
+        })
         self.assertNotIn(ENV['CLICKHOUSE_PASSWORD'], request.full_url)
+        self.assertEqual(open_mock.open.call_args.kwargs['timeout'], 3)
+
+    def test_clickhouse_requires_effective_readonly_mode(self):
+        response = MagicMock(status=200)
+        response.read.return_value = b'0\n'
+        context = MagicMock()
+        context.__enter__.return_value = response
+        with patch.object(client, 'opener') as opener:
+            opener.return_value.open.return_value = context
+            with self.assertRaises(client.ProbeError):
+                client.clickhouse(ENV)
 
     def test_redis_auth_and_ping_do_not_consume_queue(self):
         sock, reader = MagicMock(), MagicMock()

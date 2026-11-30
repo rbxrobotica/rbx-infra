@@ -183,7 +183,7 @@ been created and verified. The restricted HBA correction is pending deployment.
   network rules. Existing dependency credentials are not newly restricted by
   this proposal; the reviewed command must be strictly read-only.
 - Connect with the intended database/user, execute a read-only transaction with
-  `SELECT 1` and `ROLLBACK`; authenticate to ClickHouse for read-only `SELECT 1`,
+  `SELECT 1` and `ROLLBACK`; authenticate to ClickHouse and verify its read-only GET mode,
   Redis for `PING`, and object storage for `HEAD` of a preapproved non-sensitive
   existing test object. Do not fetch document content, consume queues, write
   objects or initialize schemas. Preserve existing TLS verification; do not

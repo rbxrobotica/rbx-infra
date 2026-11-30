@@ -67,8 +67,12 @@ def postgres(env):
 
 def clickhouse(env):
     auth = base64.b64encode(('default:'+required(env, 'CLICKHOUSE_PASSWORD')).encode()).decode()
-    query = urllib.parse.urlencode({'query': 'SELECT 1 FORMAT TabSeparated',
-                                    'readonly': '1', 'max_execution_time': '1'})
+    # GET sets ClickHouse's read-only mode. Explicit settings on that request
+    # can be refused in read-only mode. Check the effective mode with a constant
+    # query that reads no tables and sends no URL settings.
+    query = urllib.parse.urlencode({
+        'query': "SELECT toUInt8(getSetting('readonly') IN (1, 2)) FORMAT TabSeparated",
+    })
     request = urllib.request.Request('http://langfuse-clickhouse.langfuse.svc.cluster.local:8123/?'+query,
                                      headers={'Authorization': 'Basic '+auth}, method='GET')
     with opener().open(request, timeout=3) as response:
