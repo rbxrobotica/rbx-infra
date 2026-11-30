@@ -1,0 +1,112 @@
+---
+- name: Stage local etcd metrics observation on k3s servers
+  hosts: k3s_server
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars_files:
+    - group_vars/all/main.yml
+  tasks:
+    - name: Read cluster identity from this k3s server
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k3s
+          - kubectl
+          - --kubeconfig=/etc/rancher/k3s/k3s.yaml
+          - --request-timeout=8s
+          - get
+          - namespace
+          - kube-system
+          - -o
+          - "jsonpath={.metadata.uid}"
+      changed_when: false
+      check_mode: false
+      register: observed_cluster
+
+    - name: Require the reviewed cluster
+      ansible.builtin.assert:
+        that:
+          - observed_cluster.stdout == rbx_cluster_kube_system_uid
+
+    - name: Create dedicated probe group
+      ansible.builtin.group:
+        name: rbx-etcd-probe
+        system: true
+
+    - name: Create dedicated probe user with no login
+      ansible.builtin.user:
+        name: rbx-etcd-probe
+        group: rbx-etcd-probe
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: true
+
+    - name: Declare the textfile and executable directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: "{{ item.owner }}"
+        group: "{{ item.owner }}"
+        mode: "0755"
+        state: directory
+      loop:
+        - {path: /var/lib/rbx-etcd-textfiles, owner: rbx-etcd-probe}
+        - {path: /usr/local/libexec, owner: root}
+
+    - name: Install the read-only localhost probe
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../scripts/etcd-local-textfile.py"
+        dest: /usr/local/libexec/rbx-etcd-local-textfile.py
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install bounded observer with localhost-only networking
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/rbx-etcd-local-textfile.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Observe the local native etcd metrics endpoint
+          After=k3s.service
+
+          [Service]
+          Type=oneshot
+          User=rbx-etcd-probe
+          Group=rbx-etcd-probe
+          ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/rbx-etcd-local-textfile.py
+          TimeoutStartSec=8s
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          PrivateDevices=yes
+          ReadWritePaths=/var/lib/rbx-etcd-textfiles
+          RestrictAddressFamilies=AF_INET AF_UNIX
+          IPAddressDeny=any
+          IPAddressAllow=localhost
+          MemoryMax=64M
+          Nice=10
+
+    - name: Install a one-minute probe timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/rbx-etcd-local-textfile.timer
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Sample the local native etcd metrics
+
+          [Timer]
+          OnBootSec=20s
+          OnUnitActiveSec=60s
+          AccuracySec=5s
+
+          [Install]
+          WantedBy=timers.target
+
+    - name: Enable only the local observer timer
+      ansible.builtin.systemd_service:
+        name: rbx-etcd-local-textfile.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: not ansible_check_mode
