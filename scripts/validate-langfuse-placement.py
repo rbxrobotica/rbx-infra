@@ -22,6 +22,12 @@ def validate(docs):
     assert container['resources'] == {
         'requests': {'cpu': '200m', 'memory': '768Mi'},
         'limits': {'cpu': '1', 'memory': '1536Mi'}}
+    env = container['env']
+    assert [item for item in env if item['name'] == 'DATABASE_ARGS'] == [
+        {'name': 'DATABASE_ARGS',
+         'value': 'application_name=rbx-langfuse-web&connection_limit=4'}]
+    assert not container.get('envFrom'), 'Review pool argument precedence before importing env'
+    assert not any(item['name'] == 'DATABASE_URL' for item in env), 'Explicit URL bypasses DATABASE_ARGS'
 
     worker = objects[('Deployment', 'langfuse-worker')]
     pod = worker['spec']['template']['spec']
@@ -30,6 +36,7 @@ def validate(docs):
     assert not pod.get('nodeSelector') and not pod.get('tolerations'), 'Stage one leaves worker scheduling alone'
     assert not container.get('resources'), 'Stage one leaves worker resources alone'
     assert container['image'] == 'langfuse/langfuse-worker:3.174.1'
+    assert all(item['name'] != 'DATABASE_ARGS' for item in container['env']), 'Web pool arguments must stay web-only'
     claims = {'langfuse-clickhouse-shard0': '50Gi',
               'langfuse-zookeeper': '8Gi', 'langfuse-redis-primary': '8Gi'}
     for name, size in claims.items():

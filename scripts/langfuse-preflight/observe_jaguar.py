@@ -33,9 +33,12 @@ try:
         count(*) FILTER (WHERE state='active')::int,
         count(*) FILTER (WHERE state='active' AND wait_event_type='Lock')::int,
         count(*) FILTER (WHERE state='idle in transaction')::int,
+        count(*) FILTER (WHERE usename='langfuse')::int,
+        count(*) FILTER (WHERE usename IS DISTINCT FROM 'langfuse')::int,
         count(*) FILTER (WHERE xact_start<clock_timestamp()-interval '5 minutes')::int
         FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()""")
-    activity=dict(zip(('connections','active','active_lock_waiters','idle_in_transaction','transactions_over_5min'),cur.fetchone()))
+    activity=dict(zip(('connections','active','active_lock_waiters','idle_in_transaction',
+        'langfuse_login_connections','non_langfuse_connections','transactions_over_5min'),cur.fetchone()))
     cur.execute('SELECT count(*)::int FROM pg_locks WHERE NOT granted')
     ungranted=cur.fetchone()[0]
     cur.execute("""SELECT datname,numbackends,xact_commit,xact_rollback,blks_read,blks_hit,

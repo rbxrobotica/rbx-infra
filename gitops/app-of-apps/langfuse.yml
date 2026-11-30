@@ -47,6 +47,11 @@ spec:
                   operator: Equal
                   value: analytics
                   effect: NoSchedule
+              # Prisma pools are per bundled client. Tag web sessions for the
+              # PostgreSQL rollout budget and cap each of its four pools.
+              additionalEnv:
+                - name: DATABASE_ARGS
+                  value: "application_name=rbx-langfuse-web&connection_limit=4"
             resources:
               requests:
                 cpu: 200m

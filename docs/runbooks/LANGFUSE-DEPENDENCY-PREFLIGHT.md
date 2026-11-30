@@ -385,8 +385,8 @@ the bound measurements, not those general documents.
 
 ## Web-only rollout window
 
-**Status on 30 November: HOLD for connections.** At 12:36–12:41 BRT, the
-read-only jaguar baseline sampled 84–91 client connections and at least
+**Default pool configuration failed admission.** At 12:36–12:41 BRT on
+30 November, the read-only jaguar baseline sampled 84–91 client connections and at least
 21.421 GiB available RAM. The sampled 24-hour memory minimum was 21.276 GiB.
 PostgreSQL 16 had 200 total client slots, with three reserved for superusers.
 The Langfuse login and database had unlimited connection settings. Twelve
@@ -428,18 +428,51 @@ these steps before booking. Document scope and rollback if they can write.
 Recheck the rendered replica count, image digests and rolling strategy.
 Count the old replica through termination and until its sessions drain.
 
-An offline chart render and stubbed startup verified that a web-only
-`DATABASE_ARGS=connection_limit=4` reaches `DATABASE_URL` and `DIRECT_URL`
-without changing the worker or the other 30 rendered objects. This candidate
-would budget 16 for the four identified new-web pools. The current draft
-retains the deployed connection settings. Before promoting the candidate,
-test the exact web build with synthetic PostgreSQL 16 data, concurrent traffic
-across the discovered pool paths, the startup phases, and termination overlap.
-Measure PostgreSQL sessions and watch for pool exhaustion and request
-latency. Recompute the total with worst-case growth from old web and worker,
-new web, verified startup paths and unrelated clients. If the combined
-margin still fails, qualify a service-specific aggregate connection budget or
-plan an explicitly accepted interruption in a serialized cutover.
+### Web pool candidate verified in isolation
+
+The draft sets the web-only `DATABASE_ARGS` to
+`application_name=rbx-langfuse-web&connection_limit=4`. The pinned chart
+renders one copy of that variable with no URL override. The worker and the
+other 30 rendered objects retain their original configuration.
+
+The exact web image ran against synthetic PostgreSQL 16.15, Redis and a
+single-node ClickHouse in a temporary loopback-only network. Loading the
+four distinct Prisma client objects from the shipped bundles and issuing
+eight concurrent queries to each produced 32 backends in the uncapped
+control and 16 with the limit. Both runs completed 32 queries without pool
+timeouts. Queuing increased synthetic long-query p95 from 632 to 1,081 ms.
+The seven-route HTTP trials completed 2,016 responses with HTTP 200,
+including parallel traffic to both replicas. At 16-way burst concurrency,
+p95 was 44.1 ms with the default and 48.0 ms with the cap. The overlap
+reached 11 total web clients and the owned old web process drained its
+PostgreSQL connections after SIGTERM. These results cover the synthetic
+profile. Record live service latency before and during a later rollout.
+
+Cold initialization applied the bundled PostgreSQL and ClickHouse
+migrations. Warm startup with the old replica still running executed the
+cleanup script, reported no pending PostgreSQL migrations, and returned
+`no change` for ClickHouse. Both migration ledger signatures matched before
+and after this warm start. Review the live migration ledgers and startup
+authority separately, including the production ClickHouse topology. Check
+the [isolated exercise and jaguar receipt](../infra/evidence/langfuse-web-pool-lab-20261130.json).
+
+Use the same-snapshot PostgreSQL observer split by login. Count up to 36
+sessions for the old web, nine for the unchanged single-pool worker on
+altaica, and 16 for the capped web. Reserve two extra slots for the observer
+and contingency. The resulting budget is `non-Langfuse sessions + 63`.
+With the existing 150 stop line, admit at most 86 non-Langfuse clients.
+The 12:59:35–13:04:35 BRT observation measured 67–74 non-Langfuse
+connections and 12 from the shared login, with 21.426 GiB minimum
+available memory. The modeled total reached 137 and the projection passed
+all 31 samples. Refresh this observation at the actual window.
+Confirm the worker still runs on altaica, the old/new revision counts match,
+and any observed use of the shared role is covered by the model. Recalculate
+if those inputs change. When using the existing incremental guard, subtract
+only the minimum Langfuse session count verified in the same fresh baseline
+and ready sample from 63. Retain the higher projection if either guard is
+stricter. Continue to block if the combined model or a live stop condition
+fails. Synthetic startup and sampled headroom support staging the proposal.
+Window booking still depends on fresh admission and coordination.
 
 Source bindings for the model are the
 [pinned Langfuse web entrypoint](https://github.com/langfuse/langfuse/blob/1e3535e126fc918781f45753706ff0f576b12175/web/entrypoint.sh),
