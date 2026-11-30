@@ -157,9 +157,20 @@ No item below is recorded as executed by this proposal.
 
 The [dependency package and measured database baseline](LANGFUSE-DEPENDENCY-PREFLIGHT.md)
 provide the exact client, pinned image, local manifest renderer and numerical
-stop limits. Both earlier client Jobs were removed after PostgreSQL rejected
-their TLS connections under the existing HBA policy. The S3 fixture has since
-been created and verified. The restricted HBA correction is pending deployment.
+stop limits. The restricted HBA rule was applied and reloaded on 30 November
+without restarting PostgreSQL. The corrected clients then verified all four
+dependencies from jaguar. This closes the dependency connectivity check for
+the tested profiles. API stability and the application pool budget still gate
+the proposed relocation.
+
+The 30 November observation from 00:11:56 to 00:26:56 BRT did not pass.
+The direct readiness counts were 26/31 on altaica, 30/31 on tiger and
+31/31 on sumatrae. Prometheus captured at least 24 new 5xx on altaica and
+five on tiger, with scrape or counter coverage gaps on both. Native etcd
+samples were incomplete on those two peers. Altaica reached 197 MiB of
+available memory and 20.12% full memory PSI in a ten-second window.
+The full [operation and peer receipts](../infra/evidence/langfuse-hba-window-20261130.json)
+record the observed health separately from dependency connectivity.
 
 - Run two sequential bounded diagnostic Jobs on jaguar, one exercising each
   component identity. Use namespace `langfuse`, service account `langfuse`,

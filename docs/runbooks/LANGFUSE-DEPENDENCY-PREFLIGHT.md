@@ -1,10 +1,33 @@
 # Langfuse dependency preflight and jaguar baseline
 
-Status: **two authorized client-only Jobs executed; qualification failed;
-temporary resources removed**. Langfuse was not started. The original proposal
-and baseline below remain historical; the later diagnostic window is recorded
-separately. The follow-up prepared the HBA correction and verified the S3
-fixture. The Langfuse rollout remains blocked.
+Status: **the two corrected client-only profiles passed on jaguar**. The
+restricted PostgreSQL HBA rule was reloaded and the temporary diagnostic
+resources were removed. The Langfuse rollout remains blocked by separate
+application capacity and control-plane stability checks.
+
+## HBA operation and dependency verification on 30 November
+
+At 00:09:58 BRT the reviewed HBA rule was added and reloaded on jaguar.
+The before/candidate hashes matched, the existing 92 rules retained their
+order, and the new TLS/SCRAM rule parsed as the 93rd. The PostgreSQL postmaster
+start time remained unchanged. The original bytes are in a protected rollback
+copy on jaguar.
+
+Both first-round profiles authenticated to PostgreSQL over TLS, confirmed a
+read-only transaction and rolled back. The clients then stopped on ClickHouse
+HTTP 500. Two matching server log entries reported code 164 when the client
+tried to set `readonly` on an HTTP GET. The corrected client uses an
+authenticated GET with a fixed constant query that verifies the effective
+read-only mode, without changing URL settings or reading tables.
+
+The two corrected profiles, web and worker, subsequently passed PostgreSQL,
+ClickHouse, Redis AUTH/PING and the signed empty-fixture S3 HEAD from jaguar.
+Each Job finished and was removed before its successor. Final inspection found
+zero diagnostic Jobs, Pods or ConfigMaps and the same existing Deployment
+configuration and NetworkPolicies. No application was started.
+
+The two runs and the separate 15-minute API observation are recorded in
+[the execution receipts](../infra/evidence/langfuse-hba-window-20261130.json).
 
 ## Renewed observation and current diagnostic window
 
@@ -79,7 +102,7 @@ and no new stop latch. The original latch remains preserved, and no diagnostic
 Pod was created in the follow-up. See the
 [remediation receipts](../infra/evidence/langfuse-remediation-20261129.json).
 
-### Restricted correction proposal, not applied
+### Restricted correction prepared after the first window
 
 The existing Langfuse Ansible role adds public node `/32` entries. The repository
 already documents same-host, unsnat'd Pod traffic in
@@ -117,7 +140,7 @@ post-reload checks fail, restore the original bytes, reload and verify recovery
 under the same approved window. The full database role also changes passwords,
 grants and firewall rules and is outside the scope of this HBA correction.
 Any repeat of the diagnostic Jobs needs a fresh baseline and a coordinated
-window. The HBA change and reload have not been applied.
+window. The 30 November execution above records the later HBA change and reload.
 
 ### Verified S3 fixture
 
