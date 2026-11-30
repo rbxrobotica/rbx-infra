@@ -114,6 +114,12 @@ web limit plus a 128 MiB diagnostic and 512 MiB backup peak would require
 conservative gate for now. Require a known web connection-pool peak, account
 for old/new overlap, and verify fresh host and database telemetry.
 
+The 30 November [web-only window](LANGFUSE-DEPENDENCY-PREFLIGHT.md#web-only-rollout-window)
+found a four-pool static model in the shipped web image. At the default
+sizing, the possible new web demand takes the sampled total to 152–159
+connections against the 150 sustained guard. The database and scheduler
+memory checks pass. The connection budget keeps this rollout on hold.
+
 Before admission, record the database's baseline latency and the database
 owner's numerical abort thresholds for latency, CPU and I/O pressure. An
 unfilled threshold or missing metric blocks the window; this proposal does

@@ -1,0 +1,272 @@
+{
+  "schema_version": 1,
+  "status": "hold_connection_budget",
+  "reviewed_worktree_base": "17c3a7e0434d716ed315dae99f3e2b8c64da2590",
+  "live_infra_revision": "97ed20a52f4b5f14b5a967dcd25089f2ae921008",
+  "langfuse_runtime": {
+    "upstream_commit": "1e3535e126fc918781f45753706ff0f576b12175",
+    "chart": "1.5.31",
+    "app": "3.174.1",
+    "prisma": "6.19.3",
+    "prisma_engines_commit": "c2990dca591cba766e3b7ef5d9e8a84796e47ab7",
+    "pods": [
+      {
+        "node": "altaica",
+        "phase": "Running",
+        "deleting": false,
+        "containers": [
+          {
+            "name": "langfuse-web",
+            "image": "docker.io/langfuse/langfuse:3.174.1",
+            "imageID": "docker.io/langfuse/langfuse@sha256:e54883f4535a08505e20169d51ed7cd5f8f0505294a6ba982dfa64c78edc5c0a",
+            "ready": true,
+            "restartCount": 2
+          }
+        ]
+      },
+      {
+        "node": "altaica",
+        "phase": "Running",
+        "deleting": false,
+        "containers": [
+          {
+            "name": "langfuse-worker",
+            "image": "docker.io/langfuse/langfuse-worker:3.174.1",
+            "imageID": "docker.io/langfuse/langfuse-worker@sha256:acd2bfe3ce3d730927c055656e620f48777b3c4638063cd0125b0dc90cc97246",
+            "ready": true,
+            "restartCount": 488
+          }
+        ]
+      }
+    ],
+    "web_amd64_manifest": "sha256:2607d44982a174e75035d894086f455634d5bfac6d0e7997416e0cb3717bb0c1",
+    "web_server_layer": "sha256:0851f7d2e8006c65f383e58613e2bff1ada4445c313221a4f509db9ed79ccdbb",
+    "web_factory_module_ids": [
+      7466,
+      119790,
+      572347,
+      962240
+    ],
+    "web_factory_chunk_occurrences": 11,
+    "audited_module_runtime_files": [
+      "chunks/[turbopack]_runtime.js",
+      "chunks/ssr/[turbopack]_runtime.js"
+    ],
+    "worker_shared_db_factory_instances_found_in_package": 1,
+    "default_per_pool_upper_input": {
+      "formula": "physical_cpu_count * 2 + 1",
+      "altaica_possible_logical_cpus": 4,
+      "jaguar_possible_logical_cpus": 8
+    },
+    "shared_login": true,
+    "live_web_or_worker_has_explicit_pool_cap": false,
+    "web_startup_runs_sequential_cleanup_and_migrations_before_server": true,
+    "application_pool_peak_measured_under_load": false
+  },
+  "postgresql_jaguar": {
+    "samples": 31,
+    "start_utc": "2026-11-30T15:36:40.634853+00:00",
+    "postmaster_start": "2026-10-18 17:44:55.373107+02",
+    "end_utc": "2026-11-30T15:41:40.539809+00:00",
+    "elapsed_seconds": 300.134,
+    "available_memory_GiB": {
+      "min": 21.421,
+      "median": 21.446,
+      "p95": 21.464,
+      "max": 21.469
+    },
+    "cpu_busy_pct": {
+      "min": 3.762,
+      "median": 4.506,
+      "p95": 7.181,
+      "max": 7.282
+    },
+    "select1_ms": {
+      "min": 0.101,
+      "median": 0.772,
+      "p95": 1.93,
+      "max": 2.254
+    },
+    "connection_ms": {
+      "min": 7.419,
+      "median": 10.437,
+      "p95": 27.997,
+      "max": 29.738
+    },
+    "connections": {
+      "min": 84,
+      "median": 87,
+      "p95": 91,
+      "max": 91
+    },
+    "max_connections": 200,
+    "track_io_timing": "off",
+    "max_memory_full_psi_pct": 0.0,
+    "max_io_full_psi_pct": 1.05,
+    "max_cpu_some_psi_pct": 6.27,
+    "max_active_lock_waiters": 0,
+    "max_ungranted_locks": 0,
+    "raw_sha256": "727afc1262bffa324212bf4b93afd664d231eacdb662e391a5b8b14480c22a1e",
+    "server_catalog": {
+      "version": 160015,
+      "read_only": true,
+      "max_connections": 200,
+      "reserved_connections": 0,
+      "superuser_reserved_connections": 3,
+      "role_limit": -1,
+      "role_superuser": false,
+      "role_can_use_reserved": false,
+      "database_limit": -1,
+      "other_client_connections": 84,
+      "langfuse_role_database_clients": 12,
+      "langfuse_role_clients": 12,
+      "langfuse_database_clients": 12
+    },
+    "memory_24h_min_GiB": 21.276,
+    "memory_24h_samples": 2879,
+    "native_exporter_connection_history_series_found": 0,
+    "old_operational_limits_preserved": {
+      "memory_margin_GiB": 8,
+      "new_application_peak_MiB": 2560,
+      "one_diagnostic_peak_MiB": 128,
+      "additional_backup_peak_MiB": 512,
+      "pre_stage_memory_required_GiB": 11.125,
+      "local_select1_ms": 50,
+      "local_connection_ms": 149,
+      "connections_sustained": 150,
+      "connections_immediate": 170,
+      "memory_full_psi_pct": 1,
+      "io_full_psi_pct": 5,
+      "cpu_some_psi_pct": 50,
+      "cpu_busy_pct": 85,
+      "disk_await_ms": 25,
+      "sustained_samples": 3,
+      "sample_interval_seconds": 10,
+      "baseline_valid_seconds": 900
+    },
+    "prior_hba_window_sampled_connection_max": 109
+  },
+  "kubernetes_jaguar": {
+    "ready": true,
+    "unschedulable": false,
+    "dedicated_analytics_taint": true,
+    "allocatable_cpu_m": 8000,
+    "requested_cpu_m": 460,
+    "allocatable_memory_KiB": 24608568,
+    "requested_memory_MiB": 1568,
+    "web_requested_cpu_m": 200,
+    "web_requested_memory_MiB": 768
+  },
+  "connection_admission": {
+    "new_web_model": 68,
+    "old_web_model": 36,
+    "combined_old_and_new_web_model": 104,
+    "new_web_added_to_observed_load": {
+      "min": 152,
+      "max": 159
+    },
+    "recorded_rows": 31,
+    "projected_admission_blocked_rows": {
+      "projected_database_connection_limit": 31
+    },
+    "uses_full_new_web_static_budget_with_no_credit_against_existing_clients": true,
+    "old_web_and_worker_growth_or_observer_extra_not_needed_to_reproduce_hold": true,
+    "maximum_additional_clients_at_sampled_91_to_stay_strictly_below_150": 58,
+    "candidate": {
+      "rendered_objects": 31,
+      "changed_resources": [
+        "Deployment/langfuse-web"
+      ],
+      "changed_variable": "DATABASE_ARGS",
+      "candidate_per_pool": 4,
+      "applied": false,
+      "database_or_network_used": false,
+      "expected_entrypoint_sequence": [
+        "prisma execute",
+        "prisma deploy",
+        "clickhouse_migration",
+        "connection_limit=4"
+      ]
+    },
+    "candidate_full_application_load_test_completed": false
+  },
+  "control_plane": {
+    "direct_readiness_snapshot": [
+      {
+        "node": "altaica",
+        "checked_utc": "2026-11-30T15:42:08.437807+00:00",
+        "ready": true,
+        "etcd_ready": true
+      },
+      {
+        "node": "tiger",
+        "checked_utc": "2026-11-30T15:42:08.437979+00:00",
+        "ready": true,
+        "etcd_ready": true
+      },
+      {
+        "node": "sumatrae",
+        "checked_utc": "2026-11-30T15:42:08.438188+00:00",
+        "ready": true,
+        "etcd_ready": true
+      }
+    ],
+    "prometheus_end_utc": "2026-11-30T15:39:16+00:00",
+    "prometheus_healthy_scrapes_per_peer": [
+      30,
+      30,
+      30
+    ],
+    "prometheus_new_5xx_estimates": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "new_formal_direct_api_etcd_stability_window_completed": false,
+    "prometheus_min_up_per_peer": [
+      1,
+      1,
+      1
+    ]
+  },
+  "coordination": {
+    "production_window_reserved": false,
+    "robson_437_status": "ACK_NO_ROBSON_CONFLICT_FOR_PREPARATION",
+    "iteruno_438_notice": "https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7283283041",
+    "iteruno_argo_synced_healthy_with_no_active_operation_at_preparation": true,
+    "backup_process_snapshot": {
+      "backup_process_counts": {
+        "borg": 0,
+        "pg_basebackup": 0,
+        "pg_dump": 0,
+        "pg_dumpall": 0,
+        "pgbackrest": 0,
+        "rclone": 0,
+        "restic": 0,
+        "wal-g": 0
+      },
+      "possibly_related_systemd_timer_units": [
+        "dpkg-db-backup.timer"
+      ],
+      "checked_utc": "2026-11-30T15:43:40.845399+00:00"
+    },
+    "known_kubernetes_backup_or_retention_jobs_active_at_snapshot": 0
+  },
+  "production": {
+    "langfuse_web_rollout": false,
+    "changes": false,
+    "merge_or_sync": false
+  },
+  "private_receipt_hashes": {
+    "runtime-summary.json": "404ae8c05a53c7ddcbe4dcbaeff03c408c62b76cd9ce097579cb68c55ac42d82",
+    "oci-summary.json": "64d4632983de2c7bb8b770f4124ed32ee2db3b88e5e31c21da36a13b9f05820d",
+    "factory-identities.json": "7655c73b7cdcea4e4880a12205991b18205bdfb9d635025e1395e48acb16c0bf",
+    "worker-oci-summary.json": "a017d96f701a925e9fc459f931de8437a0eefa9c0127cc97569cecab0285d0f1",
+    "worker-bundle-summary.json": "eabbd89784bf7c3aae485f8cee59145ca05bff3d31d7f8796a389d36e307e6e4",
+    "connection-catalog.json": "e20dfa4275ce3db59f54baca3b558634feb2d7fd7545f3111c709adb5a95ea9c",
+    "prom-mapped.raw.json": "1e4efe1cc53a9a5386aa6d5181383821ca2fab80eba93df1aba76ea5f2eba257",
+    "candidate-wrapper-validation.json": "73571062ec63ad3c514bbdb1780125a2beb0166aa650d388f24ec3708d783699",
+    "robson-ack.json": "dd061c182c1f1591fd30b362de8d90f95d8f3a00ff0423de53fcf672f2d07176"
+  }
+}

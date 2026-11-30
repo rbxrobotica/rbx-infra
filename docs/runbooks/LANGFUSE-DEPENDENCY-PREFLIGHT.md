@@ -231,12 +231,9 @@ minimum would leave about 18.267 GiB under that scenario. This arithmetic is
 not a promise about database peaks or image-pull CPU/I/O; continue observing
 the host and keep the 8 GiB margin throughout.
 
-One sequential diagnostic adds at most one PostgreSQL connection. For real
-application startup, count configured web/worker pools and old/new overlap
-before sync: with a measured maximum of 91, the sustained guard leaves only
-59 connections up to the stop line (so admission must stay below that). The current four Langfuse backends do not prove
-its maximum pool demand. Unknown peak pool demand blocks application startup;
-do not infer it from idle connection counts.
+One sequential diagnostic adds at most one PostgreSQL connection. The
+[web-only rollout window](#web-only-rollout-window) records the later
+calculation for the shipped web artifact, including old/new overlap.
 
 The evaluator only reports reasons to stop. It is **not installed**, does not
 pause Argo or kill application pods, and does not grant rollback authority. In
@@ -385,3 +382,84 @@ References: [PostgreSQL 16 statistics](https://www.postgresql.org/docs/16/monito
 explain collection lag and optional I/O timing; [Kubernetes readiness gates](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-readiness-gate)
 define missing custom conditions as false. Host-specific conclusions come from
 the bound measurements, not those general documents.
+
+## Web-only rollout window
+
+**Status on 30 November: HOLD for connections.** At 12:36–12:41 BRT, the
+read-only jaguar baseline sampled 84–91 client connections and at least
+21.421 GiB available RAM. The sampled 24-hour memory minimum was 21.276 GiB.
+PostgreSQL 16 had 200 total client slots, with three reserved for superusers.
+The Langfuse login and database had unlimited connection settings. Twelve
+connections on one catalog read belonged to the shared Langfuse login and
+database. The earlier HBA window sampled up to 109 clients. Continuous
+database-wide history and individual web and worker peaks remain unavailable.
+See the
+[baseline evidence and budget replay](../infra/evidence/langfuse-web-window-20261130.json).
+
+### Connection budget and startup
+
+The amd64 image digest serving web points to Langfuse 3.174.1 and Prisma
+6.19.3. The source singleton uses a module-local static field in production.
+The shipped standalone server registers the Prisma factory in eleven chunks
+under four distinct module identifiers across its server and SSR runtimes.
+Budget one pool per discovered module identity in the single configured
+Node server process. Treat this as a conservative static model of the
+inspected artifact. An observed application-wide maximum still needs an
+isolated startup and traffic replay across those route groups.
+
+The live Deployments supply the database fields individually with no
+`DATABASE_ARGS` or URL override. The pinned Prisma connector uses
+`physical CPUs × 2 + 1` per client by default. Using possible logical CPUs
+as an upper input gives nine per pool on altaica and seventeen on jaguar. The
+static budgets are 36 for old web and 68 for new web, or 104 for web during
+overlap. The worker shares the database role and remains in the host
+baseline. Keep its growth and restarts in the future admission budget. For
+this draft, adding just the new web budget to the existing sampled load
+projects 152–159 clients. The established guard rejected all 31 samples
+against the sustained stop line of 150. Admission needs a projection strictly
+below 150, with room for startup, the observer and any other authorized work.
+
+The stock wrapper uses the same URL as `DIRECT_URL` when unset. It runs
+Prisma cleanup and schema deployment sequentially before ClickHouse startup
+and the Node runtime. The cleanup can delete specific migration ledger rows,
+and schema deployment can make database changes. Check PostgreSQL and
+ClickHouse migration ledgers and decide explicitly whether startup may run
+these steps before booking. Document scope and rollback if they can write.
+Recheck the rendered replica count, image digests and rolling strategy.
+Count the old replica through termination and until its sessions drain.
+
+An offline chart render and stubbed startup verified that a web-only
+`DATABASE_ARGS=connection_limit=4` reaches `DATABASE_URL` and `DIRECT_URL`
+without changing the worker or the other 30 rendered objects. This candidate
+would budget 16 for the four identified new-web pools. The current draft
+retains the deployed connection settings. Before promoting the candidate,
+test the exact web build with synthetic PostgreSQL 16 data, concurrent traffic
+across the discovered pool paths, the startup phases, and termination overlap.
+Measure PostgreSQL sessions and watch for pool exhaustion and request
+latency. Recompute the total with worst-case growth from old web and worker,
+new web, verified startup paths and unrelated clients. If the combined
+margin still fails, qualify a service-specific aggregate connection budget or
+plan an explicitly accepted interruption in a serialized cutover.
+
+Source bindings for the model are the
+[pinned Langfuse web entrypoint](https://github.com/langfuse/langfuse/blob/1e3535e126fc918781f45753706ff0f576b12175/web/entrypoint.sh),
+[Prisma web factory](https://github.com/langfuse/langfuse/blob/1e3535e126fc918781f45753706ff0f576b12175/packages/shared/src/db.ts)
+and [pinned Prisma pool implementation](https://github.com/prisma/prisma-engines/blob/c2990dca591cba766e3b7ef5d9e8a84796e47ab7/quaint/src/pooled.rs).
+
+### Sequence for an approved window
+
+| Stage | Evidence and decision |
+| --- | --- |
+| T−20 minutes | Reserve one operation with named owners for #439, Robson #437 and Iteruno #438. Confirm the Robson hook has not started, Argo has no competing operation and jaguar has no overlapping database backup or maintenance. Bind the final PR head, chart, image digests, exact rendered diff and recovery revision. Take fresh direct readiness and etcd samples from all three peers, check canonical API 5xx coverage, and verify Argo comparison. The monitoring Application can auto-sync on merge. |
+| T−8 minutes | Refresh the 31-sample jaguar baseline and recheck node readiness, taint, scheduler capacity, dependencies and peak connections. Preserve 11.125 GiB before admission and at least 8 GiB after the full modeled increment. Keep the existing 50 ms query and 149 ms connection guards. Record a fresh ready result from the existing policy using the reviewed connection increment. |
+| T0 | Obtain the operation-specific approval for the frozen revision and sequence. After each authorized action, confirm the corresponding Argo operation and intended resources before advancing. Keep one rollout in flight. |
+| Through startup and drain | Track web readiness, public health, application errors, PostgreSQL connections and locks, worker restarts and host pressure. Confirm the new Pod runs on jaguar and the old Pod and its sessions drain. Halt advancement for 150 clients over three 10-second samples, 170 immediately, less than 8 GiB available, a missing signal, an Argo/API error or a failing service guard. Preserve receipts and keep the healthy serving replica where possible. Any rollback has its own authorization. |
+| At least 15 minutes after drain | Verify relief on altaica and sustained jaguar headroom. Complete the direct API, native etcd and canonical 5xx acceptance window on all three peers. End the reservation only after these checks and a fresh shared-capacity review. |
+
+Robson acknowledged no conflict for preparation and kept #437 held. Iteruno
+was notified on [#438](https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7283283041).
+The preparation snapshot showed Iteruno `Synced/Healthy` with no active Argo
+operation. Booking still requires both owners to confirm the same slot. The
+earlier failed 15-minute direct API window remains the formal result. The
+latest all-peer readiness snapshot and 15 minutes of healthy Prometheus
+scrapes support proceeding with preparation.
