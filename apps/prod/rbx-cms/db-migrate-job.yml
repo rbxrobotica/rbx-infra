@@ -3,8 +3,8 @@
 # Managed by ArgoCD as a Sync hook. Runs before the rbx-cms Deployment wave
 # on every sync and is safe to re-run because `rbx-cms migrate` is idempotent.
 #
-# The Job uses the same backend image as the Deployment and only needs
-# DATABASE_URL from the existing cms secret.
+# The Job uses the same backend image and required configuration as the
+# Deployment. Keep it suspended until the initial database rollout is approved.
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -19,6 +19,8 @@ metadata:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
     argocd.argoproj.io/sync-wave: "-1"
 spec:
+  suspend: true
+  activeDeadlineSeconds: 1200
   backoffLimit: 5
   template:
     metadata:
