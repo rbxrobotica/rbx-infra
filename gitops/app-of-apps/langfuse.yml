@@ -37,8 +37,8 @@ spec:
                 name: langfuse-core
                 key: nextauth-secret
           web:
-            # First pressure mitigation only; see the 2026-11-29 runbook.
-            # Keep all PVC-backed dependencies in their existing locations.
+            # First pressure mitigation: move only web. Investigate worker
+            # liveness restarts separately. Preserve PVC-backed dependencies.
             pod:
               nodeSelector:
                 kubernetes.io/hostname: jaguar
@@ -69,22 +69,6 @@ spec:
               timeoutSeconds: 10
               failureThreshold: 12
               successThreshold: 1
-          worker:
-            pod:
-              nodeSelector:
-                kubernetes.io/hostname: jaguar
-              tolerations:
-                - key: robson.io/dedicated
-                  operator: Equal
-                  value: analytics
-                  effect: NoSchedule
-            resources:
-              requests:
-                cpu: 200m
-                memory: 640Mi
-              limits:
-                cpu: '1'
-                memory: 1Gi
           ingress:
             enabled: true
             className: traefik

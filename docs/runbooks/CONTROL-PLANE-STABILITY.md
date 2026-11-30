@@ -46,7 +46,33 @@ draft at `93170e4`; a successful SQL probe or a Ready node does not clear the AP
 stability gate. The active Iteruno writer has its own scheduling worktree;
 this change does not modify Iteruno or its authorization.
 
-## First mitigation: move only the stateless Langfuse components
+## Follow-up at 07:46–07:52 BRT on 30 November
+
+The [follow-up receipts](../infra/evidence/control-plane-followup-20261130.json)
+bind the host counters, Kubernetes inventory and canonical Prometheus series.
+Altaica had 567 MiB available out of 7,941 MiB in the host sample. Over 15.6
+seconds its kernel scanned 87,155 pages in kswapd, refaulted 61,642 file pages
+and recorded 6,366 major faults. The six-hour Prometheus window reached 1.63%
+available RAM and 23.55% full memory PSI over a one-minute rate interval.
+This is real reclaim pressure. The larger current working sets include bitcoind
+(1,392 MiB, PVC-backed), Langfuse web (about 613 MiB) and ClickHouse (589 MiB,
+PVC-backed). Moving one web replica leaves the stateful services and their
+local volume dependencies intact.
+
+Tiger's five observed API 500s in the overnight window were on GETs for liveness,
+readiness and leases. The Prometheus operation breakdown is extrapolated and
+the canonical scrape fell below three successful peers in four of 61 points.
+In the morning snapshot tiger retained 2,429 MiB available, zero observed
+reclaim and 94.82% CPU PSI some over ten seconds. Its GET/LIST p99 from
+Prometheus was about 3.14 seconds over 15 minutes. Bounded logs showed slow
+etcd read-only operations and ReadIndex waits on several peers. This identifies
+a degraded API/storage path alongside CPU contention. It does not isolate a
+single disk, remote peer, CPU workload or Robson as the cause. The Robson hook
+was still unscheduled and the prior Argo operation ended with a comparison
+timeout. Iteruno was synced and healthy with no concurrent operation observed.
+Journal counts are capped in the evidence and should not be read as rates.
+
+## First mitigation: move only Langfuse web
 
 Web and worker together used about 998 MiB on altaica at the first scrape,
 with **no CPU or memory requests**. Observed 24-hour working-set maxima were
@@ -55,57 +81,49 @@ not bound unsampled startup peaks. The web container also recorded an earlier
 OOM and the worker had 219 restarts with last reason `Error`; the worker's
 restart cause is not established by this pressure diagnosis.
 
-Prepare only these two Deployment changes in
+The older two-component estimate is historical. The current worker has 437
+restarts and Kubernetes recorded liveness connection refusals and kills.
+The latest previous-container log was empty. Establish why the worker does
+not listen and qualify its behavior separately before proposing its relocation.
+Moving it now would combine a restart problem with the web placement test.
+
+Prepare one Deployment change in
 [`gitops/app-of-apps/langfuse.yml`](../../gitops/app-of-apps/langfuse.yml):
 
 | Component | Destination | Requests | Limits |
 | --- | --- | --- | --- |
 | web | jaguar | 200m CPU, 768 MiB | 1 CPU, 1,536 MiB |
-| worker | jaguar | 200m CPU, 640 MiB | 1 CPU, 1,024 MiB |
 
-The exact analytics taint toleration is scoped to these two pods. This is a
-proposed analytics placement, not a general removal of jaguar's dedication.
-Images remain `3.174.1`, chart `1.5.31`, replicas remain one and normal rolling
-update behavior remains unchanged. Both rendered Deployments have no PVC.
-ClickHouse, ZooKeeper, Redis, their volumes, Secret references and PostgreSQL
-configuration are unchanged. No stateful workload or data is moved.
+The exact analytics taint toleration is scoped to web, which has no PVC.
+Image `3.174.1`, chart `1.5.31`, replica count, rolling strategy and probes stay
+as deployed. Worker, ClickHouse, ZooKeeper, Redis, volumes, Secret references
+and PostgreSQL configuration have no new change in this placement proposal.
 
-The pinned chart rendered 31 objects. A before/after comparison found only
-the two node selectors, two tolerations and two resource budgets changed;
-the other 29 objects were identical. CI validates the rendered contracts with
+The pinned chart renders 31 objects. The web node selector, toleration and
+resource budget are the only fields changed in the rendered set. CI validates
+the rendered contracts with
 [`scripts/validate-langfuse-placement.py`](../../scripts/validate-langfuse-placement.py).
 
-Jaguar had about 21.4 GiB available, low host pressure and 424m CPU usage in the
-observed interval. Existing active Pod requests were 460m / 1,568 MiB; after
-the proposal they become 860m / 2,976 MiB. Preserve an additional 100m /
-256 MiB for the existing backup Job. The new containers' combined memory
-limits are 2,560 MiB and CPU limits are two cores; limits are not reservations.
-
-Jaguar also hosts production databases outside Kubernetes. Its apparently
-large Allocatable is not a budget for filling it with Pods. The sampled free
-RAM includes the current host workload, but does not establish database peaks
-or N-1 capacity. A 24-hour minimum-memory query by nodename returned no series;
-it is not evidence of 24-hour headroom. Preserve at least 8 GiB **after the peak
-incremental stage load**, not merely before startup. Subtract the new pods'
-combined memory limits (2.5 GiB), any simultaneous diagnostic client limit and
-any incremental backup peak before comparing projected available RAM to 8 GiB.
-The two Deployments alone therefore require at least 10.5 GiB available before
-starting. With one 128 MiB client and an additional 512 MiB backup peak, require
-at least 11.125 GiB. Avoid double-counting a peak already present in the host
-baseline. Recheck this against the database owner's actual budget and preserve
-the 8 GiB observed margin during execution as well.
+The verified jaguar node-exporter identity gave a 24-hour minimum of 21.276
+GiB available in the sampled series. The proposal adds 200m / 768 MiB of
+declared requests. Refresh current Pod requests and actual backup overlap
+before any rollout. Jaguar hosts production databases outside Kubernetes.
+Preserve at least 8 GiB **after peak additional load**. The single 1,536 MiB
+web limit plus a 128 MiB diagnostic and 512 MiB backup peak would require
+10.125 GiB upfront. The existing deployment guard retains 11.125 GiB as a
+conservative gate for now. Require a known web connection-pool peak, account
+for old/new overlap, and verify fresh host and database telemetry.
 
 Before admission, record the database's baseline latency and the database
 owner's numerical abort thresholds for latency, CPU and I/O pressure. An
 unfilled threshold or missing metric blocks the window; this proposal does
 not invent a safe latency budget for all databases from one host snapshot.
 
-Moving these unrequested processes may relieve about 1 GiB of physical
-pressure on altaica. It does **not** free declared requests there. It does not
-make the altaica hook schedulable, enable kubelet reservations, or qualify a
-stateful relocation. Do not reduce ClickHouse requests simply to make a
-capacity calculation pass. Tiger's hook placement and all Robson migration
-constraints remain a separate proposal.
+Moving web targets about 0.6 GiB of observed physical working set on altaica.
+Measure the actual change after the previous replica is gone. The current
+container has zero requests, so this releases no declared scheduler capacity.
+Tiger's placement for the Robson hook remains a separate proposal and should
+remain held while CPU/etcd behavior and the API acceptance window are red.
 
 ## Remaining gates and staged execution
 
@@ -133,10 +151,10 @@ No item below is recorded as executed by this proposal.
    image versions and dependency manifests frozen. A normal web startup can
    run its existing initialization: do not treat a relocation as a guarantee
    that the application makes no database writes.
-5. Observe web readiness, worker restarts/backlog, Langfuse API behavior,
-   dependency errors, database latency and jaguar headroom while the old pods
-   leave altaica. Stop if recovery consumes the database margin or causes a
-   regression. Readiness alone does not prove worker processing.
+5. Observe web readiness, Langfuse API behavior, dependency errors, database
+   latency and jaguar headroom as the old web replica leaves altaica. Check
+   concurrent worker restart/backlog readings as service context. Stop if the
+   change consumes the database margin or causes a regression.
 6. After the change, collect at least 15 minutes at a bounded cadence (for
    example every 30 seconds) from **each existing API endpoint**: `/readyz`,
    representative object GET/LIST latency and fresh API 5xx counters. Require
@@ -221,7 +239,7 @@ With both eligible nodes, #438 is intended to spread across tiger and bengal;
 it does not qualify bengal for arbitrary production workloads. Do not assume
 cordon alone removes a topology-spread domain without testing that mode.
 
-Langfuse's two proposed placements add nothing to tiger's budget. First qualify
+The proposed web placement adds nothing to tiger's budget. First qualify
 the pressure mitigation and API/Argo comparison stability, then serialize each
 authorized application rollout, refreshing the shared budget between them.
 Concurrent changes invalidate attributing an improvement solely to Langfuse.
@@ -229,7 +247,7 @@ The Iteruno owner retains its worktree and authorization; this front changes
 no Iteruno manifests and does not override another chat's authority.
 
 Rollback requires its own authorized GitOps change. Check capacity before
-reverting a node selector: blindly returning both components to altaica can
+reverting a node selector: returning web to altaica can
 restore the original pressure. Preserve all PVCs, application credentials and
 the healthy Robson daemon. A failing new Langfuse replica normally leaves its
 old replica serving under the unchanged rolling strategy; still check the
@@ -239,12 +257,15 @@ actual controller state before deciding what to do.
 
 Keep the existing 15% memory warning. The proposed monitoring change adds a
 10% memory critical alert (two minutes), full memory PSI above 5% over five
-minutes (one minute pending), and fresh API 5xx errors (one minute pending).
+minutes (one minute pending), fresh API 5xx errors (one minute pending), and
+fewer than three successful canonical API scrapes for two minutes.
 Node-exporter pressure metrics were observed on all five nodes. API errors use
-the observed `:6443` scrape, excluding the duplicate family exposed on `:10250`.
-Validate that canonical coverage still includes all three servers before
-accepting alerts. Synthetic promtool cases cover healthy inputs, sustained
-faults, recovery and duplicated scrapes. No fault was injected into production.
+the canonical `job=apiserver` scrape on `:6443`. The coverage rule counts
+successful distinct instances and handles completely missing series; duplicate
+scrapes and `:10250` do not satisfy the expected three peers. The two-minute
+alert identifies sustained loss; any missing sample still blocks a timed
+rollout acceptance. Synthetic cases cover down, absent, recovered and duplicate
+scrapes.
 
 The repository's container test launcher was blocked by local rootless
 `newuidmap` permissions. Equivalent extraction, rule checks and tests passed

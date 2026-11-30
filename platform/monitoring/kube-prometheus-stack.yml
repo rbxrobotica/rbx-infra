@@ -941,7 +941,7 @@ spec:
                   - alert: RBXControlPlaneAPIServerErrors
                     # k3s also exposes this family on kubelet :10250. Use the
                     # observed canonical API scrape to avoid duplicate pages.
-                    expr: sum by (instance) (increase(apiserver_request_total{instance=~".*:6443",code=~"5.."}[5m])) > 0
+                    expr: sum by (instance) (increase(apiserver_request_total{job="apiserver",instance=~".*:6443",code=~"5.."}[5m])) > 0
                     for: 1m
                     labels:
                       severity: critical
@@ -949,6 +949,17 @@ spec:
                     annotations:
                       summary: Kubernetes API {{ $labels.instance }} returned server errors
                       description: Hold application rollouts and inspect each API endpoint and host pressure. A Ready node alone does not clear this alert.
+                  - alert: RBXControlPlaneAPIScrapeCoverageLow
+                    # RBX has three etcd voters/API endpoints in the k3s_server
+                    # inventory. Change this floor along with any approved topology change.
+                    expr: (sum(max by (instance) (up{job="apiserver",instance=~".*:6443"})) or vector(0)) < 3
+                    for: 2m
+                    labels:
+                      severity: critical
+                      rbx_workstream: infra
+                    annotations:
+                      summary: RBX has fewer than three successful Kubernetes API scrapes
+                      description: The API error series can be incomplete. Check /readyz and native etcd metrics on each control-plane peer before any rollout.
         prometheusOperator:
           admissionWebhooks:
             enabled: false

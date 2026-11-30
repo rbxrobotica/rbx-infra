@@ -10,22 +10,26 @@ import yaml
 
 def validate(docs):
     objects = {(d['kind'], d['metadata']['name']): d for d in docs}
-    expected = {'langfuse-web': ('768Mi', '1536Mi'),
-                'langfuse-worker': ('640Mi', '1Gi')}
-    for name, (request, limit) in expected.items():
-        deployment = objects[('Deployment', name)]
-        pod = deployment['spec']['template']['spec']
-        assert pod['nodeSelector'] == {'kubernetes.io/hostname': 'jaguar'}, name
-        assert pod['tolerations'] == [{'key': 'robson.io/dedicated', 'operator': 'Equal',
-                                      'value': 'analytics', 'effect': 'NoSchedule'}], name
-        assert deployment['spec']['replicas'] == 1, name
-        assert not any('persistentVolumeClaim' in v for v in pod.get('volumes', [])), name
-        container, = pod['containers']
-        repository = 'langfuse/langfuse' if name == 'langfuse-web' else 'langfuse/langfuse-worker'
-        assert container['image'] == repository + ':3.174.1', name
-        assert container['resources'] == {
-            'requests': {'cpu': '200m', 'memory': request},
-            'limits': {'cpu': '1', 'memory': limit}}, name
+    web = objects[('Deployment', 'langfuse-web')]
+    pod = web['spec']['template']['spec']
+    assert pod['nodeSelector'] == {'kubernetes.io/hostname': 'jaguar'}
+    assert pod['tolerations'] == [{'key': 'robson.io/dedicated', 'operator': 'Equal',
+                                  'value': 'analytics', 'effect': 'NoSchedule'}]
+    assert web['spec']['replicas'] == 1
+    assert not any('persistentVolumeClaim' in v for v in pod.get('volumes', []))
+    container, = pod['containers']
+    assert container['image'] == 'langfuse/langfuse:3.174.1'
+    assert container['resources'] == {
+        'requests': {'cpu': '200m', 'memory': '768Mi'},
+        'limits': {'cpu': '1', 'memory': '1536Mi'}}
+
+    worker = objects[('Deployment', 'langfuse-worker')]
+    pod = worker['spec']['template']['spec']
+    container, = pod['containers']
+    assert worker['spec']['replicas'] == 1
+    assert not pod.get('nodeSelector') and not pod.get('tolerations'), 'Stage one leaves worker scheduling alone'
+    assert not container.get('resources'), 'Stage one leaves worker resources alone'
+    assert container['image'] == 'langfuse/langfuse-worker:3.174.1'
     claims = {'langfuse-clickhouse-shard0': '50Gi',
               'langfuse-zookeeper': '8Gi', 'langfuse-redis-primary': '8Gi'}
     for name, size in claims.items():
@@ -50,6 +54,7 @@ def main():
     values = yaml.safe_load(source['helm']['values'])
     assert not values['langfuse'].get('nodeSelector'), 'Do not relocate the whole stack'
     assert not values['langfuse'].get('tolerations'), 'Do not grant a stack-wide taint bypass'
+    assert 'worker' not in values['langfuse'], 'Worker changes require a separate stage'
     with tempfile.TemporaryDirectory(prefix='rbx-langfuse-contract-') as temp:
         directory = Path(temp)
         (directory/'values.yml').write_text(source['helm']['values'])
@@ -66,7 +71,7 @@ def main():
                                 check=True, capture_output=True, text=True, timeout=60)
         docs = [d for d in yaml.safe_load_all(result.stdout) if isinstance(d, dict)]
         validate(docs)
-    print('Langfuse: pinned images, two stateless placements and existing PVC contracts passed')
+    print('Langfuse: pinned images, web-only placement, existing worker and PVC contracts passed')
 
 
 if __name__ == '__main__':
