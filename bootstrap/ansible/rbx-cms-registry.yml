@@ -1,0 +1,22 @@
+---
+# Stage only the namespaced pull Secret after the held application passes checks.
+- name: Stage CMS registry access with its migration held
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - group_vars/all/main.yml
+    - roles/k8s-secrets/defaults/main.yml
+  tasks:
+    - name: Check the held CMS and optionally stage its registry Secret
+      ansible.builtin.command:
+        argv: >-
+          {{ [ansible_playbook_python,
+              playbook_dir + '/../../scripts/presence/registry_recovery.py',
+              '--application', 'rbx-cms',
+              '--kubeconfig', kubeconfig_path,
+              '--expected-cluster-uid', rbx_cluster_kube_system_uid]
+             + ([] if ansible_check_mode else ['--apply']) }}
+      changed_when: not ansible_check_mode
+      check_mode: false
+      no_log: true

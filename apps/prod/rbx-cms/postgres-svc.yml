@@ -4,6 +4,8 @@ kind: Service
 metadata:
   name: rbx-cms-postgres
   namespace: rbx-cms
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 spec:
   ports:
     - port: 5432
@@ -13,6 +15,8 @@ kind: Endpoints
 metadata:
   name: rbx-cms-postgres
   namespace: rbx-cms
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
 subsets:
   - addresses:
       - ip: 161.97.147.76
