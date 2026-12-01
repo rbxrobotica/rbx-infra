@@ -49,6 +49,10 @@ remainder of the 211 kB response took at most 78 ms. Altaica and sumatrae
 returned their similarly sized responses in under 0.55 s. The slow part
 observed on tiger was waiting for the response to begin. CPU contention
 was present, and the exact reason the handler took longer remains open.
+At 22:37:24 UTC the candidate, run in memory as the collector user,
+read all native samples in 4.29 seconds. The installed timer had just
+published a timeout at 22:37:23 UTC. This qualifies the longer read
+budget for a producer canary. The systemd update still needs its own test.
 
 The producer has one six-second deadline for connect, response headers and
 body combined. The systemd unit allows 15 seconds including startup,
@@ -69,6 +73,16 @@ updates but did not identify the sources of the failing GETs. This places
 the errors on the etcd read path without identifying a failing disk,
 network peer, or workload.
 
+In a 70-second comparison around 22:40 UTC, the WAL fsync p99 fell within
+histogram buckets with upper bounds of 128 ms on tiger and sumatrae and
+64 ms on altaica. The backend commit p99 bucket ended at 256 ms on each
+voter. These are bucket bounds from a short sample. The etcd directory,
+container runtime, and kubelet shared the same local filesystem on each
+voter. Peer RTT histograms had only four or five samples per peer,
+and the send failure counters did not increase. This evidence warrants
+measuring storage contention alongside CPU and memory pressure across
+more error intervals.
+
 The previous #444 placement canary did not clear the API gate. Repeating
 that move requires new evidence that the controller's resource use can
 account for the observed pressure. On altaica, validate the memory and
@@ -76,7 +90,10 @@ I/O pressure before considering the already scoped #439 placement. If
 the collector is qualified, correlate per-voter ReadIndex, WAL, commit,
 and RTT with the intervals that actually contain lease errors before
 selecting an etcd or k3s change. Keep the API readiness limits independent
-of the collector deadline.
+of the collector deadline. If storage latency remains high after the
+load relief, qualify isolated etcd storage on one follower with its own
+rollback and verified snapshot restore. Establish usable storage and
+the effect on quorum before preparing a rollout.
 
 ## Staged rollout
 
