@@ -55,7 +55,7 @@ resource "powerdns_record" "erp_kulinaryos_com_a" {
   name    = "erp.kulinaryos.com."
   type    = "A"
   ttl     = 300
-  records = ["116.203.21.141"]
+  records = [local.kulinaryos_prod_ingress_ip]
 }
 
 resource "powerdns_record" "adm_kulinaryos_com_a" {
@@ -154,6 +154,7 @@ locals {
 
   kulinaryos_uat_hosts = toset([
     "test.app",
+    "test.erp",
     "test.prova",
     "test.api",
     "test.crm",
