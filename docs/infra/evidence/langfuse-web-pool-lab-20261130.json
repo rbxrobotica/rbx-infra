@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "status": "isolated_cap_passed_and_sampled_budget_fits",
+  "worksheet_pr_parent": "81421e28be6dfd618ba7af2f3357708ce7edeb18",
+  "synthetic_only": true,
+  "loopback_network_no_default_route": true,
+  "services": {
+    "web": {
+      "repository": "langfuse/langfuse",
+      "platform_digest": "sha256:2607d44982a174e75035d894086f455634d5bfac6d0e7997416e0cb3717bb0c1",
+      "revision": "1e3535e126fc918781f45753706ff0f576b12175"
+    },
+    "postgres": {
+      "repository": "library/postgres",
+      "platform_digest": "sha256:efdf07c2f9d4df592783dcc8ea5f6db02efbf5f6452b527225ff5e58364570e9",
+      "revision": null
+    },
+    "redis": {
+      "repository": "library/redis",
+      "platform_digest": "sha256:942b86c020b801daa83baee4ab6a125c244bf6dba7e5c6996d03e569e6aa1c19",
+      "revision": null
+    },
+    "clickhouse": {
+      "repository": "clickhouse/clickhouse-server",
+      "platform_digest": "sha256:631839f3e3bf420d54778b1bd707bfab75588ca60e4c2c8c043f089189da6881",
+      "revision": null
+    }
+  },
+  "started_stock_web_entrypoint_and_cmd": true,
+  "fixture_notes": [
+    "Disposable PostgreSQL 16.15 with SCRAM, synthetic organization and read-only HTTP test traffic",
+    "Single-node Redis and ClickHouse without the production topology",
+    "No S3 workload or production traffic was replayed",
+    "Baseline and capped HTTP cases send 16-request bursts every 200 ms",
+    "Factory saturation executes maximum eight concurrent synthetic slow queries per distinct bundled client"
+  ],
+  "startup": {
+    "postgresql_version": "16.15 (Debian 16.15-1.pgdg12+2)",
+    "cold_start_ready_seconds": 7.62,
+    "warm_start_ready_seconds": 5.925,
+    "postgresql_warm_cleanup_cli_executed": true,
+    "postgresql_warm_pending_migrations": false,
+    "clickhouse_warm_migrate_reported_no_change": true,
+    "ledger_signatures_equal": true,
+    "ledger_signatures": {
+      "postgresql": "394:4dda6dd22f3a766db7cc7f07cc77357d",
+      "clickhouse": "68\t34\t34"
+    },
+    "clickhouse_signature_columns": [
+      "historical_marker_rows",
+      "highest_version",
+      "historical_dirty_marker_rows"
+    ],
+    "old_session_drain_after_sigterm_confirmed": true,
+    "sampled_old_session_count_after_drain": 0
+  },
+  "http_requests": {
+    "ok_200_total": 2016,
+    "tested_routes": [
+      "/api/public/health?failIfDatabaseUnavailable=true",
+      "/api/public/projects",
+      "/api/public/models",
+      "/api/public/datasets",
+      "/api/public/v2/prompts?page=1&limit=10",
+      "/api/auth/providers",
+      "/auth/sign-in"
+    ],
+    "profiles": [
+      {
+        "requests": 672,
+        "concurrency": 16,
+        "elapsed_seconds": 8.247,
+        "p50_ms": 29.215,
+        "p95_ms": 44.104,
+        "profile": "uncapped_alone"
+      },
+      {
+        "requests": 336,
+        "concurrency": 8,
+        "elapsed_seconds": 8.222,
+        "p50_ms": 20.199,
+        "p95_ms": 33.326,
+        "profile": "uncapped_in_overlap"
+      },
+      {
+        "requests": 336,
+        "concurrency": 8,
+        "elapsed_seconds": 8.223,
+        "p50_ms": 21.762,
+        "p95_ms": 38.125,
+        "profile": "capped_in_overlap"
+      },
+      {
+        "requests": 672,
+        "concurrency": 16,
+        "elapsed_seconds": 8.246,
+        "p50_ms": 29.352,
+        "p95_ms": 48.026,
+        "profile": "capped_alone"
+      }
+    ]
+  },
+  "bundled_prisma_client_saturation": {
+    "load_control": {
+      "factory_ids": [
+        962240,
+        7466,
+        572347,
+        119790
+      ],
+      "backend_counts": [
+        8,
+        8,
+        8,
+        8
+      ],
+      "operations": 32,
+      "errors": [],
+      "elapsed_ms": 638.3109649999997,
+      "p95_ms": 631.7109970000001
+    },
+    "capped_each": {
+      "factory_ids": [
+        962240,
+        7466,
+        572347,
+        119790
+      ],
+      "backend_counts": [
+        4,
+        4,
+        4,
+        4
+      ],
+      "operations": 32,
+      "errors": [],
+      "elapsed_ms": 1092.4146240000005,
+      "p95_ms": 1080.562497
+    }
+  },
+  "synthetic_postgres_sampler": {
+    "cold_start": {
+      "samples": 169,
+      "group_peaks": {
+        "lf-web-old": 2
+      },
+      "total_peak": 2
+    },
+    "uncapped_http": {
+      "samples": 165,
+      "group_peaks": {
+        "lf-web-old": 7
+      },
+      "total_peak": 7
+    },
+    "warm_start_while_old_serving": {
+      "samples": 119,
+      "group_peaks": {
+        "lf-web-new": 1,
+        "lf-web-old": 7
+      },
+      "total_peak": 8
+    },
+    "old_new_http_overlap": {
+      "samples": 165,
+      "group_peaks": {
+        "lf-web-new": 4,
+        "lf-web-old": 7
+      },
+      "total_peak": 11
+    },
+    "old_pod_drain": {
+      "samples": 10,
+      "group_peaks": {
+        "lf-web-new": 4
+      },
+      "total_peak": 4
+    },
+    "capped_http": {
+      "samples": 165,
+      "group_peaks": {
+        "lf-web-new": 4
+      },
+      "total_peak": 4
+    },
+    "engine_uncapped": {
+      "samples": 11,
+      "group_peaks": {
+        "lf-engine-uncapped-0": 8,
+        "lf-engine-uncapped-1": 8,
+        "lf-engine-uncapped-2": 8,
+        "lf-engine-uncapped-3": 8,
+        "lf-web-new": 4
+      },
+      "total_peak": 36
+    },
+    "engine_capped": {
+      "samples": 21,
+      "group_peaks": {
+        "lf-engine-capped-0": 4,
+        "lf-engine-capped-1": 4,
+        "lf-engine-capped-2": 4,
+        "lf-engine-capped-3": 4,
+        "lf-web-new": 4
+      },
+      "total_peak": 20
+    },
+    "bundled_factories_uncapped": {
+      "samples": 79,
+      "group_peaks": {
+        "lf-factory-uncapped": 32,
+        "lf-web-new": 4
+      },
+      "total_peak": 36
+    },
+    "bundled_factories_capped": {
+      "samples": 88,
+      "group_peaks": {
+        "lf-factory-capped": 16,
+        "lf-web-new": 4
+      },
+      "total_peak": 20
+    }
+  },
+  "rendered_candidate": {
+    "chart_version": "1.5.31",
+    "chart_sha256": "76e40e7ac48c1d396da0795091c8768019ac109bf455567c33b542e4ee2d2a97",
+    "total_objects": 31,
+    "changed_resources_relative_to_live_revision": [
+      "Deployment/langfuse-web"
+    ],
+    "extra_change_relative_to_81421e2": [
+      "Deployment/langfuse-web env DATABASE_ARGS"
+    ],
+    "worker_and_existing_stateful_objects_identical": true
+  },
+  "jaguar_scoped_read_only_budget": {
+    "baseline": {
+      "start_utc": "2026-11-30T15:59:35.050140+00:00",
+      "end_utc": "2026-11-30T16:04:35.051528+00:00",
+      "samples": 31,
+      "raw_sha256": "ce1556bdbfdb2786088a3e38e2c88982bfd9e61b5793f30b306da2d05fff0877",
+      "connections": {
+        "min": 79,
+        "median": 83,
+        "p95": 86,
+        "max": 86
+      },
+      "available_memory_GiB": {
+        "min": 21.426,
+        "median": 21.466,
+        "p95": 21.494,
+        "max": 21.5
+      },
+      "select1_ms": {
+        "min": 0.116,
+        "median": 0.362,
+        "p95": 1.79,
+        "max": 2.832
+      },
+      "max_connections": 200
+    },
+    "login_split": {
+      "langfuse_login_connections": {
+        "min": 12,
+        "median": 12,
+        "p95": 12,
+        "max": 12
+      },
+      "non_langfuse_connections": {
+        "min": 67,
+        "median": 71,
+        "p95": 74,
+        "max": 74
+      }
+    },
+    "component_budgets": {
+      "old_web": 36,
+      "unchanged_worker": 9,
+      "capped_new_web": 16,
+      "observer_and_contingency": 2
+    },
+    "component_total": 63,
+    "guard_increment_replay": 51,
+    "admission_ceiling_exclusive": 150,
+    "maximum_non_langfuse_at_admission": 86,
+    "sampled_worst_case_total": 137,
+    "historical_connection_profile_available": false,
+    "projection_rejected_samples": 0,
+    "validated_sampled_bounds_only": true
+  },
+  "production_workload_or_configuration_changed": false,
+  "merge_or_sync_performed": false,
+  "production_window_reserved": false,
+  "remaining_preflight": [
+    "fresh database and Kubernetes admission",
+    "production PostgreSQL and ClickHouse migration ledgers and startup-write scope",
+    "coordinated time slot and direct API/etcd readiness",
+    "operation-specific operator approval"
+  ],
+  "private_evidence_hashes": {
+    "run-lab.py": "b5b7a875a43bd62e67c63cad324076bf1b4a24b5ebbfcc6c64e6e6fb5f6afe76",
+    "saturation.cjs": "73cc079d64bcbb443bf7efee1e13e91540f4b902e508b5df93a234fc97fca531",
+    "factories.cjs": "c58c435d35e99235d6def6407b2aaa446d168d1b1b281c97905786d642ee3d53",
+    "pull-images.py": "418b97cb188f7cede1434ad1be1ab2a5ae72ba32a6ad825cd93e90e35b46e1d7",
+    "run05/receipt.json": "c40ff42bee22cbe8b928705faf2cc768387256c16b4fe1ed135d40a6764cfe10",
+    "run05/sampler.log": "1d51566180abdc53e24abdddf2c245136dcbf1317d873f4cc9fe41948f242c33",
+    "observer/observe_jaguar.py": "ab2d3166f1fdabc2f4156e5b035111cad4f5a74c553bfce81496953c9c609884",
+    "run05/new.log": "8bf111c70e1a1334fcbdcd0ac4d3ee15ea684fee38354230b80facc4b201d440",
+    "run05/old.log": "b13acbe869e03f69c4b2fa635c2c9c3d28f8c163e2ab15c12e14f1de9b4cf214"
+  }
+}
