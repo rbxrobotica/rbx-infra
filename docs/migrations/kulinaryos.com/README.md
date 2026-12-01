@@ -94,9 +94,9 @@ restricted to the secondary, and the API listens only on pantera localhost.
 
 1. Render the Ansible PowerDNS role for `eagle` so the secondary declares the
    new zone. Do not edit `/etc/powerdns/named.conf` permanently by hand.
-2. Open the SSH tunnel to the primary API.
-3. Run the repository's `scripts/dns-tofu-env.sh` wrapper around `tofu plan` and
-   `tofu apply` from `infra/terraform/dns`.
+2. Set up the workstation using the [DNS state runbook](../../runbooks/DNS-STATE.md).
+3. Run `scripts/dns-tofu.sh plan` from the repository root and review the plan.
+   Use the same wrapper for an authorized apply.
 4. Confirm the primary SOA and force `pdns_control retrieve kulinaryos.com` on
    `eagle` only if NOTIFY/AXFR has not converged within one minute.
 5. Run the complete validation below against both servers.
