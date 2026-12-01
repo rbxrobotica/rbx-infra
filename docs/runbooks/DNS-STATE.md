@@ -18,7 +18,7 @@ scripts/dns-tofu.sh init -input=false -lockfile=readonly
 scripts/dns-tofu.sh plan -input=false -lock-timeout=30s
 ```
 
-The wrapper opens private loopback SSH forwards, requires PostgreSQL TLS and uses the workstation's own credentials. Use the same wrapper and a reviewed, saved plan for an authorized apply. Keep locking enabled. If a lock is held, identify and coordinate with its owner. PostgreSQL releases its advisory lock when the database session ends.
+The wrapper opens private loopback SSH forwards, requires PostgreSQL TLS and uses the workstation's own credentials. State reads and backend initialization only require access to `jaguar`. Use the same wrapper and a reviewed, saved plan for an authorized apply. Keep locking enabled. If a lock is held, identify and coordinate with its owner. PostgreSQL releases its advisory lock when the database session ends.
 
 ## Bootstrap and migration
 

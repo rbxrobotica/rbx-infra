@@ -38,5 +38,14 @@ ssh_options=(-f -N -M -o BatchMode=yes -o StrictHostKeyChecking=yes
   -o ForwardAgent=no -o ExitOnForwardFailure=yes -o ConnectTimeout=8
   -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
 ssh "${ssh_options[@]}" -S "$tunnels/db" -L 127.0.0.1:15473:127.0.0.1:5432 -- "$db_host"
-ssh "${ssh_options[@]}" -S "$tunnels/dns" -L 127.0.0.1:18083:127.0.0.1:8081 -- "$dns_host"
-"$scripts_dir/dns-tofu-env.sh" tofu -chdir="$scripts_dir/../infra/terraform/dns" "$@"
+
+tofu_command=(tofu -chdir="$scripts_dir/../infra/terraform/dns" "$@")
+case "$1" in
+  init|state|show|validate)
+    "${tofu_command[@]}"
+    ;;
+  *)
+    ssh "${ssh_options[@]}" -S "$tunnels/dns" -L 127.0.0.1:18083:127.0.0.1:8081 -- "$dns_host"
+    "$scripts_dir/dns-tofu-env.sh" "${tofu_command[@]}"
+    ;;
+esac
