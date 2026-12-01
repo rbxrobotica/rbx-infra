@@ -1,0 +1,306 @@
+{
+  "date": "2026-11-29",
+  "record_type": "Scoped read-only observations; not production admission",
+  "source": {
+    "infra_base": "88ddbdb4dfc161daa2d8f8100b126286d6eb3be5",
+    "robson_release": "3fa7645ddf716dd9e36e98d42e2444a3c8a2ba85",
+    "desired_image": "ghcr.io/rbxrobotica/robson-v2:sha-3fa7645d",
+    "migration_directories_unchanged_from_running_release": true
+  },
+  "proposal": {
+    "resource": "Job/robson/robsond-db-migrate",
+    "only_rendered_change": "hostname selector altaica -> tiger",
+    "candidate_manifest_sha256": "7354cf9736eb197ec53c9f82000003a45695bbd0ba1cdb018a0010ee3bf188fe",
+    "production_apply_or_sync_performed": false,
+    "production_resource_created": false,
+    "daemon_modified": false
+  },
+  "scheduler_observed_at_utc": "2026-11-29T18:42:10.094044+00:00",
+  "nodes": [
+    {
+      "node": "altaica",
+      "conditions": {
+        "MemoryPressure": "False",
+        "DiskPressure": "False",
+        "PIDPressure": "False",
+        "Ready": "True"
+      },
+      "unschedulable": false,
+      "taints": [],
+      "allocated_cpu_m": 3940.0,
+      "allocatable_cpu_m": 4000.0,
+      "allocated_memory_Mi": 7900.0,
+      "allocatable_memory_Mi": 7941.1875,
+      "free_requested_cpu_m": 60.0,
+      "free_requested_memory_Mi": 41.1875,
+      "assigned_nonterminal_pods": 50,
+      "allocatable_pods": 110,
+      "hook_fits_requests": false,
+      "hook_plus_daemon_fit_conservatively": false,
+      "remaining_after_hook_plus_daemon": {
+        "cpu_m": -290.0,
+        "memory_Mi": -534.8125
+      },
+      "accounting_errors": []
+    },
+    {
+      "node": "tiger",
+      "conditions": {
+        "MemoryPressure": "False",
+        "DiskPressure": "False",
+        "PIDPressure": "False",
+        "Ready": "True"
+      },
+      "unschedulable": false,
+      "taints": [],
+      "allocated_cpu_m": 3550.0,
+      "allocatable_cpu_m": 4000.0,
+      "allocated_memory_Mi": 6222.0,
+      "allocatable_memory_Mi": 7941.1796875,
+      "free_requested_cpu_m": 450.0,
+      "free_requested_memory_Mi": 1719.1796875,
+      "assigned_nonterminal_pods": 65,
+      "allocatable_pods": 110,
+      "hook_fits_requests": true,
+      "hook_plus_daemon_fit_conservatively": true,
+      "remaining_after_hook_plus_daemon": {
+        "cpu_m": 100.0,
+        "memory_Mi": 1143.1796875
+      },
+      "accounting_errors": []
+    }
+  ],
+  "hook_budget": {
+    "cpu_m": 100.0,
+    "memory_Mi": 64.0
+  },
+  "daemon_budget": {
+    "cpu_m": 250.0,
+    "memory_Mi": 512.0
+  },
+  "running_daemon_observation": {
+    "replicas": 1,
+    "strategy": {
+      "type": "Recreate"
+    },
+    "images": [
+      "ghcr.io/rbxrobotica/robson-v2:sha-ae18e241"
+    ],
+    "pods": [
+      {
+        "node": "sumatrae",
+        "phase": "Running",
+        "containers": [
+          {
+            "name": "robsond",
+            "ready": true,
+            "restarts": 0,
+            "image": "ghcr.io/rbxrobotica/robson-v2:sha-ae18e241"
+          }
+        ]
+      }
+    ]
+  },
+  "tiger_host": {
+    "observed_at_utc": "2026-11-29T18:42:16.678422+00:00",
+    "memory_Mi": {
+      "MemTotal": 7941.1796875,
+      "MemAvailable": 2384.37109375
+    },
+    "memory_pressure": "some avg10=0.00 avg60=0.00 avg300=0.00 total=869129809\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=358597442\n",
+    "k3s_filesystem_available_Gi": 51.48604965209961,
+    "cpu_observation_is_not_a_peak_or_guarantee": true
+  },
+  "pod_network": {
+    "observed_at_utc": "2026-11-29T18:36:20.834740+00:00",
+    "route": "Existing frontend Pod on tiger -> Service DNS -> ClusterIP -> PostgreSQL",
+    "dns_ok": true,
+    "dns_matches_existing_service": true,
+    "dns_command_ms_including_api_exec": 3632.858,
+    "postgres_preauth_reply_valid": true,
+    "postgres_ssl_capability_reply": "S",
+    "tcp_command_ms_including_api_exec": 4798.011,
+    "tcp_probe_exit": 0,
+    "credentials_used": false,
+    "new_pod_or_job_created": false,
+    "full_sql_roundtrip_qualified": false
+  },
+  "authenticated_sql_administrative_route": {
+    "observed_at_utc": "2026-11-29T18:41:25.437596+00:00",
+    "route": "ThinkCentre libpq -> SSH tiger direct-tcpip -> existing Kubernetes Service ClusterIP:5432",
+    "timings_include_ssh_transit": true,
+    "administrative_ssh_warmup_seconds": 3,
+    "diagnostic_connection_timeout_seconds": 15,
+    "application_connection_budget_seconds": 5,
+    "application_connection_budget_qualified": false,
+    "query": "150 fixed SELECT 1 in BEGIN READ ONLY, followed by ROLLBACK",
+    "read_only_and_timeouts_checked": true,
+    "selects_succeeded": 150,
+    "rolled_back": true,
+    "connection_ms": 5258.503,
+    "rtt_ms": {
+      "minimum": 245.829,
+      "median": 305.718,
+      "p95": 455.548,
+      "maximum": 964.831
+    },
+    "query_roundtrips_below_1s": true,
+    "outcome": "passed_read_only_transport",
+    "elapsed_ms": 56425.227,
+    "owned_forward_process_stopped": true,
+    "full_migration_or_pod_execution_qualified": false,
+    "probe_program_sha256": "d6e7dcac01ad3d69b560f673d3c4a144763b29fb220df15a8feea762ecdabdbf"
+  },
+  "failed_administrative_attempts_preserved": [
+    {
+      "receipt": "pg-read-1.json",
+      "outcome": "failed",
+      "error_code": "unclassified",
+      "selects_succeeded": 0,
+      "owned_forward_process_stopped": true
+    },
+    {
+      "receipt": "pg-read-2.json",
+      "outcome": "failed",
+      "error_code": "connection_timeout",
+      "selects_succeeded": 0,
+      "owned_forward_process_stopped": true
+    },
+    {
+      "receipt": "pg-read-3.json",
+      "outcome": "failed",
+      "error_code": "connection_timeout",
+      "selects_succeeded": 0,
+      "owned_forward_process_stopped": true
+    },
+    {
+      "receipt": "pg-read-4.json",
+      "outcome": "failed",
+      "error_code": "connection_timeout",
+      "selects_succeeded": 0,
+      "owned_forward_process_stopped": true
+    }
+  ],
+  "control_plane": {
+    "readyz_samples": [
+      {
+        "sample": 0,
+        "elapsed_ms": 1392.18,
+        "exit_code": 0,
+        "ready": true,
+        "failed_checks": []
+      },
+      {
+        "sample": 1,
+        "elapsed_ms": 1382.06,
+        "exit_code": 0,
+        "ready": true,
+        "failed_checks": []
+      },
+      {
+        "sample": 2,
+        "elapsed_ms": 1658.56,
+        "exit_code": 0,
+        "ready": true,
+        "failed_checks": []
+      }
+    ],
+    "latest_application_observation": {
+      "observed_at_utc": "2026-11-29T18:43:32.588309+00:00",
+      "reconciled_at": "2026-11-29T18:40:15Z",
+      "conditions": [
+        {
+          "lastTransitionTime": "2026-11-29T17:56:52Z",
+          "message": "Failed last sync attempt to [88ddbdb4dfc161daa2d8f8100b126286d6eb3be5]: ComparisonError: Failed to load live state: failed to get managed objects: unexpected error getting managed object: the server was unable to return a response in the time allotted, but may still be processing the request (retried 5 times).",
+          "type": "SyncError"
+        }
+      ],
+      "sync": "OutOfSync",
+      "health": "Healthy",
+      "operation": {
+        "phase": "Error",
+        "startedAt": "2026-11-29T12:01:42Z",
+        "finishedAt": "2026-11-29T17:56:06Z",
+        "retryCount": 5,
+        "message": "ComparisonError: Failed to load live state: failed to get managed objects: unexpected error getting managed object: the server was unable to return a response in the time allotted, but may still be processing the request (retried 5 times)."
+      }
+    },
+    "historical_sync_error_is_separate_from_failed_scheduling": true
+  },
+  "validation": {
+    "rendered_object_count": 18,
+    "only_rendered_difference": "Job/robson/robsond-db-migrate.spec.template.spec.nodeSelector: altaica -> tiger",
+    "all_other_rendered_objects_identical": true,
+    "capacity_unit_tests_passed": 10,
+    "pattern_r_passed": true,
+    "production_secret_scope_contract_passed": true
+  },
+  "remaining_admission_gates": [
+    "Direct Pod connection deadline and tiger-local SQL timing are not proved by an SSH-forwarded client.",
+    "Recheck point-in-time headroom before any authorized operation; no capacity was reserved.",
+    "The next daemon is not pinned to tiger; observe actual placement and readiness under Recreate.",
+    "Review the exact commit and separately authorize production merge/automatic sync; observe API comparison and hook completion.",
+    "No migration execution, image pull/startup or new daemon acceptance has been performed by this qualification."
+  ],
+  "private_evidence": {
+    "task_id": "robson-tiger-20261129",
+    "files": [
+      {
+        "name": "capacity-1.json",
+        "sha256": "d0cb6e1cfcd5c83a3ee9d2e5192d2be25083998d6fb6c15c8b0e6e23c9ea84be"
+      },
+      {
+        "name": "capacity-2.json",
+        "sha256": "a6fe9963128fa48f48f993c2014149425cca15c8f0970832b11c69e9c3f22bef"
+      },
+      {
+        "name": "tiger-host-1.json",
+        "sha256": "f295c338bb0fe0257fffc83f0c924343f62b6e79df3d477739916cb75fb043ca"
+      },
+      {
+        "name": "health-1.json",
+        "sha256": "2542c17144b03986ffebfb6ed5f6137d94ae05368bea7431e138fd3dfafc0ceb"
+      },
+      {
+        "name": "pod-network-1.json",
+        "sha256": "0ffe141b5f4a86efd09a5c64d9c5b6c11ac5c5c5668c679bc4d5c79c95f5cbb6"
+      },
+      {
+        "name": "pod-network-2.json",
+        "sha256": "76525f19739c2ad944ac3f7008047c60a5bdefcbf388daf904b96be0a1a76449"
+      },
+      {
+        "name": "pg-read-1.json",
+        "sha256": "1f6616aee70a24815461bb01e50e643ee69ea4fc7e5d872c1984f6d5db73d8fb"
+      },
+      {
+        "name": "pg-read-2.json",
+        "sha256": "85300b1d023101f30e569eec3ebd0e992e540b5b556c64c9ec094c56ee3dc2a7"
+      },
+      {
+        "name": "pg-read-3.json",
+        "sha256": "f1a5da6b91682747549563bfe72b19a4879f0960ecb36bd272a5e4ca6720c49e"
+      },
+      {
+        "name": "pg-read-4.json",
+        "sha256": "38ec31548f6f381fda12e9e689f4a10208804c6b4d5aa9ee8b73fdbe5eaf71f6"
+      },
+      {
+        "name": "pg-read-5.json",
+        "sha256": "54c82827ca1c4c8646a3608f8310e3c4858c262a8aa9c4f44d31cca0666227d0"
+      },
+      {
+        "name": "argo-comparison-1.json",
+        "sha256": "c5ce4cc87e68b40c8c42d5bf68dde8d92c29aa4534e71f6e97c615e0088d4882"
+      },
+      {
+        "name": "rendered-diff-1.json",
+        "sha256": "c5311a02e0223db13e870e13f9cd2e75d25ca9d12c2e03dfc34620d2ab3fab67"
+      },
+      {
+        "name": "rendered-diff-2.json",
+        "sha256": "cd58a78a576bc941edc3e5fe0492f4ab8421764fc9f56943ed2887cc13416e74"
+      }
+    ]
+  }
+}
