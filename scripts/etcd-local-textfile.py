@@ -5,12 +5,14 @@ import math
 from pathlib import Path
 import os
 import re
+import signal
 import tempfile
 import time
 
 
 OUTPUT = Path('/var/lib/rbx-etcd-textfiles/rbx-etcd-local.prom')
 BODY_LIMIT = 2 * 1024 * 1024
+REQUEST_DEADLINE_SECONDS = 6
 LEADER = b'etcd_server_has_leader'
 SOURCES = {
     ('etcd_' + name).encode(): 'rbx_etcd_local_' + name
@@ -75,32 +77,55 @@ def parse_observation(body):
     return values
 
 
+def expire_request(_signum, _frame):
+    raise TimeoutError('local etcd metrics request exceeded its deadline')
+
+
 def read_observation():
-    connection = http.client.HTTPConnection('127.0.0.1', 2381, timeout=3)
+    connection = http.client.HTTPConnection(
+        '127.0.0.1', 2381, timeout=REQUEST_DEADLINE_SECONDS,
+    )
+    phase = 'connect'
+    previous_handler = signal.signal(signal.SIGALRM, expire_request)
     try:
+        # The socket timeout bounds a single I/O operation. The alarm bounds
+        # the whole request even if the endpoint sends data in small pieces.
+        signal.setitimer(signal.ITIMER_REAL, REQUEST_DEADLINE_SECONDS)
+        connection.connect()
+        phase = 'headers'
         connection.request('GET', '/metrics')
         with connection.getresponse() as response:
             if response.status != 200:
-                return None
+                return None, 'http_status'
+            phase = 'body'
             body = response.read(BODY_LIMIT + 1)
+    except TimeoutError:
+        return None, phase + '_timeout'
     except (OSError, http.client.HTTPException):
-        return None
+        return None, phase + '_error'
     finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
         connection.close()
     if len(body) > BODY_LIMIT:
-        return None
-    return parse_observation(body)
+        return None, 'body_limit'
+    values = parse_observation(body)
+    if values is None:
+        return None, 'invalid_metrics'
+    return values, None
 
 
 def publish(output):
     started = time.monotonic()
-    observation = read_observation()
+    observation, error = read_observation()
     metrics = {
         'rbx_etcd_local_probe_timestamp_seconds': int(time.time()),
         'rbx_etcd_local_probe_success': int(observation is not None),
         'rbx_etcd_local_probe_duration_seconds': round(time.monotonic() - started, 3),
     }
-    if observation is not None:
+    if error is not None:
+        metrics[f'rbx_etcd_local_probe_error{{reason="{error}"}}'] = 1
+    else:
         metrics.update(observation)
     with tempfile.NamedTemporaryFile(mode='w', dir=output.parent, delete=False) as staged:
         pending = Path(staged.name)

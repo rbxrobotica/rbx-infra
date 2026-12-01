@@ -39,6 +39,45 @@ their storage and recovery are qualified. Reassess tiger's contention
 and persistence timings before changing its workload placement or k3s
 configuration.
 
+## Tiger collector canary
+
+The 1 December canary published only two complete observations in 15 ticks.
+The other 13 stopped at about three seconds and published failure. In
+separate read-only requests at 22:32–22:35 UTC, tiger established loopback
+TCP in at most 13 ms. The first response byte took 1.01–2.66 s and the
+remainder of the 211 kB response took at most 78 ms. Altaica and sumatrae
+returned their similarly sized responses in under 0.55 s. The slow part
+observed on tiger was waiting for the response to begin. CPU contention
+was present, and the exact reason the handler took longer remains open.
+
+The producer has one six-second deadline for connect, response headers and
+body combined. The systemd unit allows 15 seconds including startup,
+parse, and atomic publication. Keep one request per tick and the 2 MiB
+response cap. A failed tick publishes `probe_success=0` and
+`rbx_etcd_local_probe_error{reason="..."} 1`. The reason distinguishes
+connect, headers and body timeouts from HTTP status and invalid payloads.
+No leader or latency samples survive a failure.
+
+## API lease failures
+
+Between 20:21:13 and 20:36:13 UTC, all scheduled direct API and etcd
+checks passed. The canonical API counters still increased by seven HTTP
+500s on tiger and three on altaica. Nine came from GETs of Leases. Both
+servers recorded slow applies and waits for Raft agreement in the
+corresponding scrape intervals. The audit log on tiger records Lease
+updates but did not identify the sources of the failing GETs. This places
+the errors on the etcd read path without identifying a failing disk,
+network peer, or workload.
+
+The previous #444 placement canary did not clear the API gate. Repeating
+that move requires new evidence that the controller's resource use can
+account for the observed pressure. On altaica, validate the memory and
+I/O pressure before considering the already scoped #439 placement. If
+the collector is qualified, correlate per-voter ReadIndex, WAL, commit,
+and RTT with the intervals that actually contain lease errors before
+selecting an etcd or k3s change. Keep the API readiness limits independent
+of the collector deadline.
+
 ## Staged rollout
 
 1. Review and authorize `bootstrap/ansible/native-etcd-observation.yml`
@@ -51,6 +90,11 @@ configuration.
    by the node exporter and reflects both the success and leader fields.
    Failed reads replace the previous success and omit the leader value.
    Confirm a stale or absent file cannot satisfy the fresh-coverage rule.
+   When updating tiger, apply only the producer play with `--limit tiger`
+   in its own approved window. Compare 15 minutes of API and etcd health
+   and the natural timer ticks before and after the update. If the timer
+   stops refreshing or the added request budget worsens control-plane
+   latency, restore the previous collector and service unit on tiger.
 3. Reconcile the monitoring Application only after the three producers are
    verified. Its node-exporter DaemonSet receives the read-only mount and
    the current monitoring path picks up the metrics. Recheck existing

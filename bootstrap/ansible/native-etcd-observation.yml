@@ -75,7 +75,7 @@
           User=rbx-etcd-probe
           Group=rbx-etcd-probe
           ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/rbx-etcd-local-textfile.py
-          TimeoutStartSec=8s
+          TimeoutStartSec=15s
           NoNewPrivileges=yes
           ProtectSystem=strict
           ProtectHome=yes

@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -14,11 +15,12 @@ spec.loader.exec_module(etcd)
 class LocalEtcdTextfileTests(unittest.TestCase):
     def test_native_metric_and_failure_are_distinct(self):
         for status, body, expected in (
-            (200, b'etcd_server_has_leader 1\n', {'rbx_etcd_local_has_leader': 1}),
-            (200, b'etcd_server_has_leader 0\n', {'rbx_etcd_local_has_leader': 0}),
-            (200, b'# missing gauge\n', None),
-            (200, b'etcd_server_has_leader 1\netcd_server_has_leader 0\n', None),
-            (503, b'etcd_server_has_leader 1\n', None),
+            (200, b'etcd_server_has_leader 1\n', ({'rbx_etcd_local_has_leader': 1}, None)),
+            (200, b'etcd_server_has_leader 0\n', ({'rbx_etcd_local_has_leader': 0}, None)),
+            (200, b'# missing gauge\n', (None, 'invalid_metrics')),
+            (200, b'etcd_server_has_leader 1\netcd_server_has_leader 0\n', (None, 'invalid_metrics')),
+            (503, b'etcd_server_has_leader 1\n', (None, 'http_status')),
+            (200, b'x' * (etcd.BODY_LIMIT + 1), (None, 'body_limit')),
         ):
             with self.subTest(status=status, body=body):
                 connection = MagicMock()
@@ -27,8 +29,28 @@ class LocalEtcdTextfileTests(unittest.TestCase):
                 response.read.return_value = body
                 with patch.object(etcd.http.client, 'HTTPConnection', return_value=connection) as factory:
                     self.assertEqual(etcd.read_observation(), expected)
-                factory.assert_called_once_with('127.0.0.1', 2381, timeout=3)
+                factory.assert_called_once_with('127.0.0.1', 2381, timeout=etcd.REQUEST_DEADLINE_SECONDS)
+                connection.connect.assert_called_once_with()
                 connection.request.assert_called_once_with('GET', '/metrics')
+                connection.close.assert_called_once()
+
+    def test_total_deadline_labels_the_phase_and_closes_connection(self):
+        for phase in ('connect', 'headers', 'body'):
+            with self.subTest(phase=phase):
+                connection = MagicMock()
+                response = connection.getresponse.return_value.__enter__.return_value
+                response.status = 200
+                operation = {
+                    'connect': connection.connect,
+                    'headers': connection.getresponse,
+                    'body': response.read,
+                }[phase]
+                operation.side_effect = lambda *args: time.sleep(1)
+                with (
+                    patch.object(etcd.http.client, 'HTTPConnection', return_value=connection),
+                    patch.object(etcd, 'REQUEST_DEADLINE_SECONDS', 0.05),
+                ):
+                    self.assertEqual(etcd.read_observation(), (None, phase + '_timeout'))
                 connection.close.assert_called_once()
 
     def test_failed_probe_replaces_old_leader_sample(self):
@@ -38,14 +60,20 @@ class LocalEtcdTextfileTests(unittest.TestCase):
                 'rbx_etcd_local_has_leader': 1,
                 'rbx_etcd_local_disk_wal_fsync_duration_seconds_count': 14.0,
             }
-            with patch.object(etcd, 'read_observation', side_effect=[valid, None]):
+            with patch.object(etcd, 'read_observation', side_effect=[
+                (valid, None), (None, 'headers_timeout'), (valid, None),
+            ]):
                 etcd.publish(output)
                 self.assertIn('rbx_etcd_local_has_leader 1', output.read_text())
                 self.assertIn('rbx_etcd_local_disk_wal_fsync_duration_seconds_count 14.0', output.read_text())
                 etcd.publish(output)
-            self.assertIn('rbx_etcd_local_probe_success 0', output.read_text())
-            self.assertNotIn('rbx_etcd_local_has_leader', output.read_text())
-            self.assertNotIn('rbx_etcd_local_disk_wal_fsync_duration_seconds_count', output.read_text())
+                self.assertIn('rbx_etcd_local_probe_success 0', output.read_text())
+                self.assertIn('rbx_etcd_local_probe_error{reason="headers_timeout"} 1', output.read_text())
+                self.assertNotIn('rbx_etcd_local_has_leader', output.read_text())
+                self.assertNotIn('rbx_etcd_local_disk_wal_fsync_duration_seconds_count', output.read_text())
+                etcd.publish(output)
+                self.assertIn('rbx_etcd_local_probe_success 1', output.read_text())
+                self.assertNotIn('rbx_etcd_local_probe_error', output.read_text())
             self.assertEqual(output.stat().st_mode & 0o777, 0o644)
             self.assertEqual(list(Path(directory).iterdir()), [output])
 
