@@ -81,6 +81,25 @@ not bound unsampled startup peaks. The web container also recorded an earlier
 OOM and the worker had 219 restarts with last reason `Error`; the worker's
 restart cause is not established by this pressure diagnosis.
 
+On 1 December at 19:35 UTC, altaica recorded a lease read error with
+3.7% of memory available, memory full PSI of about 16%, and I/O full
+PSI of about 9%. At 19:41 UTC the API counter advanced by 21 failed
+lease GETs, with memory full PSI near 18%. ClickHouse was the busiest
+measured pod for disk reads at that point, about 51 MiB/s. Langfuse web
+had a working set of 624 MiB at 19:41 and 634 MiB at 19:56. The draft
+therefore retains its web-only relocation to create physical memory
+headroom. The measurements do not assign the reads or the API failures
+to web. Keep ClickHouse and all PVCs in place.
+
+For the web window, record comparable 15-minute before and after values
+for available RAM, memory and I/O full PSI, ClickHouse read throughput,
+API server errors and the native etcd readings on each peer. Record
+changes in workload volume and wait for the old web pod to leave.
+Require the existing jaguar connection, memory and startup checks
+before a rollout. If memory improves while lease errors recur, preserve
+the distinction and continue with per-peer datastore diagnostics in
+[#441](https://github.com/rbxrobotica/rbx-infra/pull/441).
+
 The older two-component estimate is historical. The current worker has 437
 restarts and Kubernetes recorded liveness connection refusals and kills.
 The latest previous-container log was empty. Establish why the worker does
