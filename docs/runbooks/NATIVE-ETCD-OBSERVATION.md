@@ -15,13 +15,37 @@ read-only etcd applies and ReadIndex waits on multiple peers. The data show
 contention and incomplete telemetry. They do not isolate a single workload,
 k3s subsystem, or disk as the cause.
 
+## Diagnosing lease read timeouts
+
+On 1 December at 19:41 UTC, an altaica scrape registered 21 failed lease
+reads. Host CPU wait PSI was about 86%, memory full PSI was about 18%,
+and ClickHouse had the largest measured read throughput among pods on
+that node. At 19:44 and 19:49 UTC tiger recorded lease read failures
+while two-minute mean CPU use was about 14–16%, with no measured memory
+stall. These measurements warrant comparing per-member persistence and
+peer RTT alongside host pressure. The API and etcd error counters alone
+do not identify the initiating process or prove disk saturation.
+
+Use the native ReadIndex slow and failed counters with the WAL fsync,
+backend commit, and per-peer RTT mean rules. Correlate their timestamps
+with API GET and update errors for leases, CPU and memory PSI, and
+reclaim and I/O signals. Mean rules require fresh probe data and positive
+sample counts. A missing series means no usable measurement. Compare
+member identifiers using read-only etcd status when mapping RTT.
+
+The Langfuse web relocation in #439 is a separate, bounded mitigation
+for altaica memory pressure. Keep PVC-backed workloads in place until
+their storage and recovery are qualified. Reassess tiger's contention
+and persistence timings before changing its workload placement or k3s
+configuration.
+
 ## Staged rollout
 
 1. Review and authorize `bootstrap/ansible/native-etcd-observation.yml`
    separately. Install on one inventory `k3s_server` peer as a canary,
    then verify the other two in sequence. It starts a one-minute systemd
-   timer, which queries only `127.0.0.1:2381/metrics` and publishes four
-   bounded signals to a dedicated textfile. This does not require an etcd
+   timer, which queries only `127.0.0.1:2381/metrics` and publishes
+   allowlisted metrics to a dedicated textfile. This does not require an etcd
    credential, exposed listener or k3s restart.
 2. On each of the three specific voters, confirm the file is fresh, readable
    by the node exporter and reflects both the success and leader fields.
