@@ -18,6 +18,6 @@ set -euo pipefail
 #   ~/apps/rbx-infra/scripts/dns-tofu-env.sh ~/.local/bin/tofu apply
 
 export PDNS_API_KEY="$(pass rbx/dns/pdns-api-key)"
-export PDNS_SERVER_URL="http://127.0.0.1:18081"
+export PDNS_SERVER_URL="${PDNS_SERVER_URL:-http://127.0.0.1:18081}"
 
 exec "$@"

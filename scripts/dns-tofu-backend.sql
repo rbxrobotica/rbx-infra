@@ -17,7 +17,7 @@ CREATE SCHEMA IF NOT EXISTS rbx_dns;
 CREATE SEQUENCE IF NOT EXISTS public.global_states_id_seq AS bigint;
 CREATE TABLE IF NOT EXISTS rbx_dns.states (
     id bigint NOT NULL DEFAULT nextval('public.global_states_id_seq') PRIMARY KEY,
-    name text UNIQUE,
+    name text UNIQUE CHECK (name = 'default'),
     data text
 );
 GRANT USAGE ON SCHEMA rbx_dns TO rbx_tofu_dns_local, rbx_tofu_dns_thinkcentre;
