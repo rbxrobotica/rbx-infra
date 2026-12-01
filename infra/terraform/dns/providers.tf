@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.12.6"
 
   required_providers {
     powerdns = {
@@ -8,9 +8,38 @@ terraform {
     }
   }
 
-  # State is local. terraform.tfstate is excluded from git.
-  # Before running any plan/apply, open the SSH tunnel:
-  #   ssh -f -N -L 18081:127.0.0.1:8081 root@149.102.139.33
+  backend "pg" {
+    schema_name          = "rbx_dns"
+    skip_schema_creation = true
+    skip_table_creation  = true
+    skip_index_creation  = true
+  }
+
+  encryption {
+    key_provider "pbkdf2" "dns" {
+      passphrase = var.dns_state_passphrase
+    }
+
+    method "aes_gcm" "dns" {
+      keys = key_provider.pbkdf2.dns
+    }
+
+    state {
+      method   = method.aes_gcm.dns
+      enforced = true
+    }
+
+    plan {
+      method   = method.aes_gcm.dns
+      enforced = true
+    }
+  }
+}
+
+variable "dns_state_passphrase" {
+  type      = string
+  sensitive = true
+  ephemeral = true
 }
 
 provider "powerdns" {
