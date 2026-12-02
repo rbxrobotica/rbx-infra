@@ -14,5 +14,5 @@ resources:
   - ingress.yml
 images:
   - name: ghcr.io/rbxrobotica/iteruno
-    newTag: sha-c0d6886492e2
-    digest: sha256:66fb81145734db2fffcfb415b9850a2445027f59616b671b022ec1ba76f23e41
+    newTag: sha-a28ddaf8f69b
+    digest: sha256:55003b71fc1eeee1b44873d7fce70871834d7357f6e0796d18ff750701e9f56a
