@@ -124,6 +124,19 @@ spec:
               value: 0f64f807-d242-4507-8be1-87e051756247
             - name: INTAKE_REVIEW_CONNECTOR_ID
               value: f9ccad3c-f1a0-4746-b566-83bc11f0101a
+            # Scoped intake is disabled until a dedicated grant is provisioned.
+            - name: SWISS_OUTREACH_TOKEN_SHA256
+              valueFrom:
+                secretKeyRef:
+                  name: rbx-flightdeck-swiss-outreach
+                  key: token-sha256
+                  optional: true
+            - name: SWISS_OUTREACH_WORKSTREAM_ID
+              valueFrom:
+                secretKeyRef:
+                  name: rbx-flightdeck-swiss-outreach
+                  key: workstream-id
+                  optional: true
           volumeMounts:
             - name: allowlist
               mountPath: /etc/rbx-flightdeck
