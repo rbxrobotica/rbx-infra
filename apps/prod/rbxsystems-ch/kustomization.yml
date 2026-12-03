@@ -23,5 +23,5 @@ images:
   # to merovelis.com (rbx-governance ADR-0003, amendment of 2026-11-13). The
   # tag and the digest change together.
   - name: ghcr.io/rbxrobotica/rbx-ia-br
-    newTag: sha-e316164
-    digest: sha256:ca6d9bd73ac45aaf41e3af173b65e2aad4d11113582fc89236c148418f66cae4
+    newTag: sha-b05aa69
+    digest: sha256:89ced919fb5c772a3c8ccd58c59a3c8f8ab2518327b888e4a5528b43e5ad6541
