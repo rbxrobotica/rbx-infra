@@ -1,8 +1,8 @@
 # ArgoCD Application: rbx-cms (content management for rbx-robotica-frontend)
 # Namespace: rbx-cms
 # Two containers: rbx-cms-web (node, public cms.rbxsystems.ch) + rbx-cms-backend (Go, internal).
-# Blocked until: repo+image exist, rbx-cms-secrets + contabo-s3-credentials in rbx-ia-br,
-# OIDC client at auth.merovelis.com, cms DB on jaguar, DNS cms.rbxsystems.ch.
+# Commission through a reviewed manual sync after registry, database and
+# migration prerequisites are verified.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -29,8 +29,5 @@ spec:
     namespace: rbx-cms
 
   syncPolicy:
-    automated:
-      prune: true
-      selfHeal: true
     syncOptions:
       - CreateNamespace=true
