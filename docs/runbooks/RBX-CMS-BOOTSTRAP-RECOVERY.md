@@ -28,16 +28,24 @@ materialize. The old Job ran at an earlier sync wave than its dependencies.
      -e kubeconfig_path=/path/to/approved/kubeconfig --check
    ```
 
-3. Verify registry read scope for both immutable commit tags. Reconcile only
-   the dependency resources in the earlier waves with a separate authorized
-   operation, then confirm the two ExternalSecrets are Ready and the
-   PostgreSQL endpoint works using a bounded read-only probe.
-4. Before unsuspending the migration in Git, verify the actual CMS database
-   state and recovery path. Migration 003 backfills `cms.drafts` and applies
-   schema constraints. Size the maintenance window for that write. The
-   twenty-minute Job deadline bounds a failed pull or startup. If it expires
-   after the process starts, inspect the migration ledger and advisory lock
-   before any retry.
+3. Verify registry read access and record the digests for both CMS image tags.
+   Select only the dependency resources through wave -2 for the authorized
+   staging sync. Verify the SecretStore and ExternalSecrets are Ready, the
+   target Secrets have the expected keys and the CMS database credentials
+   work through the PostgreSQL Service. Wait for that operation to finish
+   before advancing.
+4. Check the CMS migration ledger and rehearse a restore to an isolated
+   PostgreSQL instance. Version 3 with `dirty=false` is the expected state
+   for this image. Migration 003 backfills all drafts and alters four
+   columns when it is pending. An unexpected version, a dirty ledger or an
+   advisory lock blocks rollout until reviewed.
+5. With separate approval, release the GitOps hook and run one full sync
+   of the reviewed revision with Argo retries disabled. A suspended Sync
+   hook keeps a full operation in Running before wave 0. The backend
+   also invokes migrations at startup, so keep it out of the staging sync.
+   Stop on a failed process, a deadline expiry or a change in the ledger.
+   Preserve the logs and inspect the ledger and advisory locks before
+   considering another attempt. The Job has no Kubernetes retries.
 
 Use the Application and Job identities during review. Scope any approval
 separately to the hold, namespaced Secret, commissioning checks and actual
