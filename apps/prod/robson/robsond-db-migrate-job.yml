@@ -46,11 +46,12 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
       restartPolicy: OnFailure
-      # Migration 38 recovery (2026-11-20): bounded migrations need every
-      # round trip under 20 ms. Measured from tiger, 8% exceeded 40 ms; altaica
-      # stayed under 16 ms. Operator-authorized pin to altaica.
+      # Temporary rollout recovery (2026-11-29): altaica cannot fit this
+      # hook's requests. See the dated qualification record for tiger's
+      # capacity, network checks and remaining admission gates before sync.
+      # Keep the image, requests, limits and SQLx safeguards unchanged.
       nodeSelector:
-        kubernetes.io/hostname: altaica
+        kubernetes.io/hostname: tiger
 
       containers:
       - name: db-migrate
@@ -92,7 +93,7 @@ spec:
             cpu: "100m"
             memory: "64Mi"
           limits:
-            # Request stays 100m so it fits altaica; the limit removes CPU
-            # throttling as a cause of client-side gaps in the bounded apply.
+            # Preserve the 100m request and the reviewed 1-CPU M38 limit;
+            # placement and observed timing are qualified separately.
             cpu: "1000m"
             memory: "128Mi"
