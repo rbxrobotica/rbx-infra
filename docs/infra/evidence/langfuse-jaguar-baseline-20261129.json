@@ -1,0 +1,530 @@
+{
+  "schema_version": 1,
+  "status": "measured_and_prepared_not_executed_in_kubernetes",
+  "scope": "31 bounded read-only local PostgreSQL socket/catalog samples and proc counters; no user rows or query texts",
+  "baseline": {
+    "samples": 31,
+    "start_utc": "2026-11-29T20:35:59.577208+00:00",
+    "postmaster_start": "2026-10-18 17:44:55.373107+02",
+    "end_utc": "2026-11-29T20:40:59.555004+00:00",
+    "elapsed_seconds": 300.18,
+    "available_memory_GiB": {
+      "min": 21.392,
+      "median": 21.409,
+      "p95": 21.423,
+      "max": 21.427
+    },
+    "cpu_busy_pct": {
+      "min": 3.377,
+      "median": 4.779,
+      "p95": 7.144,
+      "max": 7.237
+    },
+    "select1_ms": {
+      "min": 0.156,
+      "median": 0.532,
+      "p95": 5.966,
+      "max": 11.91
+    },
+    "connection_ms": {
+      "min": 6.186,
+      "median": 9.299,
+      "p95": 49.466,
+      "max": 68.355
+    },
+    "connections": {
+      "min": 88,
+      "median": 90,
+      "p95": 91,
+      "max": 91
+    },
+    "max_connections": 200,
+    "track_io_timing": "off",
+    "max_memory_full_psi_pct": 0.0,
+    "max_io_full_psi_pct": 0.22,
+    "max_cpu_some_psi_pct": 6.44,
+    "max_active_lock_waiters": 0,
+    "max_ungranted_locks": 0,
+    "database_counters": [
+      {
+        "database_id": "db-069df57a3a64",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 365,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-bd76a4f2a088",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 425,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-d6bed788702b",
+        "observer_database": false,
+        "delta": {
+          "commits": 88,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 830,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 4
+      },
+      {
+        "database_id": "db-dcc8d7506b63",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 490,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-3c3352c15597",
+        "observer_database": false,
+        "delta": {
+          "commits": 182,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 1784,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 5
+      },
+      {
+        "database_id": "db-2caa75efae52",
+        "observer_database": false,
+        "delta": {
+          "commits": 659,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 5303,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 11
+      },
+      {
+        "database_id": "db-a942b37ccfaf",
+        "observer_database": true,
+        "delta": {
+          "commits": 40,
+          "rollbacks": 30,
+          "blocks_read": 46,
+          "blocks_hit": 20419,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 1
+      },
+      {
+        "database_id": "db-a2ac09dda3f3",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 365,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-3619325fbd27",
+        "observer_database": false,
+        "delta": {
+          "commits": 22,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 1101,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 1
+      },
+      {
+        "database_id": "db-56c9f0aacd6f",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 380,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-c811e08e8d69",
+        "observer_database": false,
+        "delta": {
+          "commits": 1510,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 8865,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 6
+      },
+      {
+        "database_id": "db-7c58ff232ed0",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 365,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-21d33d75fe4f",
+        "observer_database": false,
+        "delta": {
+          "commits": 416,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 3365,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 10
+      },
+      {
+        "database_id": "db-2309fbb2b597",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 380,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-c167990282b8",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 425,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 4
+      },
+      {
+        "database_id": "db-98b5ac87613d",
+        "observer_database": false,
+        "delta": {
+          "commits": 2037,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 9052,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 2
+      },
+      {
+        "database_id": "db-e177046fcb49",
+        "observer_database": false,
+        "delta": {
+          "commits": 806,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 59574,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 8
+      },
+      {
+        "database_id": "db-0bad3d301488",
+        "observer_database": false,
+        "delta": {
+          "commits": 762,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 55832,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 4
+      },
+      {
+        "database_id": "db-e29690d5344f",
+        "observer_database": false,
+        "delta": {
+          "commits": 0,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 0,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-2285d22431ac",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 365,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 0
+      },
+      {
+        "database_id": "db-f43595f3557c",
+        "observer_database": false,
+        "delta": {
+          "commits": 134,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 505,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 10
+      },
+      {
+        "database_id": "db-af5792b51f6a",
+        "observer_database": false,
+        "delta": {
+          "commits": 10,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 365,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 1
+      },
+      {
+        "database_id": "db-713824a0429e",
+        "observer_database": false,
+        "delta": {
+          "commits": 4594,
+          "rollbacks": 0,
+          "blocks_read": 0,
+          "blocks_hit": 62391,
+          "deadlocks": 0,
+          "temp_files": 0,
+          "temp_bytes": 0
+        },
+        "max_backends": 25
+      }
+    ],
+    "limits": {
+      "memory_margin_GiB": 8,
+      "new_application_peak_MiB": 2560,
+      "one_diagnostic_peak_MiB": 128,
+      "additional_backup_peak_MiB": 512,
+      "pre_stage_memory_required_GiB": 11.125,
+      "local_select1_ms": 50,
+      "local_connection_ms": 149,
+      "connections_sustained": 150,
+      "connections_immediate": 170,
+      "memory_full_psi_pct": 1,
+      "io_full_psi_pct": 5,
+      "cpu_some_psi_pct": 50,
+      "cpu_busy_pct": 85,
+      "disk_await_ms": 25,
+      "sustained_samples": 3,
+      "sample_interval_seconds": 10,
+      "baseline_valid_seconds": 900
+    },
+    "interpretation": "RBX operational abort guards, not application SLAs or proof of peak capacity",
+    "raw_sha256": "5f4d7513402ea16b3a4c7f8c94e41013aa3bba6617abbc97e3abaffcd155a842"
+  },
+  "measurement_source": {
+    "sha256": "6f6ba6f36bc3722b4af00241ed471a74567c56118ef065cba0497001397db177",
+    "scope": "31 socket read-only samples, 10 seconds apart; no production writes",
+    "prepared_source_sha256": "1222e8abe1c36f94ad66713ede33df0a3513a6bd25fd076815449530dffcad42",
+    "change_after_measurement": "Prepared reader adds explicit pg_catalog search_path, an initial host-counter interval and a bounded sample-count option. Original executed source and its hash are preserved."
+  },
+  "live_contract_check": {
+    "matching_services": {
+      "web": [
+        "langfuse-web"
+      ],
+      "worker": []
+    },
+    "service_account_verified": true,
+    "network_policy_count": 3,
+    "connectivity_and_authentication_not_yet_tested": true,
+    "controller_chain_and_active_config_equivalence_verified": true
+  },
+  "client_image": {
+    "image": "rbxrobotica/comms-backup@sha256:3f5ddf6636672be688670d9fe9361697cd73a24775c264f02a30e51f96297248",
+    "media_type": "application/vnd.docker.distribution.manifest.v2+json",
+    "architecture": "amd64",
+    "user": "10001:10001",
+    "entrypoint_overridden_by_diagnostic": [
+      "python3",
+      "/app/comms/backup_runner.py"
+    ],
+    "source_revision": null,
+    "path": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/16/bin"
+    ],
+    "package_provenance": "existing immutable backup image; fresh vulnerability admission still required"
+  },
+  "prepared_source_hashes": [
+    {
+      "path": "scripts/langfuse-preflight/client.py",
+      "sha256": "d8750e4dd605910e98712b4661965f73730b671d45773377e673914663d620c0"
+    },
+    {
+      "path": "scripts/langfuse-preflight/collect.py",
+      "sha256": "0e4de1fafbb308d555d5a98da049d35f2258b6c29433f01a34122b7a060f24fa"
+    },
+    {
+      "path": "scripts/langfuse-preflight/observe_jaguar.py",
+      "sha256": "1222e8abe1c36f94ad66713ede33df0a3513a6bd25fd076815449530dffcad42"
+    },
+    {
+      "path": "scripts/langfuse-preflight/policy.py",
+      "sha256": "a673b1ace76b9caec06dd3506c42935c6fe63acac5793a047494b18550f9421d"
+    },
+    {
+      "path": "scripts/langfuse-preflight/prepare.py",
+      "sha256": "293195759a26b8cb002f1142a058e70ec086c475d0a210e0ebf5ca87714aa54b"
+    },
+    {
+      "path": "scripts/langfuse-preflight/snapshot.py",
+      "sha256": "11fe170daec68c803fe846e152dea0d689577f30923a98d36f33a41a59596aa3"
+    }
+  ],
+  "private_receipt_hashes": [
+    {
+      "basename": "raw-baseline.jsonl",
+      "sha256": "5f4d7513402ea16b3a4c7f8c94e41013aa3bba6617abbc97e3abaffcd155a842"
+    },
+    {
+      "basename": "executed-observer.py",
+      "sha256": "6f6ba6f36bc3722b4af00241ed471a74567c56118ef065cba0497001397db177"
+    },
+    {
+      "basename": "live-contract.json",
+      "sha256": "00db7adea485721bfc230eb3ebf20e4a68ff2dcb176312250355b68c6d030075"
+    },
+    {
+      "basename": "client-image-provenance.json",
+      "sha256": "531ad9399f90c3c3880a28345c85ff8da2ef9586f1fb8002432c5934a807162f"
+    },
+    {
+      "basename": "live-contract-v4.json",
+      "sha256": "3496047457f648e109c39cfbc045cc4ed487b57912983c039e2d299b4d32693e"
+    },
+    {
+      "basename": "live-contract-v5.json",
+      "sha256": "9ace735ec550091420164f6c3efcf4d15724ce8a912195d4ebdad3231c18f830"
+    }
+  ],
+  "validation": {
+    "local_tests_selected": 53,
+    "local_tests_passed": 52,
+    "local_tests_skipped": 1,
+    "skipped_test": "exact image PG16 client path; exercised in CI with no network/credentials",
+    "production_canary_executed": false,
+    "actual_dependency_authentication_from_jaguar_pod_network": false,
+    "fixture_existence_verified": false,
+    "guard_cli_synthetic_success_and_failure_paths_tested": true,
+    "collector_no_progress_deadline_and_termination_fallback_tested": true,
+    "partial_bytes_do_not_extend_record_deadline_tested": true,
+    "ci_all_nine_passed_at_commit": "93f239f057d90dd3e463bfcf35ba080ec3b1f811"
+  },
+  "execution_gates": [
+    "Refresh baseline within 15 minutes and selectors/identity before admission",
+    "Confirm the fixed zero-byte fixture exists; no creation was authorized",
+    "Run diagnostic profiles sequentially only with explicit operation authority",
+    "Retain DB memory/connection/CPU/I/O margins and observe local probe stop limits",
+    "Budget configured DB pool peaks before real Langfuse startup"
+  ],
+  "coordination": {
+    "robson_thread": "01a1f07a-b0d7-72f3-8412-688be969ed40",
+    "iteruno_pr": "https://github.com/rbxrobotica/rbx-infra/pull/438",
+    "iteruno_message": "https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7262166655",
+    "iteruno_head_observed": "dd6e7af6648cbe23780a2e0bb09632b5fbf04882",
+    "direct_iteruno_acknowledgement_not_yet_observed": true,
+    "iteruno_followup_message": "https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7263029796"
+  },
+  "collection_setup_note": "An initial local output-file setup failed before sampling; its SSH was closed and a source-hash check found no owned remote observer. The successful full run is preserved separately.",
+  "live_contract_namespace_uid": "74b6c8bf-bc2c-44c8-93db-90b41cd47f6e",
+  "live_contract_observed_at_utc": "2026-11-29T21:35:27.847705+00:00",
+  "review_followup": {
+    "reviewed_commit": "93f239f057d90dd3e463bfcf35ba080ec3b1f811",
+    "prior_three_findings": "closed by independent delta review",
+    "residual_finding": "Do not reset sampling deadline on partial byte reads",
+    "status": "fixed with fragmented-stream regression; exact delta review pending"
+  },
+  "packet_hashes": [
+    {
+      "basename": "client-config.yml",
+      "sha256": "ba5453d23e0871e816f0010ba1a3441dd8b47d87f47ce1d98e64db249ff6c32a"
+    },
+    {
+      "basename": "web-job.yml",
+      "sha256": "747dd9bd3977d88a9d4e18d04a3c2eda92935275d2e24f005050c55c56330cf0"
+    },
+    {
+      "basename": "worker-job.yml",
+      "sha256": "de0fa405951140a749602c6128b85b98a626aab797cc30483d8f397d44c3089a"
+    }
+  ]
+}

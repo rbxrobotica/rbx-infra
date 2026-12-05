@@ -1,0 +1,1200 @@
+{
+  "schema_version": 1,
+  "status": "proposed_not_deployed",
+  "production_mutations_performed": false,
+  "base_commit": "97ed20a52f4b5f14b5a967dcd25089f2ae921008",
+  "observations": [
+    {
+      "node": "tiger",
+      "observed_at_utc": "2026-11-29T19:25:19.944778+00:00",
+      "host_counter_interval_seconds": 6.798,
+      "available_memory_MiB": 2319.66,
+      "host_cpu_pct": {
+        "user": 36.423,
+        "nice": 0.0,
+        "system": 34.309,
+        "idle": 26.179,
+        "iowait": 0.65,
+        "irq": 0.0,
+        "softirq": 2.439,
+        "steal": 0.0
+      },
+      "memory_psi_avg10": {
+        "some": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 869335690.0
+        },
+        "full": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 358635782.0
+        }
+      },
+      "disk_devices": [
+        {
+          "device": "sda",
+          "operations_per_sec": 29.716,
+          "read_MiB_per_sec": 0.302,
+          "write_MiB_per_sec": 0.13,
+          "await_ms": 3.936,
+          "busy_pct": 7.767,
+          "average_queue": 0.14
+        },
+        {
+          "device": "sda1",
+          "operations_per_sec": 29.716,
+          "read_MiB_per_sec": 0.302,
+          "write_MiB_per_sec": 0.13,
+          "await_ms": 3.941,
+          "busy_pct": 8.003,
+          "average_queue": 0.117
+        },
+        {
+          "device": "sda14",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda15",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda16",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        }
+      ],
+      "native_etcd_metrics_available": true,
+      "datastore_file_MiB": 65.38,
+      "recent_histograms": [
+        {
+          "metric": "etcd_disk_wal_fsync_duration_seconds",
+          "sample_count": 18.0,
+          "recent_mean_ms": 15.132
+        },
+        {
+          "metric": "etcd_disk_backend_commit_duration_seconds",
+          "sample_count": 12.0,
+          "recent_mean_ms": 26.702
+        }
+      ],
+      "bounded_journal": {
+        "exit_code": 0,
+        "entries_scanned": 1600,
+        "entry_cap_reached": true,
+        "counts_may_overlap": {
+          "slow_apply": 431,
+          "readindex": 43
+        },
+        "max_matched_took_ms": {
+          "slow_apply": 7042.384245
+        },
+        "slow_operation_terms": {
+          "read-only range": 398,
+          "txn": 431
+        },
+        "resource_types_only": {
+          "secrets": 7,
+          "argoproj.io": 23,
+          "events": 27,
+          "leases": 137,
+          "endpointslices": 11,
+          "cert-manager.io": 8,
+          "peerserverleases": 12,
+          "minions": 7,
+          "masterleases": 19,
+          "services": 18,
+          "persistentvolumeclaims": 4,
+          "apiextensions.k8s.io": 4,
+          "ingressclasses": 1,
+          "volumeattributesclasses": 1,
+          "configmaps": 1,
+          "k3s.cattle.io": 6,
+          "mutatingadmissionpolicies": 1,
+          "certificatesigningrequests": 1,
+          "pods": 4,
+          "flowschemas": 1,
+          "daemonsets": 1,
+          "mutatingwebhookconfigurations": 1,
+          "persistentvolumes": 3,
+          "apiregistration.k8s.io": 1,
+          "poddisruptionbudgets": 1,
+          "serviceaccounts": 1,
+          "helm.cattle.io": 3,
+          "volumeattachments": 1,
+          "acme.cert-manager.io": 2,
+          "ingress": 1,
+          "csidrivers": 1,
+          "jobs": 1,
+          "rolebindings": 1,
+          "runtimeclasses": 1,
+          "cronjobs": 1
+        },
+        "raw_logs_exported": false
+      }
+    },
+    {
+      "node": "altaica",
+      "observed_at_utc": "2026-11-29T19:25:29.263189+00:00",
+      "host_counter_interval_seconds": 13.502,
+      "available_memory_MiB": 93.88,
+      "host_cpu_pct": {
+        "user": 17.495,
+        "nice": 0.0,
+        "system": 74.061,
+        "idle": 0.081,
+        "iowait": 6.901,
+        "irq": 0.0,
+        "softirq": 1.461,
+        "steal": 0.0
+      },
+      "memory_psi_avg10": {
+        "some": {
+          "avg10": 68.61,
+          "avg60": 48.49,
+          "avg300": 39.76,
+          "total": 119263338713.0
+        },
+        "full": {
+          "avg10": 29.9,
+          "avg60": 21.46,
+          "avg300": 17.64,
+          "total": 54044190436.0
+        }
+      },
+      "disk_devices": [
+        {
+          "device": "sda",
+          "operations_per_sec": 11116.145,
+          "read_MiB_per_sec": 556.728,
+          "write_MiB_per_sec": 0.761,
+          "await_ms": 1.363,
+          "busy_pct": 36.913,
+          "average_queue": 15.156
+        },
+        {
+          "device": "sda1",
+          "operations_per_sec": 11116.145,
+          "read_MiB_per_sec": 556.728,
+          "write_MiB_per_sec": 0.761,
+          "await_ms": 1.363,
+          "busy_pct": 96.927,
+          "average_queue": 15.154
+        },
+        {
+          "device": "sda14",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda15",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda16",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        }
+      ],
+      "native_etcd_metrics_available": false,
+      "datastore_file_MiB": 65.5,
+      "recent_histograms": [
+        {
+          "metric": "etcd_disk_wal_fsync_duration_seconds",
+          "sample_count": 0,
+          "recent_mean_ms": null
+        },
+        {
+          "metric": "etcd_disk_backend_commit_duration_seconds",
+          "sample_count": 0,
+          "recent_mean_ms": null
+        }
+      ],
+      "bounded_journal": {
+        "exit_code": 0,
+        "entries_scanned": 1600,
+        "entry_cap_reached": true,
+        "counts_may_overlap": {
+          "slow_apply": 471,
+          "readindex": 10,
+          "slow_fsync": 1,
+          "request_timeout": 3
+        },
+        "max_matched_took_ms": {
+          "slow_apply": 39468.384831999996,
+          "slow_fsync": 1035.042676
+        },
+        "slow_operation_terms": {
+          "read-only range": 437,
+          "txn": 471
+        },
+        "resource_types_only": {
+          "cert-manager.io": 6,
+          "hub.traefik.io": 35,
+          "monitoring.coreos.com": 18,
+          "leases": 103,
+          "masterleases": 9,
+          "traefik.io": 24,
+          "generators.external-secrets.io": 39,
+          "k3s.cattle.io": 5,
+          "services": 9,
+          "persistentvolumeclaims": 6,
+          "argoproj.io": 27,
+          "secrets": 2,
+          "acme.cert-manager.io": 1,
+          "helm.cattle.io": 4,
+          "gateway.networking.k8s.io": 18,
+          "argocd-image-updater.argoproj.io": 2,
+          "apiextensions.k8s.io": 4,
+          "peerserverleases": 8,
+          "external-secrets.io": 7,
+          "volumeattachments": 1,
+          "statefulsets": 1,
+          "events": 7,
+          "namespaces": 1,
+          "persistentvolumes": 6,
+          "minions": 1,
+          "controllers": 1,
+          "mutatingadmissionpolicybindings": 1,
+          "limitranges": 1,
+          "apiregistration.k8s.io": 2,
+          "configmaps": 1,
+          "serviceaccounts": 1,
+          "endpointslices": 3,
+          "pods": 3,
+          "deviceclasses": 1,
+          "ranges": 1,
+          "rolebindings": 1,
+          "ipaddresses": 1
+        },
+        "raw_logs_exported": false
+      }
+    },
+    {
+      "node": "sumatrae",
+      "observed_at_utc": "2026-11-29T19:25:24.321311+00:00",
+      "host_counter_interval_seconds": 7.627,
+      "available_memory_MiB": 1879.05,
+      "host_cpu_pct": {
+        "user": 67.078,
+        "nice": 0.0,
+        "system": 13.81,
+        "idle": 13.687,
+        "iowait": 2.774,
+        "irq": 0.0,
+        "softirq": 2.651,
+        "steal": 0.0
+      },
+      "memory_psi_avg10": {
+        "some": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 2743002195.0
+        },
+        "full": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 976193584.0
+        }
+      },
+      "disk_devices": [
+        {
+          "device": "sda",
+          "operations_per_sec": 77.355,
+          "read_MiB_per_sec": 0.018,
+          "write_MiB_per_sec": 1.029,
+          "await_ms": 26.995,
+          "busy_pct": 35.636,
+          "average_queue": 2.257
+        },
+        {
+          "device": "sda1",
+          "operations_per_sec": 77.355,
+          "read_MiB_per_sec": 0.018,
+          "write_MiB_per_sec": 1.029,
+          "await_ms": 26.995,
+          "busy_pct": 44.643,
+          "average_queue": 2.088
+        },
+        {
+          "device": "sda14",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda15",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda16",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        }
+      ],
+      "native_etcd_metrics_available": true,
+      "datastore_file_MiB": 65.54,
+      "recent_histograms": [
+        {
+          "metric": "etcd_disk_wal_fsync_duration_seconds",
+          "sample_count": 30.0,
+          "recent_mean_ms": 110.135
+        },
+        {
+          "metric": "etcd_disk_backend_commit_duration_seconds",
+          "sample_count": 23.0,
+          "recent_mean_ms": 115.158
+        }
+      ],
+      "bounded_journal": {
+        "exit_code": 0,
+        "entries_scanned": 1600,
+        "entry_cap_reached": true,
+        "counts_may_overlap": {
+          "slow_apply": 389,
+          "readindex": 12
+        },
+        "max_matched_took_ms": {
+          "slow_apply": 3584.276933
+        },
+        "slow_operation_terms": {
+          "read-only range": 351,
+          "txn": 389
+        },
+        "resource_types_only": {
+          "gateway.networking.k8s.io": 28,
+          "peerserverleases": 12,
+          "masterleases": 19,
+          "endpointslices": 6,
+          "services": 23,
+          "argoproj.io": 28,
+          "apiextensions.k8s.io": 3,
+          "acme.cert-manager.io": 11,
+          "prioritylevelconfigurations": 1,
+          "monitoring.coreos.com": 15,
+          "events": 8,
+          "generators.external-secrets.io": 20,
+          "cert-manager.io": 8,
+          "hub.traefik.io": 28,
+          "persistentvolumes": 9,
+          "minions": 3,
+          "external-secrets.io": 14,
+          "k3s.cattle.io": 4,
+          "traefik.io": 17,
+          "ranges": 3,
+          "leases": 13,
+          "deployments": 3,
+          "persistentvolumeclaims": 10,
+          "helm.cattle.io": 5,
+          "validatingadmissionpolicies": 1,
+          "poddisruptionbudgets": 1,
+          "flowschemas": 1,
+          "argocd-image-updater.argoproj.io": 2,
+          "replicasets": 2,
+          "controllers": 1,
+          "roles": 1
+        },
+        "raw_logs_exported": false
+      }
+    },
+    {
+      "node": "tiger",
+      "observed_at_utc": "2026-11-29T20:14:47.343372+00:00",
+      "host_counter_interval_seconds": 8.398,
+      "available_memory_MiB": 2368.07,
+      "host_cpu_pct": {
+        "user": 53.195,
+        "nice": 0.0,
+        "system": 31.409,
+        "idle": 12.086,
+        "iowait": 0.693,
+        "irq": 0.0,
+        "softirq": 2.617,
+        "steal": 0.0
+      },
+      "memory_psi_avg10": {
+        "some": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 869336650.0
+        },
+        "full": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 358636514.0
+        }
+      },
+      "disk_devices": [
+        {
+          "device": "sda",
+          "operations_per_sec": 29.889,
+          "read_MiB_per_sec": 0.003,
+          "write_MiB_per_sec": 0.262,
+          "await_ms": 4.526,
+          "busy_pct": 8.562,
+          "average_queue": 0.188
+        },
+        {
+          "device": "sda1",
+          "operations_per_sec": 29.889,
+          "read_MiB_per_sec": 0.003,
+          "write_MiB_per_sec": 0.262,
+          "await_ms": 4.526,
+          "busy_pct": 8.645,
+          "average_queue": 0.135
+        },
+        {
+          "device": "sda14",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda15",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda16",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        }
+      ],
+      "native_etcd_metrics_available": true,
+      "datastore_file_MiB": 65.38,
+      "recent_histograms": [
+        {
+          "metric": "etcd_disk_wal_fsync_duration_seconds",
+          "sample_count": 0.0,
+          "recent_mean_ms": null
+        },
+        {
+          "metric": "etcd_disk_backend_commit_duration_seconds",
+          "sample_count": 0.0,
+          "recent_mean_ms": null
+        }
+      ],
+      "bounded_journal": {
+        "exit_code": 0,
+        "entries_scanned": 1600,
+        "entry_cap_reached": true,
+        "counts_may_overlap": {
+          "readindex": 32,
+          "slow_apply": 479
+        },
+        "max_matched_took_ms": {
+          "slow_apply": 1883.9125999999999
+        },
+        "slow_operation_terms": {
+          "read-only range": 437,
+          "txn": 479
+        },
+        "resource_types_only": {
+          "leases": 174,
+          "argoproj.io": 23,
+          "secrets": 18,
+          "masterleases": 24,
+          "services": 17,
+          "endpointslices": 7,
+          "acme.cert-manager.io": 4,
+          "cert-manager.io": 10,
+          "events": 7,
+          "peerserverleases": 10,
+          "ranges": 3,
+          "prioritylevelconfigurations": 1,
+          "servicecidrs": 1,
+          "k3s.cattle.io": 6,
+          "external-secrets.io": 7,
+          "persistentvolumeclaims": 5,
+          "persistentvolumes": 5,
+          "clusterroles": 1,
+          "helm.cattle.io": 4,
+          "traefik.io": 3,
+          "apiextensions.k8s.io": 2,
+          "limitranges": 1,
+          "validatingadmissionpolicies": 1,
+          "podtemplates": 1,
+          "volumeattachments": 1,
+          "apiregistration.k8s.io": 1,
+          "csidrivers": 1,
+          "csistoragecapacities": 1,
+          "mutatingadmissionpolicybindings": 1,
+          "configmaps": 1,
+          "cronjobs": 1,
+          "mutatingwebhookconfigurations": 1,
+          "jobs": 1
+        },
+        "raw_logs_exported": false
+      }
+    },
+    {
+      "node": "altaica",
+      "observed_at_utc": "2026-11-29T20:14:43.740502+00:00",
+      "host_counter_interval_seconds": 6.209,
+      "available_memory_MiB": 602.71,
+      "host_cpu_pct": {
+        "user": 30.766,
+        "nice": 0.0,
+        "system": 26.699,
+        "idle": 30.431,
+        "iowait": 7.656,
+        "irq": 0.0,
+        "softirq": 4.45,
+        "steal": 0.0
+      },
+      "memory_psi_avg10": {
+        "some": {
+          "avg10": 2.69,
+          "avg60": 3.31,
+          "avg300": 7.25,
+          "total": 119869364955.0
+        },
+        "full": {
+          "avg10": 1.09,
+          "avg60": 1.24,
+          "avg300": 2.73,
+          "total": 54290752031.0
+        }
+      },
+      "disk_devices": [
+        {
+          "device": "sda",
+          "operations_per_sec": 1065.913,
+          "read_MiB_per_sec": 17.096,
+          "write_MiB_per_sec": 0.999,
+          "await_ms": 1.251,
+          "busy_pct": 37.592,
+          "average_queue": 1.373
+        },
+        {
+          "device": "sda1",
+          "operations_per_sec": 1065.913,
+          "read_MiB_per_sec": 17.096,
+          "write_MiB_per_sec": 0.999,
+          "await_ms": 1.251,
+          "busy_pct": 51.588,
+          "average_queue": 1.363
+        },
+        {
+          "device": "sda14",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda15",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda16",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        }
+      ],
+      "native_etcd_metrics_available": true,
+      "datastore_file_MiB": 65.5,
+      "recent_histograms": [
+        {
+          "metric": "etcd_disk_wal_fsync_duration_seconds",
+          "sample_count": 33.0,
+          "recent_mean_ms": 6.821
+        },
+        {
+          "metric": "etcd_disk_backend_commit_duration_seconds",
+          "sample_count": 21.0,
+          "recent_mean_ms": 5.149
+        }
+      ],
+      "bounded_journal": {
+        "exit_code": 0,
+        "entries_scanned": 1600,
+        "entry_cap_reached": true,
+        "counts_may_overlap": {
+          "slow_apply": 514,
+          "readindex": 25
+        },
+        "max_matched_took_ms": {
+          "slow_apply": 3701.295391
+        },
+        "slow_operation_terms": {
+          "read-only range": 502,
+          "txn": 514
+        },
+        "resource_types_only": {
+          "persistentvolumes": 6,
+          "monitoring.coreos.com": 21,
+          "argoproj.io": 27,
+          "persistentvolumeclaims": 4,
+          "leases": 117,
+          "k3s.cattle.io": 8,
+          "traefik.io": 17,
+          "peerserverleases": 13,
+          "masterleases": 12,
+          "hub.traefik.io": 26,
+          "services": 12,
+          "cert-manager.io": 8,
+          "gateway.networking.k8s.io": 15,
+          "secrets": 14,
+          "generators.external-secrets.io": 34,
+          "acme.cert-manager.io": 2,
+          "configmaps": 12,
+          "serviceaccounts": 10,
+          "endpointslices": 7,
+          "volumeattachments": 1,
+          "resourceslices": 1,
+          "events": 10,
+          "external-secrets.io": 19,
+          "validatingadmissionpolicies": 1,
+          "networkpolicies": 1,
+          "deviceclasses": 1,
+          "resourceclaimtemplates": 1,
+          "helm.cattle.io": 4,
+          "priorityclasses": 1,
+          "validatingwebhookconfigurations": 1,
+          "roles": 1,
+          "servicecidrs": 1,
+          "argocd-image-updater.argoproj.io": 1,
+          "csidrivers": 1,
+          "rolebindings": 1,
+          "namespaces": 1,
+          "horizontalpodautoscalers": 1,
+          "runtimeclasses": 1,
+          "replicasets": 1
+        },
+        "raw_logs_exported": false
+      }
+    },
+    {
+      "node": "sumatrae",
+      "observed_at_utc": "2026-11-29T20:14:40.529801+00:00",
+      "host_counter_interval_seconds": 5.483,
+      "available_memory_MiB": 2298.38,
+      "host_cpu_pct": {
+        "user": 14.534,
+        "nice": 0.0,
+        "system": 10.9,
+        "idle": 69.616,
+        "iowait": 0.843,
+        "irq": 0.0,
+        "softirq": 4.107,
+        "steal": 0.0
+      },
+      "memory_psi_avg10": {
+        "some": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 2743649243.0
+        },
+        "full": {
+          "avg10": 0.0,
+          "avg60": 0.0,
+          "avg300": 0.0,
+          "total": 976716334.0
+        }
+      },
+      "disk_devices": [
+        {
+          "device": "sda",
+          "operations_per_sec": 78.978,
+          "read_MiB_per_sec": 0.04,
+          "write_MiB_per_sec": 0.846,
+          "await_ms": 3.48,
+          "busy_pct": 5.563,
+          "average_queue": 0.292
+        },
+        {
+          "device": "sda1",
+          "operations_per_sec": 78.978,
+          "read_MiB_per_sec": 0.04,
+          "write_MiB_per_sec": 0.846,
+          "await_ms": 3.48,
+          "busy_pct": 5.636,
+          "average_queue": 0.275
+        },
+        {
+          "device": "sda14",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda15",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        },
+        {
+          "device": "sda16",
+          "operations_per_sec": 0.0,
+          "read_MiB_per_sec": 0.0,
+          "write_MiB_per_sec": 0.0,
+          "await_ms": null,
+          "busy_pct": 0.0,
+          "average_queue": 0.0
+        }
+      ],
+      "native_etcd_metrics_available": true,
+      "datastore_file_MiB": 65.54,
+      "recent_histograms": [
+        {
+          "metric": "etcd_disk_wal_fsync_duration_seconds",
+          "sample_count": 29.0,
+          "recent_mean_ms": 3.778
+        },
+        {
+          "metric": "etcd_disk_backend_commit_duration_seconds",
+          "sample_count": 16.0,
+          "recent_mean_ms": 9.52
+        }
+      ],
+      "bounded_journal": {
+        "exit_code": 0,
+        "entries_scanned": 1600,
+        "entry_cap_reached": true,
+        "counts_may_overlap": {
+          "slow_apply": 383,
+          "readindex": 21,
+          "slow_fsync": 1
+        },
+        "max_matched_took_ms": {
+          "slow_apply": 3527.968238,
+          "slow_fsync": 1057.866848
+        },
+        "slow_operation_terms": {
+          "read-only range": 342,
+          "txn": 383
+        },
+        "resource_types_only": {
+          "generators.external-secrets.io": 35,
+          "traefik.io": 23,
+          "configmaps": 2,
+          "hub.traefik.io": 25,
+          "argoproj.io": 33,
+          "ranges": 1,
+          "leases": 11,
+          "services": 13,
+          "gateway.networking.k8s.io": 23,
+          "minions": 15,
+          "peerserverleases": 10,
+          "helm.cattle.io": 6,
+          "masterleases": 17,
+          "monitoring.coreos.com": 16,
+          "apiextensions.k8s.io": 2,
+          "cert-manager.io": 8,
+          "events": 1,
+          "endpointslices": 5,
+          "secrets": 1,
+          "apiregistration.k8s.io": 3,
+          "external-secrets.io": 9,
+          "volumeattributesclasses": 1,
+          "mutatingadmissionpolicies": 1,
+          "flowschemas": 1,
+          "persistentvolumeclaims": 8,
+          "csinodes": 1,
+          "networkpolicies": 1,
+          "validatingwebhookconfigurations": 1,
+          "persistentvolumes": 4,
+          "acme.cert-manager.io": 4,
+          "k3s.cattle.io": 2,
+          "daemonsets": 1
+        },
+        "raw_logs_exported": false
+      }
+    }
+  ],
+  "altaica_reclaim_confirmation": {
+    "observed_at_utc": "2026-11-29T19:31:07.824900+00:00",
+    "interval_seconds": 5.183591255918145,
+    "vmstat_delta": {
+      "workingset_refault_anon": 0,
+      "workingset_refault_file": 194672,
+      "allocstall_normal": 1,
+      "allocstall_movable": 14,
+      "pgmajfault": 11388,
+      "pgsteal_kswapd": 206379,
+      "pgsteal_direct": 861,
+      "pgscan_kswapd": 251525,
+      "pgscan_direct": 1038,
+      "oom_kill": 0,
+      "compact_stall": 0
+    },
+    "scope": "host-wide, not attributed to one workload"
+  },
+  "langfuse_24h_sampled_max_working_set_MiB": {
+    "langfuse-web": 651.45,
+    "langfuse-worker": 461.59
+  },
+  "langfuse_24h_sampled_cpu_p95_cores": {
+    "langfuse-web": 0.055246461425480176,
+    "langfuse-worker": 0.1332011280895325
+  },
+  "history_limitations": "Observed scrape history only; startup peaks between scrapes and future load are not bounded by this evidence. Jaguar 24h minimum by nodename query returned no series.",
+  "jaguar_candidate": {
+    "observed_available_memory_MiB": 21939.84,
+    "active_pod_requests_cpu_m": 460,
+    "active_pod_requests_memory_MiB": 1568,
+    "added_requests_cpu_m": 400,
+    "added_requests_memory_MiB": 1408,
+    "added_container_memory_limits_MiB": 2560,
+    "preserve_backup_job_request_cpu_m": 100,
+    "preserve_backup_job_request_memory_MiB": 256,
+    "colocation_with_production_databases": true,
+    "dependency_authentication_from_new_pod_not_qualified": true
+  },
+  "render_contract": {
+    "render_object_count": 31,
+    "changed_objects": [
+      [
+        "Deployment",
+        "langfuse-web"
+      ],
+      [
+        "Deployment",
+        "langfuse-worker"
+      ]
+    ],
+    "allowed_changes_only": [
+      "two stateless nodeSelectors",
+      "two exact taint tolerations",
+      "two container resource budgets"
+    ],
+    "other_rendered_objects_unchanged": 29,
+    "images_replicas_probes_secrets_and_storage_unchanged": true
+  },
+  "private_source_hashes": [
+    {
+      "basename": "altaica-observation-1.json",
+      "sha256": "678cdea1fa5284d4c45783a579b2d15641843674e44a4b5d6732ace908ace9dd"
+    },
+    {
+      "basename": "altaica-observation-2.json",
+      "sha256": "531248a9f7b59fc1ea8eeff73813e05ddc6f5b47e2b3d537e962ee1adf057e71"
+    },
+    {
+      "basename": "altaica-pressure-1.json",
+      "sha256": "2cf1acb8aa4b24fe4a333797008ebbd08b7094f86bb7e6a88e4d2a530c44af22"
+    },
+    {
+      "basename": "altaica-slices-1.json",
+      "sha256": "31be1a320b8db14ac2ad823adbc263e2a22662af33c973600072e06e28d02741"
+    },
+    {
+      "basename": "jaguar-capacity-1.json",
+      "sha256": "71e787efc90732e7e8e6f06a19522e9cc8645191b8831cc6a5474f499cf5c65f"
+    },
+    {
+      "basename": "jaguar-slices-1.json",
+      "sha256": "99af16db2410a184c9ab5e88dc2fc2e2349505ca25ef9ae429a7b503d5de2e9c"
+    },
+    {
+      "basename": "langfuse-live-contract.json",
+      "sha256": "9067fe63ed9d1a79d0bf4353694eab5a6239217b7fb7407aea2e9f0d186383b5"
+    },
+    {
+      "basename": "nodes-sanitized-1.json",
+      "sha256": "522661108afff6d1d94961895912c3e13364b064d2b1904a88e8459592964b84"
+    },
+    {
+      "basename": "pod-metrics-1.json",
+      "sha256": "c30d069c2d42bbb4b3a2b070d91d0255764c8760d54f26d87f8e9d4f9ba2b81b"
+    },
+    {
+      "basename": "pods-sanitized-1.json",
+      "sha256": "be739b382306361aab2401d5fd0a4f6b1c66c95b6e71ff3c81206273c609c8f5"
+    },
+    {
+      "basename": "render-diff-receipt.json",
+      "sha256": "f9eda48f37458e4a08ee56cd286013ff7dccef1dd3d41e6d043f86469706da14"
+    },
+    {
+      "basename": "runtime-revalidation-2.json",
+      "sha256": "f17b4ff39b789e3670d03091dfc7d68f3ec05b262a012eea1f64f618e6a009a2"
+    },
+    {
+      "basename": "sumatrae-observation-1.json",
+      "sha256": "f4fad6ecfa0faa4b7395087ced311dd6dcd88cc054f10339c245debe07f4dffa"
+    },
+    {
+      "basename": "sumatrae-observation-2.json",
+      "sha256": "6cf1a72df92088f13923ab8b08f3aa84868efa16d4c2870d708b3b52b5eea1f7"
+    },
+    {
+      "basename": "sumatrae-pressure-1.json",
+      "sha256": "3c1e12a0b2dcfc9cbd4dc281a605465685515b55dd5ef05ec5bd36db80b97cd1"
+    },
+    {
+      "basename": "sumatrae-slices-1.json",
+      "sha256": "14d2d51e893a078dbf3b8982e8df121023e59ed239d193083f34c37c527c75c3"
+    },
+    {
+      "basename": "tiger-observation-1.json",
+      "sha256": "3497dfcfbf8daf6a67c93a75469699cb154f86bd9d4b0adb2ce9e089a38ffc80"
+    },
+    {
+      "basename": "tiger-observation-2.json",
+      "sha256": "2ad2c6da039cd754c4612c72cd4982165675ebe7e7700c1aae41201122d33429"
+    },
+    {
+      "basename": "tiger-pressure-1.json",
+      "sha256": "8f3e2c5b60bd2ee2ae5c78c6c8578b45e9ef0af137c722dc4408f326743963da"
+    },
+    {
+      "basename": "tiger-slices-1.json",
+      "sha256": "847eeb76d64057f862b028e320794cfd9cf051f93c91ffd71602f0f70c857df4"
+    }
+  ],
+  "validation": {
+    "langfuse_render_objects": 31,
+    "only_two_stateless_deployments_changed": true,
+    "existing_capacity_guard_tests_passed": 10,
+    "helm_inline_applications_checked": 56,
+    "promtool_version": "3.0.1",
+    "promtool_official_archive_sha256": "43f6f228ef59e0c2f6994e489c5c76c6671553eaa99ded0aea1cd31366222916",
+    "prometheus_rule_checks_passed": true,
+    "new_synthetic_alert_cases_passed": 5,
+    "existing_prometheus_rule_tests_passed": true,
+    "podman_launcher_result": "blocked_by_newuidmap_without_runtime_changes",
+    "native_promtool_equivalent_result": "passed",
+    "yaml_parser_result": "passed",
+    "yamllint_local": "not_installed; CI must run it",
+    "code_inputs": [
+      {
+        "path": "gitops/app-of-apps/langfuse.yml",
+        "sha256": "b2e02de777d4002fed22f2ddb6445893bbfd023a9b9eaa33a1a27daec35e3d00"
+      },
+      {
+        "path": "platform/monitoring/kube-prometheus-stack.yml",
+        "sha256": "ddb0f0fd13fbfe84903fb12de3906b4f8b5f3076420c710c5d141e64a1cee36e"
+      },
+      {
+        "path": "scripts/validate-langfuse-placement.py",
+        "sha256": "3a8afd9aa807d822c4b53af7c9cc33d6153f053de2517cb76c6223818de6ffdd"
+      },
+      {
+        "path": "scripts/tests/prometheus-rules/infra-pressure.test.yml",
+        "sha256": "cbe8545e32f467d2cf45366affe98c506cc39e3cd93519b07d2663bbd7e15311"
+      }
+    ]
+  },
+  "joint_scheduling_budget": {
+    "recorded_at_utc": "2026-11-29T20:21:34.795076+00:00",
+    "scope": "read-only scheduler requests, not a reservation or host-health proof",
+    "nodes": [
+      {
+        "node": "altaica",
+        "active_pods": 50,
+        "allocated_cpu_m": 3940.0,
+        "allocated_memory_MiB": 7900.0,
+        "free_cpu_m": 60.0,
+        "free_memory_MiB": 41.1875,
+        "ready": true,
+        "taints": [],
+        "iteruno_replica_count": 1
+      },
+      {
+        "node": "bengal",
+        "active_pods": 3,
+        "allocated_cpu_m": 30.0,
+        "allocated_memory_MiB": 96.0,
+        "free_cpu_m": 3970.0,
+        "free_memory_MiB": 7839.98046875,
+        "ready": true,
+        "taints": [
+          {
+            "effect": "NoSchedule",
+            "key": "rbx.io/os-pilot",
+            "value": "ubuntu-2604"
+          }
+        ],
+        "iteruno_replica_count": 0
+      },
+      {
+        "node": "jaguar",
+        "active_pods": 3,
+        "allocated_cpu_m": 460.0,
+        "allocated_memory_MiB": 1568.0,
+        "free_cpu_m": 7540.0,
+        "free_memory_MiB": 22463.8046875,
+        "ready": true,
+        "taints": [
+          {
+            "effect": "NoSchedule",
+            "key": "robson.io/dedicated",
+            "value": "analytics"
+          }
+        ],
+        "iteruno_replica_count": 0
+      },
+      {
+        "node": "sumatrae",
+        "active_pods": 15,
+        "allocated_cpu_m": 1090.0,
+        "allocated_memory_MiB": 4416.0,
+        "free_cpu_m": 2160.0,
+        "free_memory_MiB": 465.18359375,
+        "ready": true,
+        "taints": [
+          {
+            "effect": "NoSchedule",
+            "key": "rbx.io/maintenance",
+            "value": "stabilization"
+          }
+        ],
+        "iteruno_replica_count": 0
+      },
+      {
+        "node": "tiger",
+        "active_pods": 63,
+        "allocated_cpu_m": 3530.0,
+        "allocated_memory_MiB": 6094.0,
+        "free_cpu_m": 470.0,
+        "free_memory_MiB": 1847.1796875,
+        "ready": true,
+        "taints": [],
+        "iteruno_replica_count": 1
+      }
+    ],
+    "conservative_tiger_budget": {
+      "hook_and_future_daemon_cpu_m": 350,
+      "hook_and_future_daemon_memory_MiB": 576,
+      "one_additional_iteruno_cpu_m": 20,
+      "one_additional_iteruno_memory_MiB": 24,
+      "remaining_cpu_m": 100.0,
+      "remaining_memory_MiB": 1247.1796875,
+      "counts_existing_tiger_iteruno_in_current_allocations": true
+    },
+    "jaguar_after_langfuse_requests": {
+      "free_cpu_m": 7140.0,
+      "free_memory_MiB": 21055.8046875,
+      "host_database_usage_not_in_scheduler_requests": true
+    }
+  },
+  "operational_review": {
+    "reviewed_commit": "73962132ef2bbf6b34c980148edcf50747c560ad",
+    "review_sha256": "dfe77cc2304bb27bbfecc320fee37af7be7669e914096d9e9f9dcd04dfe26f9b",
+    "scope": "read-only operational review by Robson coordinator; not production authorization",
+    "findings_addressed_in_candidate": [
+      "Preserve 8GiB after projected peak plus diagnostic/backup overlap",
+      "Specify client-only dependency qualification and traffic/credential boundaries",
+      "Select observed canonical :6443 API scrape and test duplicate :10250 series"
+    ],
+    "not_claiming_independent_review_of_later_commit": true
+  },
+  "duplicate_api_scrape_evidence": {
+    "observed_utc": "2026-11-29T18:57:44.989839+00:00",
+    "query": "sum by (instance, code) (increase(apiserver_request_total{code=~\"50[034]\"}[15m]))",
+    "scrapes": [
+      {
+        "node": "tiger",
+        "scrape_port": 6443,
+        "status": "500",
+        "counter_increase": 3.1
+      },
+      {
+        "node": "tiger",
+        "scrape_port": 10250,
+        "status": "500",
+        "counter_increase": 3.1
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 6443,
+        "status": "500",
+        "counter_increase": 45.51
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 10250,
+        "status": "500",
+        "counter_increase": 45.52
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 10250,
+        "status": "504",
+        "counter_increase": 14.48
+      },
+      {
+        "node": "altaica",
+        "scrape_port": 6443,
+        "status": "504",
+        "counter_increase": 14.48
+      }
+    ]
+  }
+}

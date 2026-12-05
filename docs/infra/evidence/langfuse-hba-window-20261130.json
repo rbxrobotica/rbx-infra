@@ -1,0 +1,661 @@
+{
+  "schema_version": 1,
+  "hba_source_commit": "c8d2e668101716fdac48f214c61f36641a6ae893",
+  "corrected_client_commit": "7aeeebee6c564c70c19da24bafb6b0667d94010c",
+  "hba": {
+    "apply_requested": true,
+    "write_verified": true,
+    "reload_verified": true,
+    "rollback_attempted": false,
+    "rollback_verified": false,
+    "preview": {
+      "ready_for_review": true,
+      "rule": "hostssl langfuse langfuse 10.42.1.0/24 scram-sha-256",
+      "rule_count_before": 92,
+      "current_sha256": "b33a3388cbc1e074b930e1f113cdef4ea547c2ba98d3a08e8a7b3b4a6254f11f",
+      "candidate_sha256": "d2af392fa8d98b412f15e09d6cc72c12bbc36bd5c08d014784151a310ccb9a4d",
+      "candidate_bytes_added": 53,
+      "existing_bytes_preserved": true,
+      "preceding_rule_numbers_that_may_match": []
+    },
+    "before": {
+      "load": "2026-10-18T17:44:55.289286+02:00",
+      "postmaster": "2026-10-18T17:44:55.373107+02:00",
+      "ssl": "on"
+    },
+    "after": {
+      "load": "2026-11-30T04:09:58.866083+01:00",
+      "postmaster": "2026-10-18T17:44:55.373107+02:00",
+      "ssl": "on"
+    },
+    "exit_code": 0,
+    "operation_source_sha256": "428cd1afd0597b33f927a42b60e41ee19d134e6a620341c7a4b3dde667faca51",
+    "timestamp_utc": "2026-11-30T03:09:59.165550+00:00"
+  },
+  "protected_rollback_copy_present": true,
+  "baseline": {
+    "start_utc": "2026-11-30T03:03:30.613575+00:00",
+    "end_utc": "2026-11-30T03:08:30.089802+00:00",
+    "samples": 31,
+    "available_memory_GiB": {
+      "min": 21.376,
+      "median": 21.408,
+      "p95": 21.451,
+      "max": 21.459
+    },
+    "connections": {
+      "min": 88,
+      "median": 108,
+      "p95": 109,
+      "max": 109
+    },
+    "select1_ms": {
+      "min": 0.14,
+      "median": 0.598,
+      "p95": 1.709,
+      "max": 3.041
+    },
+    "max_active_lock_waiters": 0,
+    "limits": {
+      "memory_margin_GiB": 8,
+      "new_application_peak_MiB": 2560,
+      "one_diagnostic_peak_MiB": 128,
+      "additional_backup_peak_MiB": 512,
+      "pre_stage_memory_required_GiB": 11.125,
+      "local_select1_ms": 50,
+      "local_connection_ms": 149,
+      "connections_sustained": 150,
+      "connections_immediate": 170,
+      "memory_full_psi_pct": 1,
+      "io_full_psi_pct": 5,
+      "cpu_some_psi_pct": 50,
+      "cpu_busy_pct": 85,
+      "disk_await_ms": 25,
+      "sustained_samples": 3,
+      "sample_interval_seconds": 10,
+      "baseline_valid_seconds": 900
+    }
+  },
+  "fixture_verified_empty_before_pods": true,
+  "original_client_run": {
+    "profiles": {
+      "web": {
+        "profile": "web",
+        "node": "jaguar",
+        "job_uid": "441c2775-687d-4a9c-812f-2f426a904e77",
+        "pod_uid": "89d569f1-c2b6-4d3c-b83c-0ddf7306d003",
+        "phase": "Failed",
+        "receipt": {
+          "schema_version": 1,
+          "profile": "web",
+          "passed": false,
+          "results": [
+            {
+              "dependency": "postgresql",
+              "passed": true,
+              "details": {
+                "read_only": true,
+                "rollback_completed": true,
+                "tls": "required",
+                "certificate_hostname_verification": false
+              },
+              "elapsed_ms": 589.882
+            },
+            {
+              "dependency": "clickhouse",
+              "passed": false,
+              "error_class": "http_error",
+              "http_status": 500,
+              "elapsed_ms": 793.343
+            }
+          ],
+          "application_started": false,
+          "queue_consumed": false,
+          "object_written_or_deleted": false,
+          "customer_content_read": false
+        },
+        "first_admission_sample_at_utc": "2026-11-30T03:10:20.164048+00:00",
+        "contract_checked": true,
+        "ready_endpoint_seen": false
+      },
+      "worker": {
+        "profile": "worker",
+        "node": "jaguar",
+        "job_uid": "26290b7b-9abd-42fc-af75-df5b5208742d",
+        "pod_uid": "f18e8e10-fecb-4144-a3de-05df1688b298",
+        "phase": "Failed",
+        "receipt": {
+          "schema_version": 1,
+          "profile": "worker",
+          "passed": false,
+          "results": [
+            {
+              "dependency": "postgresql",
+              "passed": true,
+              "details": {
+                "read_only": true,
+                "rollback_completed": true,
+                "tls": "required",
+                "certificate_hostname_verification": false
+              },
+              "elapsed_ms": 231.12
+            },
+            {
+              "dependency": "clickhouse",
+              "passed": false,
+              "error_class": "http_error",
+              "http_status": 500,
+              "elapsed_ms": 519.979
+            }
+          ],
+          "application_started": false,
+          "queue_consumed": false,
+          "object_written_or_deleted": false,
+          "customer_content_read": false
+        },
+        "first_admission_sample_at_utc": "2026-11-30T03:10:39.871440+00:00",
+        "contract_checked": true,
+        "ready_endpoint_seen": false
+      }
+    },
+    "cleanup": {
+      "web": {
+        "resource": "job",
+        "name": "rbx-langfuse-preflight-web-d8750e4d",
+        "uid_precondition": "441c2775-687d-4a9c-812f-2f426a904e77",
+        "absent": true,
+        "at_utc": "2026-11-30T03:10:40.956137+00:00"
+      },
+      "worker": {
+        "resource": "job",
+        "name": "rbx-langfuse-preflight-worker-d8750e4d",
+        "uid_precondition": "26290b7b-9abd-42fc-af75-df5b5208742d",
+        "absent": true,
+        "at_utc": "2026-11-30T03:11:09.012681+00:00"
+      },
+      "config": {
+        "resource": "configmap",
+        "name": "rbx-langfuse-preflight-d8750e4dd605",
+        "uid_precondition": "be9501c6-1438-4b5d-a72e-605b0fc8a153",
+        "absent": true,
+        "at_utc": "2026-11-30T03:11:12.564556+00:00"
+      }
+    },
+    "completion": {
+      "failure": null,
+      "at_utc": "2026-11-30T03:11:12.564721+00:00",
+      "web_completed": true,
+      "worker_completed": true,
+      "application_started": false
+    },
+    "guard": {
+      "final_state": {
+        "state": "complete",
+        "no_automatic_production_action": true
+      },
+      "stop_marker_present": false,
+      "completed_record": true,
+      "samples": 31
+    }
+  },
+  "clickhouse_server_confirmed_readonly_error": {
+    "logs_api_exit": 0,
+    "matches": [
+      {
+        "server_timestamp": "2026-11-30T04:10:28.370013893+01:00",
+        "setting_max_execution_time": false,
+        "setting_readonly": true,
+        "code_164": true
+      },
+      {
+        "server_timestamp": "2026-11-30T04:10:49.745761785+01:00",
+        "setting_max_execution_time": false,
+        "setting_readonly": true,
+        "code_164": true
+      }
+    ],
+    "raw_lines_exported": false,
+    "captured_at_utc": "2026-11-30T03:11:40.931775+00:00"
+  },
+  "corrected_client_run": {
+    "profiles": {
+      "web": {
+        "profile": "web",
+        "node": "jaguar",
+        "job_uid": "45d56ff4-cf96-437f-aeb5-dcbf1d68152d",
+        "pod_uid": "6e043d38-9b68-4ffa-9de3-028bd1085938",
+        "phase": "Succeeded",
+        "receipt": {
+          "schema_version": 1,
+          "profile": "web",
+          "passed": true,
+          "results": [
+            {
+              "dependency": "postgresql",
+              "passed": true,
+              "details": {
+                "read_only": true,
+                "rollback_completed": true,
+                "tls": "required",
+                "certificate_hostname_verification": false
+              },
+              "elapsed_ms": 502.737
+            },
+            {
+              "dependency": "clickhouse",
+              "passed": true,
+              "details": {
+                "read_only": true,
+                "transport": "existing_cluster_http"
+              },
+              "elapsed_ms": 1193.877
+            },
+            {
+              "dependency": "redis",
+              "passed": true,
+              "details": {
+                "commands": [
+                  "AUTH",
+                  "PING"
+                ],
+                "queue_consumed": false,
+                "transport": "existing_cluster_tcp"
+              },
+              "elapsed_ms": 747.55
+            },
+            {
+              "dependency": "object_storage",
+              "passed": true,
+              "details": {
+                "method": "HEAD",
+                "fixture_empty": true,
+                "content_downloaded": false,
+                "transport": "https_with_certificate_verification"
+              },
+              "elapsed_ms": 1611.751
+            }
+          ],
+          "application_started": false,
+          "queue_consumed": false,
+          "object_written_or_deleted": false,
+          "customer_content_read": false
+        },
+        "first_admission_sample_at_utc": "2026-11-30T03:15:17.516652+00:00",
+        "contract_checked": true,
+        "ready_endpoint_seen": false
+      },
+      "worker": {
+        "profile": "worker",
+        "node": "jaguar",
+        "job_uid": "8f7596ad-a958-477a-b479-866c45766402",
+        "pod_uid": "08424896-ac3f-400f-94fb-af3486346c01",
+        "phase": "Succeeded",
+        "receipt": {
+          "schema_version": 1,
+          "profile": "worker",
+          "passed": true,
+          "results": [
+            {
+              "dependency": "postgresql",
+              "passed": true,
+              "details": {
+                "read_only": true,
+                "rollback_completed": true,
+                "tls": "required",
+                "certificate_hostname_verification": false
+              },
+              "elapsed_ms": 1196.73
+            },
+            {
+              "dependency": "clickhouse",
+              "passed": true,
+              "details": {
+                "read_only": true,
+                "transport": "existing_cluster_http"
+              },
+              "elapsed_ms": 1723.894
+            },
+            {
+              "dependency": "redis",
+              "passed": true,
+              "details": {
+                "commands": [
+                  "AUTH",
+                  "PING"
+                ],
+                "queue_consumed": false,
+                "transport": "existing_cluster_tcp"
+              },
+              "elapsed_ms": 114.003
+            },
+            {
+              "dependency": "object_storage",
+              "passed": true,
+              "details": {
+                "method": "HEAD",
+                "fixture_empty": true,
+                "content_downloaded": false,
+                "transport": "https_with_certificate_verification"
+              },
+              "elapsed_ms": 1950.67
+            }
+          ],
+          "application_started": false,
+          "queue_consumed": false,
+          "object_written_or_deleted": false,
+          "customer_content_read": false
+        },
+        "first_admission_sample_at_utc": "2026-11-30T03:15:47.298974+00:00",
+        "contract_checked": true,
+        "ready_endpoint_seen": false
+      }
+    },
+    "cleanup": {
+      "web": {
+        "resource": "job",
+        "name": "rbx-langfuse-preflight-web-5dbc53c0",
+        "uid_precondition": "45d56ff4-cf96-437f-aeb5-dcbf1d68152d",
+        "absent": true,
+        "at_utc": "2026-11-30T03:15:49.833748+00:00"
+      },
+      "worker": {
+        "resource": "job",
+        "name": "rbx-langfuse-preflight-worker-5dbc53c0",
+        "uid_precondition": "8f7596ad-a958-477a-b479-866c45766402",
+        "absent": true,
+        "at_utc": "2026-11-30T03:16:27.765838+00:00"
+      },
+      "config": {
+        "resource": "configmap",
+        "name": "rbx-langfuse-preflight-5dbc53c0b5bc",
+        "uid_precondition": "b0005cdf-ccef-4f95-911c-eca7d01823c4",
+        "absent": true,
+        "at_utc": "2026-11-30T03:16:32.134972+00:00"
+      }
+    },
+    "completion": {
+      "failure": null,
+      "at_utc": "2026-11-30T03:16:32.135159+00:00",
+      "web_completed": true,
+      "worker_completed": true,
+      "application_started": false
+    },
+    "guard": {
+      "final_state": {
+        "state": "complete",
+        "no_automatic_production_action": true
+      },
+      "stop_marker_present": false,
+      "completed_record": true,
+      "samples": 31
+    }
+  },
+  "api_15_minute_window": {
+    "mode": "window",
+    "started_at_utc": "2026-11-30T03:11:56+00:00",
+    "completed_at_utc": "2026-11-30T03:27:01.273873+00:00",
+    "peers": {
+      "tiger": {
+        "remote_exit": 0,
+        "received": 31,
+        "ready_passed": 30,
+        "object_get_passed": 31,
+        "object_get_max_ms": 5597.2,
+        "native_metrics_samples": 22,
+        "native_complete_with_leader": false,
+        "wal_and_backend_latency": {
+          "etcd_disk_wal_fsync_duration_seconds": {
+            "window_count": 4032,
+            "p99_upper_bucket_ms": 512.0
+          },
+          "etcd_disk_backend_commit_duration_seconds": {
+            "window_count": 2826,
+            "p99_upper_bucket_ms": 512.0
+          }
+        },
+        "memory_min_MiB": 2072,
+        "memory_min_percent": 26.1,
+        "memory_sample_coverage": true,
+        "sustained_critical_memory_headroom": false,
+        "memory_full_PSI_max": 0.0,
+        "sustained_memory_stalls": false,
+        "cadence_contiguous": true,
+        "timing_verified": true,
+        "observed_sample_span_seconds": 899.999
+      },
+      "altaica": {
+        "remote_exit": 0,
+        "received": 31,
+        "ready_passed": 26,
+        "object_get_passed": 27,
+        "object_get_max_ms": 7958.0,
+        "native_metrics_samples": 27,
+        "native_complete_with_leader": false,
+        "wal_and_backend_latency": {
+          "etcd_disk_wal_fsync_duration_seconds": {
+            "window_count": 4561,
+            "p99_upper_bucket_ms": 256.0
+          },
+          "etcd_disk_backend_commit_duration_seconds": {
+            "window_count": 3029,
+            "p99_upper_bucket_ms": 256.0
+          }
+        },
+        "memory_min_MiB": 197,
+        "memory_min_percent": 2.485,
+        "memory_sample_coverage": true,
+        "sustained_critical_memory_headroom": true,
+        "memory_full_PSI_max": 20.12,
+        "sustained_memory_stalls": true,
+        "cadence_contiguous": true,
+        "timing_verified": true,
+        "observed_sample_span_seconds": 899.983
+      },
+      "sumatrae": {
+        "remote_exit": 0,
+        "received": 31,
+        "ready_passed": 31,
+        "object_get_passed": 31,
+        "object_get_max_ms": 1425.6,
+        "native_metrics_samples": 31,
+        "native_complete_with_leader": true,
+        "wal_and_backend_latency": {
+          "etcd_disk_wal_fsync_duration_seconds": {
+            "window_count": 4864,
+            "p99_upper_bucket_ms": 512.0
+          },
+          "etcd_disk_backend_commit_duration_seconds": {
+            "window_count": 3159,
+            "p99_upper_bucket_ms": 512.0
+          }
+        },
+        "memory_min_MiB": 1794,
+        "memory_min_percent": 22.603,
+        "memory_sample_coverage": true,
+        "sustained_critical_memory_headroom": false,
+        "memory_full_PSI_max": 0.0,
+        "sustained_memory_stalls": false,
+        "cadence_contiguous": true,
+        "timing_verified": true,
+        "observed_sample_span_seconds": 900.003
+      }
+    },
+    "prometheus_15m": {
+      "tiger": {
+        "healthy_scrape_coverage": false,
+        "request_counter_coverage": false,
+        "same_api_process": false,
+        "new_5xx": {
+          "500": 5.0,
+          "504": 0.0
+        }
+      },
+      "altaica": {
+        "healthy_scrape_coverage": false,
+        "request_counter_coverage": false,
+        "same_api_process": false,
+        "new_5xx": {
+          "500": 22.0,
+          "504": 2.0
+        }
+      },
+      "sumatrae": {
+        "healthy_scrape_coverage": true,
+        "request_counter_coverage": true,
+        "same_api_process": true,
+        "new_5xx": {
+          "500": 0.0,
+          "504": 0.0
+        }
+      }
+    },
+    "covered_window_seconds": 900,
+    "passed": false
+  },
+  "application_untouched_and_cleanup": {
+    "checked_at_utc": "2026-11-30T03:16:38.881855+00:00",
+    "remaining_diagnostics": {
+      "jobs": 0,
+      "pods": 0,
+      "configmaps": 0
+    },
+    "namespace_unchanged": true,
+    "networkpolicies_unchanged": true,
+    "original_deployment_config_unchanged": true,
+    "iteruno_operation": "Succeeded",
+    "robson_hook_assigned_or_running": false
+  },
+  "coordination": {
+    "robson_ack_received": true,
+    "iteruno_ack_received": false,
+    "iteruno_notification": "https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7267625992",
+    "iteruno_no_active_argo_intervention_verified_at_admission": true
+  },
+  "production_authority": {
+    "hba_write_and_reload_only": true,
+    "application_startup": false,
+    "merge_or_sync": false
+  },
+  "private_receipt_hashes": [
+    {
+      "path": "hba-applied.json",
+      "sha256": "33b04869c3d2a34531ba2682798c18e38f9c32815cec097c61eca0935f620afc"
+    },
+    {
+      "path": "hba-current-preview.json",
+      "sha256": "bcab03c31eae14b497f21b8cbf56b558d7632e93d3dad0ba0512be2c1dcd356f"
+    },
+    {
+      "path": "baseline.raw.jsonl",
+      "sha256": "8037d8321af935e59778d4fcb8b3f5479043975dd438ad5195829400e41ce268"
+    },
+    {
+      "path": "guard-baseline.json",
+      "sha256": "52676df673fc3e090cb442e39d6577705dcaf7d79bfe7995fa72d239bf16b574"
+    },
+    {
+      "path": "fixture-readback.json",
+      "sha256": "df21b2f0253725b315193f6937642efaca86a9c9ece8f6fc2f5d57f3319c7e60"
+    },
+    {
+      "path": "diagnostics-watch.raw.jsonl",
+      "sha256": "73325a68ca84b15fb02b19d4bfc2cf929ad579616baf0604d2534eb0d00b8826"
+    },
+    {
+      "path": "diagnostics-watch.state.jsonl",
+      "sha256": "9939970e87ea581c11eabb15629c52cddf21b1659e73621ad1beefbc94b4cacb"
+    },
+    {
+      "path": "api-preflight-summary.json",
+      "sha256": "0b3e649dc8f62391bef6cb63173cf8c57a2d38f76e447c243a66c53ca879876e"
+    },
+    {
+      "path": "api-window-summary.json",
+      "sha256": "84ae757f9397b7140cb290733b2eb69cc9872775f1c95e9eb4d127f2fafe57bd"
+    },
+    {
+      "path": "api-window-prometheus.json",
+      "sha256": "de29f89cde88b137e34484118e28bffe81013dcd1c4961a88ccaa295600c5d0a"
+    },
+    {
+      "path": "api-window-altaica.jsonl",
+      "sha256": "984e273f8b487c719cd7a4b2cc0bd36263e30ea8bcc1254035dca8577e6ec629"
+    },
+    {
+      "path": "api-window-tiger.jsonl",
+      "sha256": "c99592b8456656d697201dafd9e55577e5a2bfe31af87e2db838229dd6ff39df"
+    },
+    {
+      "path": "api-window-sumatrae.jsonl",
+      "sha256": "b666c77aa29819cddff71309a2877857e58326da040b256728beb86321d5091e"
+    },
+    {
+      "path": "web-result.json",
+      "sha256": "49029747accdf141ebdd57875cb314aa66e094261308f017135abd8ce390b0ae"
+    },
+    {
+      "path": "web-cleanup.json",
+      "sha256": "ffb2655e1742ca132609beddf097e0c6dddc9f471065ca3c3189764021ad9a5c"
+    },
+    {
+      "path": "worker-result.json",
+      "sha256": "6216f01ccf6151a1246c69e8b1041bc6b7213af2bd98092da0ea1e021db65697"
+    },
+    {
+      "path": "worker-cleanup.json",
+      "sha256": "97996d75cc7194f9eb7f2e13fd5f945b025a2f4fcfb17fbedcfde6014cba60cd"
+    },
+    {
+      "path": "config-cleanup.json",
+      "sha256": "40c73cc1f587c955f3fc2cd501928ea070bf798854cecb6705d7f4f032ed205f"
+    },
+    {
+      "path": "retry/web-result.json",
+      "sha256": "29cb146e498045499b27de8f70b77f8359b1091d8adc65ddb1f68a3bbe367139"
+    },
+    {
+      "path": "retry/web-cleanup.json",
+      "sha256": "28f6e552c640b9e6d0f539b3aad8d01bdce0bcfa1ef3dccb331a4e04ed970037"
+    },
+    {
+      "path": "retry/worker-result.json",
+      "sha256": "f525e397f32beda3c71afca381dfc65461684f3835b107b687b62b831f6bd548"
+    },
+    {
+      "path": "retry/worker-cleanup.json",
+      "sha256": "d837627f16ccccdfe4c9356b6fbfd2ed12b000d5b4a0e0dbe373f6330b41329d"
+    },
+    {
+      "path": "retry/config-cleanup.json",
+      "sha256": "06ed958f03e19d83d4b3909cf6edff00e5405b8e8181756135f6765744bef81a"
+    },
+    {
+      "path": "retry/diagnostics-watch.raw.jsonl",
+      "sha256": "3855f156dde12849bda8d66e2be6c14e9dbec096722e4f908d40900bfb9c8575"
+    },
+    {
+      "path": "retry/diagnostics-watch.state.jsonl",
+      "sha256": "d2ec22cf88695b95296a8c90af081c65c2629a02466a7cb2b35e48aa9a2da5f7"
+    },
+    {
+      "path": "robson-window-ack.json",
+      "sha256": "bff2b7644568d92657216e48da4a74d9bff52923dff6b6dc09a7ba06f9001943"
+    },
+    {
+      "path": "iteruno-notified-and-checked.json",
+      "sha256": "86964f119bf56917ee7ea568a5e5cbb2ed958d8408a03e73a964f56b2045736c"
+    },
+    {
+      "path": "robson-clickhouse-review.json",
+      "sha256": "4d1ec49764ae1878b9576f6153012a2b8316c2390f04ddea6fe6a6654143ee39"
+    },
+    {
+      "path": "clickhouse-readonly-evidence.json",
+      "sha256": "9a98a5233f9b41c30ada1d35ad45e62ae0ffeb7eee69c3207605c923f72f3781"
+    },
+    {
+      "path": "final-runtime-verification.json",
+      "sha256": "8d5d335bc8c51e632d549f17d709b2c549a53dea4bc3a04b38adf15e4a67d678"
+    }
+  ]
+}
