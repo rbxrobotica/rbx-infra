@@ -19,7 +19,7 @@ metadata:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
     argocd.argoproj.io/sync-wave: "-1"
 spec:
-  suspend: true
+  suspend: false
   activeDeadlineSeconds: 1200
   backoffLimit: 0
   template:
