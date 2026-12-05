@@ -7,6 +7,7 @@ resources:
   - secretstore.yml
   - rbx-commerce-secret.yml
   - externalsecret-consumption.yml
+  - externalsecret-crm-policy.yml
   - rbx-commerce-ingress.yml
   - rbx-commerce-deploy.yml
   - rbx-commerce-svc.yml
@@ -17,7 +18,8 @@ images:
   # The cluster pulls the API by digest, so the tag and the digest change
   # together: a new tag beside the old digest keeps running the old image.
   - name: ghcr.io/rbxrobotica/rbx-commerce
-    newTag: sha-5fc677caab5109709140a88516df9a04f982a68f
-    digest: sha256:7cf2e8ee7bd18c8d85e70a7afbf5ea2d1dfa11a5fe7b05a95885a35005e20457
+    newTag: sha-5e8b51651522c81f36bfd357883e61df1c452e5e
+    digest: sha256:8ec35a8f918c21d433bbdec69519d787c1b33b210fcf2bb5053c23b13b41e2f5
   - name: ghcr.io/rbxrobotica/rbx-commerce-web
-    newTag: sha-61b781d6bfffc9b51497f18272d1c1c464a9b424
+    newTag: sha-5e8b51651522c81f36bfd357883e61df1c452e5e
+    digest: sha256:ad23eae342cbb1d5918406508fcb1c7f7e158bd0d0dc9f99fde8cbf41b5d3565
