@@ -38,6 +38,7 @@ COPY --chown=0:0 scripts/plausible/backup_runner.py scripts/plausible/s3_archive
 COPY --chown=0:0 scripts/comms/backup_runner.py scripts/comms/s3_archive.py /app/comms/
 COPY --chown=0:0 scripts/presence/backup_runner.py scripts/presence/s3_archive.py /app/presence/
 COPY --chown=0:0 scripts/flightdeck/backup_runner.py scripts/flightdeck/s3_archive.py /app/flightdeck/
+COPY --chown=0:0 scripts/flightdeck/upload_full_backup.py /app/flightdeck/
 
 # No kubectl or Kubernetes token is required for this PostgreSQL-only job.
 ENV PYTHONDONTWRITEBYTECODE=1 \

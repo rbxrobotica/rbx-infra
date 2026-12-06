@@ -59,7 +59,8 @@ class Config:
         self.timeout = bounded_integer(self.env.get("BACKUP_TIMEOUT_SECONDS", 1800),
                                        1, 1800, "backup timeout")
         self.staging = Path(self.env.get("BACKUP_STAGING_DIR", tempfile.gettempdir()))
-        self.archive_script = Path(__file__).resolve().parent.parent / module / "s3_archive.py"
+        archive_entrypoint = "upload_full_backup.py" if scope == "flightdeck" else "s3_archive.py"
+        self.archive_script = Path(__file__).resolve().parent.parent / module / archive_entrypoint
 
     def child_env(self, *, postgres=False, archive=False):
         # Pass only runtime settings and the credentials required for that step.

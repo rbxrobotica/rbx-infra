@@ -23,16 +23,29 @@ spec:
     spec:
       imagePullSecrets:
         - name: ghcr-pull-secret
+      volumes:
+        - name: crm-policy
+          secret:
+            secretName: rbx-commerce-crm-policy
+            items:
+              - key: policy.yaml
+                path: policy.yaml
       containers:
         - name: api
           image: ghcr.io/rbxrobotica/rbx-commerce
           imagePullPolicy: Always
+          volumeMounts:
+            - name: crm-policy
+              mountPath: /etc/commerce-crm
+              readOnly: true
           ports:
             - containerPort: 8080
               name: http
           env:
             - name: PORT
               value: "8080"
+            - name: AUTHZ_POLICY_PATH
+              value: /etc/commerce-crm/policy.yaml
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
