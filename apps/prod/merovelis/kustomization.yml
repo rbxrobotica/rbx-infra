@@ -23,5 +23,5 @@ images:
   # The institutional site. Promoted by hand with a reviewed change: the tag
   # and the digest change together.
   - name: ghcr.io/rbxrobotica/rbx-ia-br
-    newTag: sha-b05aa69
-    digest: sha256:89ced919fb5c772a3c8ccd58c59a3c8f8ab2518327b888e4a5528b43e5ad6541
+    newTag: sha-50522b8
+    digest: sha256:1a5675accc1ab5d6b42fb4554a5d159b9129b1e32f76515c39f21b4bbf40fd39
