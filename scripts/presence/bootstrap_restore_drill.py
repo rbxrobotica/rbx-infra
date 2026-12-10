@@ -22,7 +22,12 @@ IMAGE = 'ghcr.io/rbxrobotica/comms-backup@sha256:fc4a6037f035baa0d229bd86f744cec
 LIMIT = 8 * 1024 * 1024
 # This mount is the disposable container's tmpfs, never the host /tmp.
 CONTAINER_TMPFS = '/tmp:rw,nosuid,nodev,size=128m,mode=1777'  # nosec B108
-COUNT_SQL = "SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema');"
+# Count schema-owned objects (including routines and sequences) in public, and
+# reject any custom schema even if its tables have not yet been created.
+COUNT_SQL = ("SELECT (SELECT count(*) FROM pg_catalog.pg_depend WHERE "
+             "refclassid='pg_catalog.pg_namespace'::regclass AND refobjid='public'::regnamespace) + "
+             "(SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname !~ '^pg_' "
+             "AND nspname NOT IN ('public','information_schema'));")
 
 
 class DrillError(Exception):
@@ -51,6 +56,43 @@ def require_empty(target):
     raw = source_command(target, command, 'source_metadata')
     if raw.strip() != b'0':
         raise DrillError('source_is_not_an_empty_bootstrap_database')
+
+
+def restore_empty_database(recovered_dump):
+    """Restore to a new, network-isolated PostgreSQL target and check its empty state."""
+    container = None
+    try:
+        container = run(['podman','run','--detach','--network','none','--read-only','--cap-drop','ALL',
+            '--security-opt','no-new-privileges','--memory','512m','--memory-swap','512m','--cpus','1',
+            '--tmpfs',CONTAINER_TMPFS,'--entrypoint','sh',IMAGE,'-ec',
+            'initdb --auth=trust --username=restore_fixture -D /tmp/pg >/tmp/init.log 2>&1\n'
+            'exec postgres -D /tmp/pg -h 127.0.0.1 -p 15432 -k /tmp'],label='isolated_container').decode().strip()
+        if not re.fullmatch(r'[0-9a-f]{64}',container):
+            container = None
+            raise DrillError('invalid_isolated_container_identity')
+        ready = False
+        for _ in range(50):
+            p = subprocess.run(['podman','exec',container,'pg_isready','-h','127.0.0.1',
+                '-p','15432','-U','restore_fixture'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                timeout=5,check=False)
+            if p.returncode==0:
+                ready = True
+                break
+            time.sleep(0.1)
+        if not ready:
+            raise DrillError('isolated_postgres_not_ready')
+        pg = ['podman','exec',container,'psql','-X','-At','-v','ON_ERROR_STOP=1',
+              '-h','127.0.0.1','-p','15432','-U','restore_fixture']
+        run(pg+['-d','postgres','-c','CREATE DATABASE restore_fixture'],label='isolated_database')
+        run(['podman','exec','-i',container,'pg_restore','--exit-on-error','--no-owner','--no-privileges',
+             '-h','127.0.0.1','-p','15432','-U','restore_fixture','-d','restore_fixture'],
+            label='isolated_restore',data=recovered_dump)
+        count = run(pg+['-d','restore_fixture','-c',COUNT_SQL],label='restored_metadata')
+        if count.strip()!=b'0':
+            raise DrillError('restored_bootstrap_state_mismatch')
+    finally:
+        if container is not None:
+            run(['podman','rm','--force',container],label='isolated_cleanup',timeout=30)
 
 
 def drill(target, fingerprint, directory):
@@ -106,39 +148,7 @@ def drill(target, fingerprint, directory):
     if (recovered_manifest!=manifest_bytes or hashlib.sha256(recovered_dump).hexdigest()
             != manifest['files']['postgres.dump']['sha256']):
         raise DrillError('recovered_hash_mismatch')
-    container = None
-    try:
-        container = run(['podman','run','--detach','--network','none','--read-only','--cap-drop','ALL',
-            '--security-opt','no-new-privileges','--memory','512m','--memory-swap','512m','--cpus','1',
-            '--tmpfs',CONTAINER_TMPFS,'--entrypoint','sh',IMAGE,'-ec',
-            'initdb --auth=trust --username=restore_fixture -D /tmp/pg >/tmp/init.log 2>&1\n'
-            'exec postgres -D /tmp/pg -h 127.0.0.1 -p 15432 -k /tmp'],label='isolated_container').decode().strip()
-        if not re.fullmatch(r'[0-9a-f]{64}',container):
-            container = None
-            raise DrillError('invalid_isolated_container_identity')
-        ready = False
-        for _ in range(50):
-            p = subprocess.run(['podman','exec',container,'pg_isready','-h','127.0.0.1',
-                '-p','15432','-U','restore_fixture'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                timeout=5,check=False)
-            if p.returncode==0:
-                ready = True
-                break
-            time.sleep(0.1)
-        if not ready:
-            raise DrillError('isolated_postgres_not_ready')
-        pg = ['podman','exec',container,'psql','-X','-At','-v','ON_ERROR_STOP=1',
-              '-h','127.0.0.1','-p','15432','-U','restore_fixture']
-        run(pg+['-d','postgres','-c','CREATE DATABASE restore_fixture'],label='isolated_database')
-        run(['podman','exec','-i',container,'pg_restore','--exit-on-error','--no-owner','--no-privileges',
-             '-h','127.0.0.1','-p','15432','-U','restore_fixture','-d','restore_fixture'],
-            label='isolated_restore',data=recovered_dump)
-        count = run(pg+['-d','restore_fixture','-c',COUNT_SQL],label='restored_metadata')
-        if count.strip()!=b'0':
-            raise DrillError('restored_bootstrap_state_mismatch')
-    finally:
-        if container is not None:
-            run(['podman','rm','--force',container],label='isolated_cleanup',timeout=30)
+    restore_empty_database(recovered_dump)
     report = {'schema':'rbx.public-presence.bootstrap-restore-drill.v1',
         'checked_at':dt.datetime.now(dt.timezone.utc).isoformat(),'source_capture_read_only':True,
         'source_application_tables':0,'restored_application_tables':0,'synthetic_source':False,
