@@ -34,4 +34,4 @@ images:
   # standard, docs/infra/IMAGE-PROMOTION.md). Initial pin: deploy-branch
   # build, verified to exist in GHCR before this PR.
   - name: ghcr.io/rbxrobotica/rbx-flightdeck
-    newTag: sha-932d3e0c286f597726635e80ad043b85ab210a02
+    newTag: sha-76d2fffc597fa93e100f6012e1b9d9d3340ada7a
