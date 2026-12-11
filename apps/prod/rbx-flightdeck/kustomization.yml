@@ -23,6 +23,7 @@ resources:
   - intake-bootstrap-job.yml
   - intake-review-cronjob.yml
   - intake-review-prometheusrule.yml
+  - swiss-outreach-cronjob.yml
 labels:
   - pairs:
       app.kubernetes.io/part-of: rbx-flightdeck
@@ -33,4 +34,4 @@ images:
   # standard, docs/infra/IMAGE-PROMOTION.md). Initial pin: deploy-branch
   # build, verified to exist in GHCR before this PR.
   - name: ghcr.io/rbxrobotica/rbx-flightdeck
-    newTag: sha-eeaa08d5af0e2a94b1570e32a6e1c561c5c93ce8
+    newTag: sha-76d2fffc597fa93e100f6012e1b9d9d3340ada7a

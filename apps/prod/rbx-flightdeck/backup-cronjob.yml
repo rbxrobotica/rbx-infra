@@ -54,7 +54,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: backup
-              image: ghcr.io/rbxrobotica/comms-backup:sha-b3ddae8@sha256:3f5ddf6636672be688670d9fe9361697cd73a24775c264f02a30e51f96297248
+              image: ghcr.io/rbxrobotica/comms-backup:sha-79458bc@sha256:5ceee2b7803254481895a86d7978f906788ee0fe3268097968c94c20f0c99d62
               imagePullPolicy: IfNotPresent
               command: ["python3", "/app/flightdeck/backup_runner.py"]
               env:

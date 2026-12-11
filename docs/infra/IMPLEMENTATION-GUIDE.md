@@ -50,15 +50,11 @@ ssh -o ExitOnForwardFailure=yes -f -N -L 127.0.0.1:18081:127.0.0.1:8081 root@149
 Verify before running tofu (see sections 6 and 7 for validation and secrets details). Then invoke tofu via the wrapper — never call it directly:
 
 ```bash
-~/apps/rbx-infra/scripts/dns-tofu-env.sh ~/.local/bin/tofu plan
-~/apps/rbx-infra/scripts/dns-tofu-env.sh ~/.local/bin/tofu apply
+scripts/dns-tofu.sh plan -input=false -lock-timeout=30s
 ```
 
-**Local-only files (gitignored):**
-- `infra/terraform/dns/terraform.tfvars` — non-secret runtime values (k3s IP, DKIM CNAMEs)
-- `infra/terraform/dns/terraform.tfstate` — Terraform state, local backend
-
-The state backend is local. If this workstation is lost, state is lost and zones would need to be imported or re-applied. Acceptable for single-operator use; migrate to S3 if that changes.
+For workstation setup, authorized applies and state recovery, see the
+[DNS state runbook](../runbooks/DNS-STATE.md).
 
 ---
 

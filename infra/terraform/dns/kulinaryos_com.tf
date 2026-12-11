@@ -55,7 +55,15 @@ resource "powerdns_record" "erp_kulinaryos_com_a" {
   name    = "erp.kulinaryos.com."
   type    = "A"
   ttl     = 300
-  records = ["116.203.21.141"]
+  records = [local.kulinaryos_prod_ingress_ip]
+}
+
+resource "powerdns_record" "live_kulinaryos_com_a" {
+  zone    = powerdns_zone.kulinaryos_com.name
+  name    = "live.kulinaryos.com."
+  type    = "A"
+  ttl     = 300
+  records = [local.kulinaryos_prod_ingress_ip]
 }
 
 resource "powerdns_record" "adm_kulinaryos_com_a" {
@@ -147,6 +155,11 @@ import {
   id = jsonencode({ zone = "kulinaryos.com.", id = "api-test.kulinaryos.com.:::A" })
 }
 
+import {
+  to = powerdns_record.kulinaryos_uat_a["test.erp"]
+  id = jsonencode({ zone = "kulinaryos.com.", id = "test.erp.kulinaryos.com.:::A" })
+}
+
 locals {
   # PROD: kulinaryos-prod-k3s-fra1-01, cut over 2026-09-27.
   kulinaryos_prod_ingress_ip = "165.245.211.178"
@@ -154,6 +167,7 @@ locals {
 
   kulinaryos_uat_hosts = toset([
     "test.app",
+    "test.erp",
     "test.prova",
     "test.api",
     "test.crm",

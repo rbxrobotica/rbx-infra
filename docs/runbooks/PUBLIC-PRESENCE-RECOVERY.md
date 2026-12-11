@@ -113,7 +113,7 @@ preservation operational. Preserve opaque destination/key references privately.
 ## 4. Bootstrap restore drill and current result
 
 The reproducible `scripts/presence/bootstrap_restore_drill.py` is restricted to
-an empty bootstrap database. It checks the absence of application tables before
+an empty bootstrap database. It checks for objects in the public schema and any custom schemas before
 and after a read-only SSH snapshot. If the database is no longer empty it stops;
 use the normal full preservation path rather than capturing unreviewed data.
 
@@ -135,6 +135,42 @@ restored linked content, version and receipt rows, verified GPG/manifest/dump
 hashes and logical state, and cleaned its private temporary data. Cloud transport
 was stubbed. These exercises prove implementation behavior, not a production
 archive, independent custody or a complete service RTO.
+
+### Verify the external bootstrap archive
+
+The external-storage owner supplies the original Public Presence backup receipt and
+retrieves its exact object version with the existing scoped reader. In a private
+directory, with the approved external endpoint, bucket and read credential in the
+environment, use the `key`, `version_id` and `sha256` from the receipt's `archive`
+object. Confirm the receipt's bucket matches the configured bucket.
+
+```sh
+umask 077
+python3 scripts/presence/s3_archive.py --max-bytes 8388608 download "$object_key" \
+  --version-id "$version_id" --expected-sha256 "$ciphertext_sha256" \
+  --output downloaded.tar.gpg > download.json
+```
+
+After a successful download, transfer the ciphertext, the producer's original
+`backup.json` and the reader's `download.json` through the approved handoff. Use
+the recovery host with its authorized GPG keyring and the pinned PostgreSQL
+image cached locally. Obtain the expected public fingerprint from the key owner.
+Run in a private directory (`0700`) and select a new proof filename.
+
+```sh
+python3 scripts/presence/verify_external_bootstrap.py \
+  --archive downloaded.tar.gpg --receipt backup.json --download-receipt download.json \
+  --expected-recipient "$recipient_fingerprint" --proof bootstrap-restore.json
+```
+
+The verifier compares the version, ciphertext size and SHA-256 across both
+receipts, checks the primary key GPG actually used, verifies the producer manifest
+and dump, and restores the dump in a fresh
+network-isolated PostgreSQL container backed by tmpfs. It emits the proof after
+checking the restored state and removing its container. Use it only for the
+pre-migration bootstrap (up to 8 MiB). A populated database needs a restore with
+application-state checks. Independent key custody, source media, recurring backup
+freshness and the release decision each require their own evidence.
 
 ## 5. Release service recovery, then execute the first cycle
 

@@ -125,6 +125,5 @@ No Ansible changes required for DNS record additions.
 
 ## State file
 
-Terraform state is stored locally (`terraform.tfstate`, gitignored). This is
-acceptable for single-operator use. If the infrastructure is ever managed by multiple
-people, migrate the backend to S3 or Terraform Cloud before proceeding.
+DNS state uses the shared PostgreSQL backend on `jaguar` with advisory locking
+and OpenTofu state and plan encryption. See the [DNS state runbook](../runbooks/DNS-STATE.md).

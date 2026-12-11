@@ -1,5 +1,7 @@
 # Robson migration-hook placement: tiger qualification
 
+The [December admission record](2026-12-11-robson-december-tiger-admission.md) supersedes the release identity and sync policy below. This record preserves the November observations.
+
 2026-11-29. Scope: revalidate the existing cluster and prepare a temporary
 GitOps placement change without changing production. This resilience workstream
 is the sole writer of the proposal, coordinated with the existing Robson
