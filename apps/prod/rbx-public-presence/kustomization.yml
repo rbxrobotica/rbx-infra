@@ -22,12 +22,11 @@ labels:
       environment: production
     includeSelectors: false
 images:
-  # Public Presence #21 merge, CI and image build passed. Both authenticated
-  # manifest reads returned 200 on 2026-11-14. Digest promotion is reviewed;
-  # recovering the pull Secret must not resume the old migration automatically.
+  # Public Presence #23, image build 48656296192. The API and migration use
+  # the same digest during the controlled recovery sync.
   - name: ghcr.io/rbxrobotica/rbx-public-presence-api
-    newTag: sha-8643b56486cae9c3fed1e385d35d4cd912591a81
-    digest: sha256:d12b9b199b89c91eb2535b56d4c57a78260526bd0eca5a1a06746c4781c629ea
+    newTag: sha-1c6e9cbae1abfe46005432541b2fcf502b8b5d92
+    digest: sha256:3934c75cc6a38e4e1560634414c247a02b3c15ff313066784415dca5823bdf69
   - name: ghcr.io/rbxrobotica/rbx-public-presence-web
-    newTag: sha-8643b56486cae9c3fed1e385d35d4cd912591a81
-    digest: sha256:e71c9b08b4f110daa57a00617e1401a83405996f05b1ae592e048a14a4163af9
+    newTag: sha-1c6e9cbae1abfe46005432541b2fcf502b8b5d92
+    digest: sha256:c52b52804c6c1cd5c9703e902fa59f9bebdb40bec713912e5929c78aca2debd5
