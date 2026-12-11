@@ -22,8 +22,8 @@ labels:
       environment: production
     includeSelectors: false
 images:
-  # Public Presence #23, image build 48656296192. The migration stays suspended
-  # until the recovery checkpoint and controlled sync are approved.
+  # Public Presence #23, image build 48656296192. The API and migration use
+  # the same digest during the controlled recovery sync.
   - name: ghcr.io/rbxrobotica/rbx-public-presence-api
     newTag: sha-1c6e9cbae1abfe46005432541b2fcf502b8b5d92
     digest: sha256:3934c75cc6a38e4e1560634414c247a02b3c15ff313066784415dca5823bdf69
