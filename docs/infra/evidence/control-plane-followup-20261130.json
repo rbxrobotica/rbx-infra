@@ -1,0 +1,733 @@
+{
+  "schema_version": 1,
+  "capture_started_utc": "2026-11-30T10:47:06.971165+00:00",
+  "basis": "bounded read-only host, kube inventory and existing Prometheus; no repairs or cluster writes",
+  "nodes": {
+    "altaica": {
+      "interval_seconds": 15.552,
+      "at_utc": "2026-11-30T10:48:12.841128+00:00",
+      "memory_mib": {
+        "MemTotal": 7941,
+        "MemAvailable": 567,
+        "Active(anon)": 2749,
+        "Inactive(anon)": 3978,
+        "Active(file)": 350,
+        "Inactive(file)": 221,
+        "SwapTotal": 0,
+        "SwapFree": 0,
+        "Dirty": 9,
+        "Writeback": 0,
+        "SReclaimable": 73,
+        "SUnreclaim": 154
+      },
+      "pressure_avg10_pct": {
+        "cpu": {
+          "some": 49.16,
+          "full": 0.0
+        },
+        "memory": {
+          "some": 1.99,
+          "full": 0.74
+        },
+        "io": {
+          "some": 12.07,
+          "full": 4.6
+        }
+      },
+      "reclaim_delta": {
+        "workingset_refault_anon": 0,
+        "workingset_refault_file": 61642,
+        "workingset_activate_file": 8081,
+        "pswpin": 0,
+        "pswpout": 0,
+        "pgmajfault": 6366,
+        "pgsteal_kswapd": 69013,
+        "pgsteal_direct": 156,
+        "pgscan_kswapd": 87155,
+        "pgscan_direct": 158,
+        "oom_kill": 0
+      },
+      "cpu_pct": {
+        "user": 22.01,
+        "nice": 0.0,
+        "system": 24.225,
+        "idle": 41.079,
+        "iowait": 8.88,
+        "irq": 0.0,
+        "softirq": 3.806,
+        "steal": 0.0
+      },
+      "native_etcd_samples_available": [
+        true,
+        true
+      ],
+      "journal": {
+        "old_incident_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {
+            "slow_etcd_apply": 637,
+            "slow_etcd_read_only": 591,
+            "read_index_wait": 25,
+            "lease_log": 10,
+            "api_handler_timeout": 17
+          }
+        },
+        "recent_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {
+            "slow_etcd_apply": 642,
+            "slow_etcd_read_only": 622,
+            "read_index_wait": 23,
+            "lease_log": 9,
+            "api_handler_timeout": 12
+          }
+        },
+        "kernel_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {}
+        }
+      }
+    },
+    "tiger": {
+      "interval_seconds": 17.804,
+      "at_utc": "2026-11-30T10:48:20.077876+00:00",
+      "memory_mib": {
+        "MemTotal": 7941,
+        "MemAvailable": 2429,
+        "Active(anon)": 3222,
+        "Inactive(anon)": 1616,
+        "Active(file)": 681,
+        "Inactive(file)": 506,
+        "SwapTotal": 0,
+        "SwapFree": 0,
+        "Dirty": 26,
+        "Writeback": 0,
+        "SReclaimable": 254,
+        "SUnreclaim": 190
+      },
+      "pressure_avg10_pct": {
+        "cpu": {
+          "some": 94.82,
+          "full": 0.0
+        },
+        "memory": {
+          "some": 0.0,
+          "full": 0.0
+        },
+        "io": {
+          "some": 3.96,
+          "full": 0.0
+        }
+      },
+      "reclaim_delta": {
+        "workingset_refault_anon": 0,
+        "workingset_refault_file": 0,
+        "workingset_activate_file": 0,
+        "pswpin": 0,
+        "pswpout": 0,
+        "pgmajfault": 9,
+        "pgsteal_kswapd": 0,
+        "pgsteal_direct": 0,
+        "pgscan_kswapd": 0,
+        "pgscan_direct": 0,
+        "oom_kill": 0
+      },
+      "cpu_pct": {
+        "user": 43.754,
+        "nice": 0.0,
+        "system": 29.937,
+        "idle": 22.019,
+        "iowait": 1.293,
+        "irq": 0.0,
+        "softirq": 2.997,
+        "steal": 0.0
+      },
+      "native_etcd_samples_available": [
+        true,
+        false
+      ],
+      "journal": {
+        "old_incident_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {
+            "slow_etcd_apply": 587,
+            "slow_etcd_read_only": 547,
+            "read_index_wait": 29,
+            "lease_log": 2
+          }
+        },
+        "recent_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {
+            "slow_etcd_apply": 599,
+            "slow_etcd_read_only": 552,
+            "read_index_wait": 24
+          }
+        },
+        "kernel_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {}
+        }
+      }
+    },
+    "sumatrae": {
+      "interval_seconds": 15.333,
+      "at_utc": "2026-11-30T10:48:13.018965+00:00",
+      "memory_mib": {
+        "MemTotal": 7941,
+        "MemAvailable": 2119,
+        "Active(anon)": 4463,
+        "Inactive(anon)": 799,
+        "Active(file)": 668,
+        "Inactive(file)": 689,
+        "SwapTotal": 0,
+        "SwapFree": 0,
+        "Dirty": 1,
+        "Writeback": 0,
+        "SReclaimable": 299,
+        "SUnreclaim": 126
+      },
+      "pressure_avg10_pct": {
+        "cpu": {
+          "some": 49.89,
+          "full": 0.0
+        },
+        "memory": {
+          "some": 0.0,
+          "full": 0.0
+        },
+        "io": {
+          "some": 3.53,
+          "full": 1.18
+        }
+      },
+      "reclaim_delta": {
+        "workingset_refault_anon": 0,
+        "workingset_refault_file": 0,
+        "workingset_activate_file": 0,
+        "pswpin": 0,
+        "pswpout": 0,
+        "pgmajfault": 3,
+        "pgsteal_kswapd": 0,
+        "pgsteal_direct": 0,
+        "pgscan_kswapd": 0,
+        "pgscan_direct": 0,
+        "oom_kill": 0
+      },
+      "cpu_pct": {
+        "user": 19.196,
+        "nice": 0.0,
+        "system": 13.724,
+        "idle": 60.13,
+        "iowait": 2.987,
+        "irq": 0.0,
+        "softirq": 3.963,
+        "steal": 0.0
+      },
+      "native_etcd_samples_available": [
+        true,
+        true
+      ],
+      "journal": {
+        "old_incident_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {
+            "read_index_wait": 23,
+            "slow_etcd_apply": 454,
+            "slow_etcd_read_only": 412,
+            "etcd_slow_disk_sync": 1
+          }
+        },
+        "recent_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {
+            "slow_etcd_apply": 472,
+            "slow_etcd_read_only": 424,
+            "read_index_wait": 10,
+            "etcd_slow_disk_sync": 1
+          }
+        },
+        "kernel_journal": {
+          "command_exit": 0,
+          "lines_scanned": 2000,
+          "cap_reached": true,
+          "categories": {}
+        }
+      }
+    }
+  },
+  "host_trends": {
+    "altaica_available_memory_pct_at_query": 5.208,
+    "altaica_min_6h_available_memory_pct": 1.633,
+    "altaica_peak_6h_memory_full_psi_pct": 23.548,
+    "jaguar_min_24h_available_memory_GiB": 21.276
+  },
+  "api": {
+    "incident_5xx_by_operation": [
+      {
+        "peer": "tiger",
+        "code": "500",
+        "verb": "GET",
+        "group": "coordination.k8s.io",
+        "resource": "leases",
+        "extrapolated_increase": 1.034
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "group": "coordination.k8s.io",
+        "resource": "leases",
+        "extrapolated_increase": 16.552
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "resource": "namespaces",
+        "extrapolated_increase": 1.034
+      },
+      {
+        "peer": "tiger",
+        "code": "500",
+        "verb": "GET",
+        "subresource": "/livez",
+        "extrapolated_increase": 3.103
+      },
+      {
+        "peer": "tiger",
+        "code": "500",
+        "verb": "GET",
+        "subresource": "/readyz",
+        "extrapolated_increase": 1.034
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "subresource": "/readyz",
+        "extrapolated_increase": 5.172
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "PUT",
+        "group": "coordination.k8s.io",
+        "resource": "leases",
+        "extrapolated_increase": 2.069
+      }
+    ],
+    "last_hour_5xx_by_operation": [
+      {
+        "peer": "tiger",
+        "code": "500",
+        "verb": "GET",
+        "group": "coordination.k8s.io",
+        "resource": "leases",
+        "extrapolated_increase": 5.042
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "group": "coordination.k8s.io",
+        "resource": "leases",
+        "extrapolated_increase": 202.696
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "PUT",
+        "group": "coordination.k8s.io",
+        "resource": "leases",
+        "extrapolated_increase": 11.093
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "PUT",
+        "group": "networking.k8s.io",
+        "resource": "ingresses",
+        "subresource": "status",
+        "extrapolated_increase": 3.025
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "subresource": "/livez",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "resource": "endpoints",
+        "extrapolated_increase": 7.059
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "LIST",
+        "resource": "nodes",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "resource": "nodes",
+        "extrapolated_increase": 7.059
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "resource": "persistentvolumeclaims",
+        "extrapolated_increase": 2.017
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "resource": "secrets",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "PUT",
+        "group": "coordination.k8s.io",
+        "resource": "leases",
+        "extrapolated_increase": 29.245
+      },
+      {
+        "peer": "tiger",
+        "code": "500",
+        "verb": "GET",
+        "subresource": "/livez",
+        "extrapolated_increase": 3.025
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "PATCH",
+        "resource": "events",
+        "extrapolated_increase": 6.051
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "PATCH",
+        "resource": "nodes",
+        "subresource": "status",
+        "extrapolated_increase": 2.017
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "PUT",
+        "group": "apiregistration.k8s.io",
+        "resource": "apiservices",
+        "subresource": "status",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "POST",
+        "group": "authorization.k8s.io",
+        "resource": "subjectaccessreviews",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "resource": "namespaces",
+        "extrapolated_increase": 3.025
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "PATCH",
+        "resource": "events",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "LIST",
+        "resource": "secrets",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "GET",
+        "resource": "pods",
+        "extrapolated_increase": 2.017
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "POST",
+        "resource": "serviceaccounts",
+        "subresource": "token",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "verb": "POST",
+        "group": "authentication.k8s.io",
+        "resource": "tokenreviews",
+        "extrapolated_increase": 1.008
+      },
+      {
+        "peer": "altaica",
+        "code": "500",
+        "verb": "PATCH",
+        "resource": "pods",
+        "subresource": "status",
+        "extrapolated_increase": 2.017
+      }
+    ],
+    "last_15m_5xx": [
+      {
+        "peer": "altaica",
+        "code": "500",
+        "extrapolated_increase": 41.388
+      },
+      {
+        "peer": "altaica",
+        "code": "504",
+        "extrapolated_increase": 6.208
+      }
+    ],
+    "last_15m_read_request_p99_seconds": {
+      "sumatrae": 0.941,
+      "tiger": 3.141,
+      "altaica": 9.049
+    },
+    "historical_three_peer_scrape_coverage": {
+      "sample_count": 61,
+      "min_good_peers": 2.0,
+      "coverage_short_samples": 4,
+      "longest_consecutive_short_samples": 2,
+      "sample_period_seconds": 15
+    },
+    "count_method": "Prometheus increase is extrapolated; direct window counts are in langfuse-hba-window-20261130.json"
+  },
+  "workload": {
+    "langfuse_stateless_node": {
+      "web": "altaica",
+      "worker": "altaica"
+    },
+    "langfuse_working_set_MiB": {
+      "web": 612.539,
+      "worker": 98.426
+    },
+    "langfuse_individual_peak_24h_MiB": {
+      "web": 723.633,
+      "worker": 461.586
+    },
+    "langfuse_requests_missing": true,
+    "worker_restart_count_and_reason": {
+      "time_utc": "2026-11-30T10:50:51.092555+00:00",
+      "restart_count": 437,
+      "ready": false,
+      "last_termination": {
+        "exitCode": 143,
+        "finishedAt": "2026-11-30T10:50:29Z",
+        "reason": "Error",
+        "startedAt": "2026-11-30T10:49:43Z"
+      },
+      "log_categories": {
+        "clickhouse_url": 0,
+        "postgres": 0,
+        "redis": 0,
+        "s3": 0,
+        "connect_timeout": 0,
+        "connection_refused": 0,
+        "keeper": 0,
+        "migration": 0,
+        "startup_error": 0,
+        "access_denied": 0,
+        "connection_reset": 0,
+        "error_5xx": 0
+      },
+      "log_lines_read": 0,
+      "log_read_exit": 0,
+      "raw_logs_exported": false
+    },
+    "worker_probe_events": {
+      "at": "2026-11-30T10:52:31.727179+00:00",
+      "matching_event_records": 6,
+      "counts": [
+        {
+          "reason": "Killing",
+          "probe": "liveness",
+          "type": "not_classified",
+          "events": 245
+        },
+        {
+          "reason": "Unhealthy",
+          "probe": "liveness",
+          "type": "connection_refused",
+          "events": 710
+        },
+        {
+          "reason": "BackOff",
+          "probe": "unknown",
+          "type": "not_classified",
+          "events": 591
+        }
+      ],
+      "scope": "Event occurrence counters can include older observations within retained event objects"
+    },
+    "tiger_top_pod_cpu_cores_5m": [
+      {
+        "namespace": "argo-workflows",
+        "pod": "argo-workflows-workflow-controller-6fdf586ddc-r9ttg",
+        "value": 0.319335
+      },
+      {
+        "namespace": "monitoring",
+        "pod": "promtail-944r4",
+        "value": 0.089127
+      },
+      {
+        "namespace": "langfuse",
+        "pod": "langfuse-redis-primary-0",
+        "value": 0.078757
+      },
+      {
+        "namespace": "langfuse",
+        "pod": "langfuse-zookeeper-0",
+        "value": 0.074351
+      },
+      {
+        "namespace": "dev-robson-lda-50671",
+        "pod": "robson-pg-sandbox-5f4b89c659-j4qpz",
+        "value": 0.061613
+      }
+    ],
+    "altaica_top_memory_workloads": [
+      {
+        "workload": "rbx-payments/rbx-btcpay-bitcoind-0",
+        "working_set_MiB": 1392
+      },
+      {
+        "workload": "langfuse/langfuse-web-6c5f658cbf-lhdjq",
+        "working_set_MiB": 623
+      },
+      {
+        "workload": "langfuse/langfuse-clickhouse-shard0-0",
+        "working_set_MiB": 589
+      },
+      {
+        "workload": "langfuse/langfuse-zookeeper-2",
+        "working_set_MiB": 365
+      },
+      {
+        "workload": "rbx-payments/rbx-btcpay-server-865468f574-tcj8z",
+        "working_set_MiB": 261
+      },
+      {
+        "workload": "cert-manager/cert-manager-cainjector-86db5d9886-frlqw",
+        "working_set_MiB": 153
+      }
+    ]
+  },
+  "coordination": {
+    "robson_hold": true,
+    "robson_previous_hook_unscheduled": true,
+    "robson_original_daemon_ready": true,
+    "iteruno_notified": "https://github.com/rbxrobotica/rbx-infra/pull/438#issuecomment-7276063514",
+    "iteruno_direct_ack_received": false,
+    "argo_operations": {
+      "robson-prod": {
+        "op": "Error",
+        "health": "Healthy",
+        "sync": "OutOfSync"
+      },
+      "iteruno": {
+        "op": "Succeeded",
+        "health": "Healthy",
+        "sync": "Synced"
+      },
+      "langfuse": {
+        "op": "Succeeded",
+        "health": "Progressing",
+        "sync": "Synced"
+      }
+    }
+  },
+  "proposed": {
+    "langfuse_web_only_to_jaguar": true,
+    "worker_relocation_deferred": true,
+    "remaining_web_startup_gates": "fresh host and PostgreSQL capacity; configured web pool peak and overlap; controlled operation",
+    "api_scrape_coverage_alert_draft": true,
+    "control_plane_host_configuration_changed": false,
+    "merge_or_sync": false
+  },
+  "private_receipt_hashes": [
+    {
+      "basename": "prom-evidence.json",
+      "sha256": "9df4a5af7998824e54aac3ffa113cfed3f30a92e457c6b95f5b6c7fcb0c5caf1"
+    },
+    {
+      "basename": "kube-inventory.json",
+      "sha256": "9dcf2b3f74aa750e09abf9227cb4e9c4b5c1f2c7692c034a17567d658ff7531b"
+    },
+    {
+      "basename": "altaica-host.json",
+      "sha256": "eb991fe04d094317262bb8a7b74d86c83208dd99a0c6ba5539c7cc22172c91e8"
+    },
+    {
+      "basename": "tiger-host.json",
+      "sha256": "9e09fd85133df68107c0fac4320516ce271a6067fc222723a3ab5fcc14a36bd4"
+    },
+    {
+      "basename": "sumatrae-host.json",
+      "sha256": "89972309aa177f931f7fe030b85773bef48ac342fc6332a19b09d6a001325b47"
+    },
+    {
+      "basename": "workload-attribution.json",
+      "sha256": "68e5317c85bec2819678e2309f9a094ae8c89ab7e2da6022066ea26d6e54b65f"
+    },
+    {
+      "basename": "langfuse-worker-restarts.json",
+      "sha256": "3805f70c19198fcd501bd0ae83a7b32429fd749f6861472335ce72e066376d4e"
+    },
+    {
+      "basename": "worker-probe-events.json",
+      "sha256": "90b710cd305f76a19420bf7ac27e24c20f39c60a1015f1af348fa5ee87e0b667"
+    },
+    {
+      "basename": "coverage-alert-historical.json",
+      "sha256": "36b3101e36d88b18f8eeee4fd4db9f2428c8fd96b2f02e11449ed49e6f915c24"
+    },
+    {
+      "basename": "robson-coordination.json",
+      "sha256": "747f26201ec58f84cef93932c19e390c91ce6734ac82b37057bb3ced7397e255"
+    }
+  ]
+}
