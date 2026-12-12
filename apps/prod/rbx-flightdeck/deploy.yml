@@ -112,8 +112,8 @@ spec:
             - name: MAESTRO_ADMIT_KEY
               valueFrom:
                 secretKeyRef:
-                  name: rbx-flightdeck-secrets
-                  key: MAESTRO_ADMIT_KEY
+                  name: maestro-flightdeck-key
+                  key: key
                   optional: true
             - name: INTAKE_REVIEW_WORKER_KEY
               valueFrom:
