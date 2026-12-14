@@ -32,8 +32,8 @@ labels:
 
 images:
   - name: ghcr.io/rbxrobotica/rbx-comms
-    newTag: sha-c2e8556
-    digest: sha256:5442b1ed4ce9287d577b78f14f367ae20e486245756666fd471b89997470293b
+    newTag: sha-f768985
+    digest: sha256:2452ad7edc7dab298633cd389f27e091b0b7b9b39554c93bd1ca77bfc43f0c4f
   # Anonymous pull, exact-version archive download and isolated restore verified.
   - name: ghcr.io/rbxrobotica/comms-backup
     newTag: sha-a051b67

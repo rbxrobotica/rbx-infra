@@ -41,6 +41,15 @@ spec:
                   key: DATABASE_URL
             - name: FOUNDER_ALERT_RECIPIENTS
               value: "ceo@rbxsystems.ch,contact@rbxsystems.ch"
+            # Per-source alert routing ("source=a@x,b@y;..."). Personal
+            # addresses stay out of this public repository: the value lives in
+            # the source Secret, provisioned separately like the Meta keys.
+            - name: SOURCE_ALERT_RECIPIENTS
+              valueFrom:
+                secretKeyRef:
+                  name: rbx-contact-secrets
+                  key: SOURCE_ALERT_RECIPIENTS
+                  optional: true
             - name: POSTMARK_WEBHOOK_USERNAME
               valueFrom:
                 secretKeyRef:
