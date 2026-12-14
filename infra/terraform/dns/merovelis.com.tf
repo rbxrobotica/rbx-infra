@@ -62,3 +62,45 @@ resource "powerdns_record" "briefingbtc_merovelis_com" {
   ttl     = 3600
   records = [var.k3s_ingress_ip]
 }
+
+# --- Email: root domain (merovelis.com) ---
+# Inbound lands on the Mailcow server (lince) as an alias domain of
+# rbxsystems.ch. Outbound relays through Postmark, as for rbxsystems.ch.
+# TTL 300 while the setup is being tested; raise to 3600 once stable.
+
+resource "powerdns_record" "merovelis_com_mx" {
+  zone    = powerdns_zone.merovelis_com.name
+  name    = "merovelis.com."
+  type    = "MX"
+  ttl     = 300
+  records = ["10 mail.rbxsystems.ch."]
+}
+
+resource "powerdns_record" "merovelis_com_spf" {
+  zone    = powerdns_zone.merovelis_com.name
+  name    = "merovelis.com."
+  type    = "TXT"
+  ttl     = 300
+  records = ["\"v=spf1 include:spf.mtasv.net ~all\""]
+}
+
+resource "powerdns_record" "merovelis_com_dmarc" {
+  zone    = powerdns_zone.merovelis_com.name
+  name    = "_dmarc.merovelis.com."
+  type    = "TXT"
+  ttl     = 300
+  records = ["\"v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1\""]
+}
+
+# Postmark Return-Path, so bounces align with the domain.
+resource "powerdns_record" "pm_bounces_merovelis_com" {
+  zone    = powerdns_zone.merovelis_com.name
+  name    = "pm-bounces.merovelis.com."
+  type    = "CNAME"
+  ttl     = 300
+  records = ["pm.mtasv.net."]
+}
+
+# DKIM: pending. Postmark generates a timestamp-based selector and serves the
+# key as TXT at <selector>pm._domainkey.merovelis.com. Add the record here with
+# the real selector and value once the domain exists in Postmark.
