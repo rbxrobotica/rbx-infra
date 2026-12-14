@@ -14,5 +14,5 @@ resources:
   - ingress.yml
 images:
   - name: ghcr.io/rbxrobotica/zugbrief
-    newTag: sha-ff84e00cc9bb
-    digest: sha256:8d0c22287716ce5ea09940a53cff923ae34b859764d6f0eaad92aad9f15a2c1e
+    newTag: sha-b950276ab733
+    digest: sha256:82db8c2d9c10c67fb9288b22f09af332e8d69007bad2c45ba40b92e377591e65
