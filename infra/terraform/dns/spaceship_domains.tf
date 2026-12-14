@@ -47,7 +47,7 @@ resource "powerdns_record" "spaceship_parking_a" {
   name    = powerdns_zone.spaceship[each.key].name
   type    = "A"
   ttl     = 300
-  records = contains(["initelo.com", "iteruno.com"], each.key) ? ["158.220.116.31"] : ["34.216.117.25", "54.149.79.189"]
+  records = contains(["initelo.com", "iteruno.com", "zugbrief.com"], each.key) ? ["158.220.116.31"] : ["34.216.117.25", "54.149.79.189"]
 }
 
 resource "powerdns_record" "initelo_www" {
@@ -68,4 +68,60 @@ resource "powerdns_record" "iteruno_www" {
   type    = "CNAME"
   ttl     = 300
   records = ["iteruno.com."]
+}
+
+resource "powerdns_record" "zugbrief_www" {
+  depends_on = [powerdns_record.spaceship_parking_a]
+
+  zone    = powerdns_zone.spaceship["zugbrief.com"].name
+  name    = "www.zugbrief.com."
+  type    = "CNAME"
+  ttl     = 300
+  records = ["zugbrief.com."]
+}
+
+# --- Email: zugbrief.com, served by the shared Mailcow on lince and relayed
+# through Postmark, like rbx.ia.br (docs/runbooks/MAIL-IMPLEMENTATION-STATUS.md).
+# The domain must also exist in Mailcow and as a Postmark sender domain; the
+# DKIM record is created only once Postmark has issued its target.
+
+resource "powerdns_record" "zugbrief_mx" {
+  depends_on = [powerdns_record.zugbrief_www]
+
+  zone    = powerdns_zone.spaceship["zugbrief.com"].name
+  name    = "zugbrief.com."
+  type    = "MX"
+  ttl     = 3600
+  records = ["10 mail.rbxsystems.ch."]
+}
+
+resource "powerdns_record" "zugbrief_spf" {
+  depends_on = [powerdns_record.zugbrief_mx]
+
+  zone    = powerdns_zone.spaceship["zugbrief.com"].name
+  name    = "zugbrief.com."
+  type    = "TXT"
+  ttl     = 3600
+  records = ["\"v=spf1 include:spf.mtasv.net ~all\""]
+}
+
+resource "powerdns_record" "zugbrief_dmarc" {
+  depends_on = [powerdns_record.zugbrief_spf]
+
+  zone    = powerdns_zone.spaceship["zugbrief.com"].name
+  name    = "_dmarc.zugbrief.com."
+  type    = "TXT"
+  ttl     = 3600
+  records = ["\"v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1\""]
+}
+
+resource "powerdns_record" "zugbrief_dkim" {
+  count      = var.dkim_zugbrief_com != "" ? 1 : 0
+  depends_on = [powerdns_record.zugbrief_dmarc]
+
+  zone    = powerdns_zone.spaceship["zugbrief.com"].name
+  name    = "pm._domainkey.zugbrief.com."
+  type    = "CNAME"
+  ttl     = 3600
+  records = [var.dkim_zugbrief_com]
 }

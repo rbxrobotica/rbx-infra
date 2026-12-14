@@ -1,0 +1,18 @@
+---
+# Zugbrief site (zugbrief.com), served from the shared `websites` namespace like apps/prod/iteruno.
+# Image built and tested by rbxrobotica/zugbrief CI, which publishes one tag per commit on main.
+# The tag names the commit but is not immutable: a rerun of that workflow can publish other bytes
+# under it. The digest is what identifies the image that runs.
+# To promote a new build, change `newTag` and `digest` together in the same commit
+# (docs/infra/IMAGE-PROMOTION.md, "Digest-pinned entries").
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: websites
+resources:
+  - deployment.yml
+  - service.yml
+  - ingress.yml
+images:
+  - name: ghcr.io/rbxrobotica/zugbrief
+    newTag: sha-ff84e00cc9bb
+    digest: sha256:8d0c22287716ce5ea09940a53cff923ae34b859764d6f0eaad92aad9f15a2c1e

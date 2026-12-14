@@ -59,3 +59,9 @@ variable "dkim_rbx_ia_br" {
   type        = string
   default     = ""
 }
+
+variable "dkim_zugbrief_com" {
+  description = "DKIM CNAME target for zugbrief.com (from Postmark)"
+  type        = string
+  default     = ""
+}
