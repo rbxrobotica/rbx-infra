@@ -163,6 +163,15 @@ resource "powerdns_record" "dmarc_crossdomain_strategos" {
   records = ["\"v=DMARC1\""]
 }
 
+# Same authorization for merovelis.com.
+resource "powerdns_record" "dmarc_crossdomain_merovelis" {
+  zone    = powerdns_zone.rbxsystems_ch.name
+  name    = "merovelis.com._report._dmarc.rbxsystems.ch."
+  type    = "TXT"
+  ttl     = 3600
+  records = ["\"v=DMARC1\""]
+}
+
 # --- Internal tooling ---
 
 resource "powerdns_record" "grafana_rbxsystems_ch" {
