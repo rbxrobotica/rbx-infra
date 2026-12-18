@@ -2,6 +2,11 @@
 
 Data: 18 de outubro de 2026. Horários em America/Sao_Paulo.
 
+Follow-up, 29 November 2026: the [control-plane stability proposal](runbooks/CONTROL-PLANE-STABILITY.md)
+records renewed altaica memory pressure, the API rollout hold and a stateless
+Langfuse mitigation. It is proposed, not deployed; the original execution
+record below is not evidence that this later incident has been resolved.
+
 Estado: execução iniciada após autorização. A descrição abaixo preserva a baseline e o plano original. Resultados aplicados, incidentes durante a execução, testes e pendências estão no [relatório de execução](infra/RBX-INFRA-RELIABILITY-EXECUTION-2026-10-18.md). As etapas futuras não devem ser interpretadas como concluídas.
 
 ## 1 Nome e objetivo
