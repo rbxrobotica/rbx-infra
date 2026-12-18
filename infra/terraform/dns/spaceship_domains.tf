@@ -149,7 +149,7 @@ resource "powerdns_record" "iteruno_spf" {
   name    = "iteruno.com."
   type    = "TXT"
   ttl     = 3600
-  records = ["\"v=spf1 include:spf.mtasv.net ~all\""]
+  records = ["\"v=spf1 mx include:spf.mtasv.net ~all\""]
 }
 
 resource "powerdns_record" "iteruno_dmarc" {
