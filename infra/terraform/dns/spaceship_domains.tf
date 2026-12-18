@@ -183,3 +183,15 @@ resource "powerdns_record" "iteruno_dkim" {
   ttl     = 3600
   records = [join(" ", [for part in regexall(".{1,255}", var.dkim_iteruno_com) : jsonencode(part)])]
 }
+
+# Keep inactive until the relay account and a fresh DNS plan have been reviewed.
+resource "powerdns_record" "iteruno_postmark_return_path" {
+  count      = var.enable_iteruno_postmark_return_path ? 1 : 0
+  depends_on = [powerdns_record.iteruno_dkim]
+
+  zone    = powerdns_zone.spaceship["iteruno.com"].name
+  name    = "pm-bounces.iteruno.com."
+  type    = "CNAME"
+  ttl     = 3600
+  records = ["pm.mtasv.net."]
+}

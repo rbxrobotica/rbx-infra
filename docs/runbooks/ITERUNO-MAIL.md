@@ -29,6 +29,23 @@ The desired [domain records](../../infra/terraform/dns/spaceship_domains.tf) and
 | `_dmarc.iteruno.com` | TXT | `v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1` |
 | `iteruno.com._report._dmarc.rbxsystems.ch` | TXT | `v=DMARC1` |
 
+### Outbound relay
+
+The relay must accept the sender before an external test can succeed. Confirm the account and sending domain in [Postmark's domain settings](https://postmarkapp.com/support/article/how-do-i-verify-a-domain). An SMTP 250 from the relay and a local Sent copy can precede an asynchronous rejection. Check the relay's delivery events and SMTP API errors for the exact recipient and time.
+
+* Set `dkim_iteruno_com_selector` and `dkim_iteruno_com` together. Use the label before `._domainkey` and the exact unquoted public TXT. Leave both empty while awaiting verification details. The optional selector cannot collide with `dkim`, even when the case differs.
+* The [custom return path](https://www.postmarkapp.com/support/article/910-how-do-i-add-a-custom-return-path) is disabled by default. Confirm the account expects `pm-bounces.iteruno.com.` pointing to `pm.mtasv.net.` and check that no records already exist at the owner name. Only then propose `enable_iteruno_postmark_return_path = true`. If the account specifies a different target, stop and revise this change.
+* Record the reviewed public values in the reproducible configuration before release. Omitting previously enabled inputs in a later plan could schedule a deletion. Reject any unexpected removal. Check both relay records on each server below and confirm verification in the relay dashboard after publication.
+
+Run the [mock plan tests](../../infra/terraform/dns/tests/iteruno_mail.tftest.hcl) from a clean DNS directory with the locked provider installed, no credentials, no live state or variable files, and a disposable passphrase. All runs use the mock provider and target only the relevant records because the mock does not support unrelated imports.
+
+```sh
+TF_VAR_dns_state_passphrase="$(openssl rand -hex 32)" \
+  tofu test -filter=tests/iteruno_mail.tftest.hcl
+```
+
+### Production change control
+
 Use the [encrypted DNS state workflow](DNS-STATE.md). Review the diff before merge and obtain explicit approval before changing production DNS. Generate a fresh plan in a private directory with locking enabled. Stop for any unrelated change or mismatched live answer.
 
 A direct read of the primary on 2026-12-18 showed a single active apex TXT, the original relay-only SPF at TTL 3600, with no comments or other entries. No selector under the domain or bounce record was configured.
@@ -68,5 +85,7 @@ The service confirmed the active domain, default selector `dkim`, active 3,072 M
 | 18:18:24 | Authenticated submission on 587 and read-only IMAP on 993 | TLS 1.3 with certificate validation, SMTP AUTH 235, IMAP login and INBOX examination OK |
 | 18:19:55–18:19:56 | One internal message from the mailbox to the alias | Delivered to INBOX. The server logged local delivery with DSN 2.0.0. The message's DKIM signature verified offline with the exact public TXT in this change. |
 | 18:20:23 | Unauthenticated SMTP from the operator workstation to the public MX on port 25 | The connection negotiated TLS 1.3. The inbound reputation filter rejected this client via Spamhaus ZEN with 550 5.7.1 at RCPT for both addresses. No message data was sent. This tests the source IP policy and cannot establish delivery from an external mail provider. |
+| 21:52:53 | Two authorities and two public resolvers | All four agreed on MX, DMARC, the original relay-only SPF and the absence of the server selector, report authorization and proposed return-path CNAME. |
+| 21:55:23–21:55:29 | Gmail to the institutional mailbox | A single inbound message arrived in INBOX over TLS 1.3. The receiving service reported SPF, DKIM and DMARC pass for Gmail. This verifies inbound delivery only. |
 
-The internal message did not traverse the outbound relay or use a public DKIM lookup. Relay domain authorization, production DNS changes, webmail and external round-trip delivery remain unverified. Keep reputation controls in place during testing.
+The internal message did not traverse the outbound relay or use a public DKIM lookup. The incoming Gmail results authenticate Gmail. Relay domain authorization, production DNS changes, webmail login and delivery from Iteruno to Gmail remain unverified. Keep reputation controls in place during testing.
