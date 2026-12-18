@@ -1,0 +1,95 @@
+# Umami: self-hosted, open-source web analytics. Serves the consent-based level of
+# iteruno.com's visit analytics (rbxrobotica/iteruno, D-63): with the visitor's
+# consent, the site loads the tracker and identifies the visit with a random ID
+# kept in the browser, so the dashboard shows each visitor's path. Without
+# consent the site only reports aggregate counts to Plausible.
+#
+# The browser never talks to this host for tracking: iteruno.com's nginx proxies
+# /js/u.js -> /script.js and /api/send -> /api/send to
+# umami.umami.svc.cluster.local inside the cluster. The public host below is only
+# for the dashboard.
+#
+# Umami does not store IP addresses; it derives a session from a salted hash and
+# keeps country/region/city. It has no automatic retention: deleting old data is
+# an operator task (see the runbook).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: umami
+  namespace: umami
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: umami
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: umami
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # Next to the shared Postgres and to Plausible, on the analytics node.
+      nodeSelector:
+        kubernetes.io/hostname: jaguar
+      tolerations:
+        - key: robson.io/dedicated
+          operator: Equal
+          value: analytics
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: umami
+          # Upstream tags are bare versions (3.5.1). Bump deliberately, together
+          # with the digest in kustomization.yml.
+          image: ghcr.io/umami-software/umami:3.5.1
+          env:
+            - name: PORT
+              value: "3000"
+            - name: HOSTNAME
+              value: 0.0.0.0
+            - name: DISABLE_TELEMETRY
+              value: "1"
+            - name: DISABLE_UPDATES
+              value: "1"
+          envFrom:
+            - secretRef:
+                name: umami-secrets
+          ports:
+            - containerPort: 3000
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /api/heartbeat
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /api/heartbeat
+              port: http
+            # The first boot applies every database migration before serving.
+            initialDelaySeconds: 120
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,22 @@
+# Headless Service + Endpoints pointing at the external Postgres host (jaguar),
+# the same shared instance Plausible and the other apps use. Postgres is never
+# run inside k3s in production.
+apiVersion: v1
+kind: Service
+metadata:
+  name: umami-postgres
+  namespace: umami
+spec:
+  ports:
+    - port: 5432
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: umami-postgres
+  namespace: umami
+subsets:
+  - addresses:
+      - ip: 161.97.147.76
+    ports:
+      - port: 5432

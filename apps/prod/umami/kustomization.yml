@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: umami
+
+resources:
+  - namespace.yml
+  - rbac-external-secrets.yml
+  - secretstore.yml
+  - externalsecret.yml
+  - postgres-svc.yml
+  - deploy.yml
+  - svc.yml
+  - middleware.yml
+  - certificate.yml
+  - ingressroute.yml
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: umami
+      environment: production
+    includeSelectors: false
+
+images:
+  # Multi-arch index digest of ghcr.io/umami-software/umami:3.5.1, read from the
+  # registry on 2026-12-18. Tag and digest move together.
+  - name: ghcr.io/umami-software/umami
+    newTag: 3.5.1
+    digest: sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0

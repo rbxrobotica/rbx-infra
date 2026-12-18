@@ -360,6 +360,16 @@ resource "powerdns_record" "plausible_rbxsystems_ch" {
   records = [var.k3s_ingress_ip]
 }
 
+# --- Umami (consent-based visit analytics for iteruno.com; dashboard only) ---
+
+resource "powerdns_record" "umami_rbxsystems_ch" {
+  zone    = powerdns_zone.rbxsystems_ch.name
+  name    = "umami.rbxsystems.ch."
+  type    = "A"
+  ttl     = 3600
+  records = [var.k3s_ingress_ip]
+}
+
 # --- Headscale (sovereign mesh control plane on eagle, ADR-0011) ---
 # A DNS name on purpose: relocating the control plane off-provider later
 # is a record change here plus one SQLite copy, transparent to nodes.
