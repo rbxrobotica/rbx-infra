@@ -1,0 +1,31 @@
+# IngressRoute: umami.rbxsystems.ch -> umami (dashboard only). Tracking from
+# iteruno.com reaches the Service through the site's own nginx, inside the
+# cluster, so this route is not on the visitor's path.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: umami
+  namespace: umami
+spec:
+  entryPoints:
+    - web
+    - websecure
+  routes:
+    # HTTP → HTTPS redirect
+    - match: Host(`umami.rbxsystems.ch`)
+      kind: Rule
+      priority: 1
+      middlewares:
+        - name: redirect-https
+          namespace: umami
+      services:
+        - name: umami
+          port: 80
+    - match: Host(`umami.rbxsystems.ch`)
+      kind: Rule
+      priority: 10
+      services:
+        - name: umami
+          port: 80
+  tls:
+    secretName: umami-tls

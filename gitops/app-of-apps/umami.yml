@@ -1,0 +1,38 @@
+# ArgoCD Application: Umami (self-hosted, consent-based visit analytics).
+# Namespace: umami. Detailed visit analytics for iteruno.com (with consent);
+# dashboard at umami.rbxsystems.ch, tracking proxied by the site's nginx.
+#
+# Manual sync, like Plausible: the first sync runs every database migration on
+# the shared Postgres. Automated prune/selfHeal on
+# a stateful app is not worth the blast radius.
+#
+# Blocked until (see docs/runbooks/UMAMI-BRINGUP.md):
+#   1. umami role + database on the external Postgres (161.97.147.76)
+#   2. rbx-ia-br/umami-secrets Secret populated from `pass`
+#   3. DNS umami.rbxsystems.ch (infra/terraform/dns/rbxsystems_ch.tf)
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: umami
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: umami
+    app.kubernetes.io/component: application
+    app.kubernetes.io/part-of: umami
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: rbx-applications
+
+  source:
+    repoURL: https://github.com/rbxrobotica/rbx-infra
+    targetRevision: main
+    path: apps/prod/umami
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: umami
+
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=true

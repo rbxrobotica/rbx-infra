@@ -1,0 +1,7 @@
+# Umami: detailed, consent-based visit analytics for iteruno.com (rbxrobotica/iteruno, D-63).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: umami
+  labels:
+    app.kubernetes.io/part-of: umami
