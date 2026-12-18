@@ -18,8 +18,8 @@ images:
   # The cluster pulls the API by digest, so the tag and the digest change
   # together: a new tag beside the old digest keeps running the old image.
   - name: ghcr.io/rbxrobotica/rbx-commerce
-    newTag: sha-508867db1439a7c15f78a485a9a7141d7bb288f5
-    digest: sha256:fbf433d1abc27a2b89a449a3a735b9bda8788d5f2a4f402677abcbbeac3ad91f
+    newTag: sha-15cf03ecbb17596be07baf9c5e003b8386ca903b
+    digest: sha256:49ff9f21b7dc33b51957b3b878cd0ef2de0bb9a3c3980b4a778eb2b5a98e73bf
   - name: ghcr.io/rbxrobotica/rbx-commerce-web
-    newTag: sha-1bfa3aef3fe066faa75b84c67be7f0d327e9977d
-    digest: sha256:253dde2a73e8d2695014c4e2cee854ec76851651b2d7e6a9852548f66e4e8bd3
+    newTag: sha-15cf03ecbb17596be07baf9c5e003b8386ca903b
+    digest: sha256:c58efd8d8779878a233bcfe943e00c3283609139372ecac4dcdd51e4e0efc631
