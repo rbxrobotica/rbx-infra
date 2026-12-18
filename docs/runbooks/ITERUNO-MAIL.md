@@ -17,6 +17,30 @@ Use this checklist to recover or provision a domain on the shared mail service. 
 3. Reuse the domain signing key if it exists. Generate a signing key on the mail server only when absent. Keep the private key inside the protected service and its encrypted backups. Restore it during disaster recovery or rotate with a new selector and DNS overlap. Publish only the public TXT value.
 4. Verify the sending domain with the outbound relay. The current relay is Postmark. Use its actual selector and public key for the optional relay inputs. Configure an aligned return path only with the relay's confirmed name and target. The apex SPF does not control a different envelope domain. Never replace the mail server selector with the relay selector.
 
+## Refresh the webmail domain list
+
+This is a separate maintenance window. It requires approval to interrupt shared webmail, calendars and contacts. It does not require a software upgrade or DNS publication. Do not restart the mail transport or change domain visibility.
+
+On 2026-12-18 at 22:04 UTC the mail host reported four active source domains and three configured domains. Only Iteruno was absent. The HTTPS landing page returned 200 with a trusted certificate. The SOGo 5.12.5-3 container started on October 18. Its startup script builds the domain list from the mail database. A successful landing page alone cannot verify login.
+
+1. From this checkout, run the [read-only check](../../scripts/check-iteruno-webmail.py) through an approved SSH route to the mail host. The check keeps the generated configuration on that host. It contains credentials. Do not print or commit it.
+
+   ```sh
+   ssh "$MAIL_HOST" python3 -I -B - before < scripts/check-iteruno-webmail.py
+   ```
+
+2. Require exit 0. Record the inventory fingerprint, container ID, image ID and start time. Check recent service errors, in-flight sessions, shared service owners and recovery access. Verify a recoverable encrypted backup of the current configuration and database. Hold if there is another change, an active incident, missing recovery evidence or a changed baseline. A second run with `before --inventory "$FINGERPRINT"` must still pass immediately before the window.
+3. Only with operator approval, from `/opt/mailcow-dockerized`, use [the documented single-service restart](https://docs.mailcow.email/manual-guides/SOGo/u_e-sogo/) with `docker compose restart sogo-mailcow`. Do not pull, recreate or update the stack. The same container and image should return with a new start time.
+4. Allow up to two minutes, checking every 15 seconds. Use the saved fingerprint. Require exit 0, the same source inventory, the exact domain set, user sources and HTTPS 200.
+
+   ```sh
+   ssh "$MAIL_HOST" python3 -I -B - after --inventory "$FINGERPRINT" < scripts/check-iteruno-webmail.py
+   ```
+
+5. Confirm a real webmail login and inbox read for the new mailbox and an existing control mailbox. Verify SMTP and IMAP separately. Observe errors for ten minutes. A missing domain, new 5xx errors or failed control login stops acceptance.
+
+If the service fails, stop attempts and check database readiness, startup logs and the existing mounts without collecting secrets. Preserve the old configuration backup. Restarting again regenerates the list from the same source and cannot roll it back. Obtain explicit recovery approval before restoring a proven configuration or making a corrective change. Never downgrade the domain database, delete the mailbox or change MX to recover webmail.
+
 ## DNS review and release
 
 The desired [domain records](../../infra/terraform/dns/spaceship_domains.tf) and [report authorization](../../infra/terraform/dns/rbxsystems_ch.tf) keep the existing MX and monitoring-only DMARC policy. The receiving zone authorizes reports from this domain only. Keep a single SPF policy at the apex and preserve unrelated TXT records.
