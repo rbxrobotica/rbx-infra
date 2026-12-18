@@ -70,10 +70,38 @@ variable "dkim_iteruno_com_selector" {
   description = "Postmark DKIM selector for iteruno.com (the part before ._domainkey, e.g. 20261218000000pm)"
   type        = string
   default     = ""
+
+  validation {
+    condition = var.dkim_iteruno_com_selector == "" || (
+      lower(var.dkim_iteruno_com_selector) != "dkim" &&
+      can(regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$", var.dkim_iteruno_com_selector))
+    )
+    error_message = "Use the relay's DNS label. The dkim selector is reserved for the mail server."
+  }
 }
 
 variable "dkim_iteruno_com" {
-  description = "Postmark DKIM TXT value for iteruno.com (k=rsa;p=...)"
+  description = "Unquoted, single-line Postmark DKIM TXT value for iteruno.com (k=rsa;p=...)"
   type        = string
   default     = ""
+
+  validation {
+    condition     = (var.dkim_iteruno_com_selector == "") == (var.dkim_iteruno_com == "")
+    error_message = "Supply the Iteruno relay DKIM selector and TXT value together or leave both empty."
+  }
+
+  validation {
+    condition = var.dkim_iteruno_com == "" || (
+      can(regex("^[ -~]+$", var.dkim_iteruno_com)) &&
+      !can(regex("[\"\\\\]", var.dkim_iteruno_com)) &&
+      can(regex("(^|;) *p *= *[A-Za-z0-9+/]+={0,2} *(;|$)", var.dkim_iteruno_com))
+    )
+    error_message = "Paste the unquoted DKIM TXT on one ASCII line with a non-empty public key (p=)."
+  }
+}
+
+variable "enable_iteruno_postmark_return_path" {
+  description = "Enable only after confirming pm-bounces.iteruno.com and the target in the relay account"
+  type        = bool
+  default     = false
 }

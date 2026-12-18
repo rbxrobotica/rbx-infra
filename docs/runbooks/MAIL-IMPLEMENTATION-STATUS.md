@@ -6,6 +6,8 @@
 >
 > Last updated: 2026-05-07
 
+For the Iteruno domain, see [mail onboarding, DNS verification and rollback](ITERUNO-MAIL.md).
+
 ---
 
 ## TL;DR — Where we are
