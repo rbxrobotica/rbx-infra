@@ -9,7 +9,7 @@ Use this checklist to recover or provision a domain on the shared mail service. 
 | Domain | Active local delivery, global address list enabled, no backup MX, no relay-all or unknown-recipient relay, no added rate limit |
 | Limits | 400 aliases, 10 mailboxes, 3,072 MiB default, 10,240 MiB maximum per mailbox and 10,240 MiB total |
 | Human mailbox | `info@iteruno.com`, display name Iteruno, 3,072 MiB |
-| Exact alias | `leandro@iteruno.com` delivers to `info@iteruno.com` |
+| Exact alias | `leandro@iteruno.com` delivers to `info@iteruno.com`. Accept mail from external senders. Keep it receive-only and hidden from the webmail sender list. |
 | Reports | `dmarc@rbxsystems.ch`, existing active mailbox |
 
 1. Inspect existing objects first. Create only missing objects. The requested reference domain `zugbrief.com` was absent on 2026-12-18. The three active domains all used the limits above. See [inventory](../../bootstrap/ansible/group_vars/mail_servers.yml) and [ownership rules](../adr/ADR-0005-mail-provisioning-hybrid-iac-gui.md). Inventory records intent. The current role does not reconcile these objects automatically.
@@ -61,4 +61,12 @@ If validation fails, hold outbound use. Check relay authorization, signature ali
 
 ## Observations on 2026-12-18
 
-The service confirmed the active domain and default selector `dkim`. SMTP submission on port 587 and IMAP on port 993 negotiated TLS 1.3 with certificate validation. Both authorities and both public resolvers returned the expected MX and DMARC, relay-only SPF, and NXDOMAIN for the mail server's DKIM and report authorization. Mailbox and alias verification, relay authorization, production DNS changes and end-to-end delivery remain pending.
+The service confirmed the active domain, default selector `dkim`, active 3,072 MiB mailbox and an exact alias with no send-as grant. Both authorities and both public resolvers returned the expected MX and DMARC, relay-only SPF, and NXDOMAIN for the mail server's DKIM and report authorization.
+
+| UTC | Probe | Result |
+| --- | --- | --- |
+| 18:18:24 | Authenticated submission on 587 and read-only IMAP on 993 | TLS 1.3 with certificate validation, SMTP AUTH 235, IMAP login and INBOX examination OK |
+| 18:19:55–18:19:56 | One internal message from the mailbox to the alias | Delivered to INBOX. The server logged local delivery with DSN 2.0.0. The message's DKIM signature verified offline with the exact public TXT in this change. |
+| 18:20:23 | Unauthenticated SMTP from the operator workstation to the public MX on port 25 | The connection negotiated TLS 1.3. The inbound reputation filter rejected this client via Spamhaus ZEN with 550 5.7.1 at RCPT for both addresses. No message data was sent. This tests the source IP policy and cannot establish delivery from an external mail provider. |
+
+The internal message did not traverse the outbound relay or use a public DKIM lookup. Relay domain authorization, production DNS changes, webmail and external round-trip delivery remain unverified. Keep reputation controls in place during testing.

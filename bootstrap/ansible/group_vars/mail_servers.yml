@@ -15,3 +15,7 @@ mailcow_domains:
 mailcow_required_aliases:
   - address: leandro@iteruno.com
     goto: info@iteruno.com
+    active: true
+    internal: false
+    sogo_visible: false
+    allow_send_as: false
