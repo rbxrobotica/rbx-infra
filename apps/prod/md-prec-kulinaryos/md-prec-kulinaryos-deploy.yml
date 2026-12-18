@@ -15,6 +15,12 @@ metadata:
     app.kubernetes.io/part-of: md-prec-kulinaryos
 spec:
   replicas: 2
+  minReadySeconds: 30
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app.kubernetes.io/name: md-prec-kulinaryos
@@ -24,6 +30,38 @@ spec:
         app.kubernetes.io/name: md-prec-kulinaryos
         app.kubernetes.io/component: web
     spec:
+      # ADR-0010. Keep the pilot tainted and opt in only this stateless app.
+      tolerations:
+        - key: rbx.io/os-pilot
+          operator: Equal
+          value: ubuntu-2604
+          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [bengal, altaica]
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [bengal]
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          # Count the new revision independently of both old pods on Altaica.
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: md-prec-kulinaryos
       imagePullSecrets:
         - name: ghcr-pull-secret
       containers:
