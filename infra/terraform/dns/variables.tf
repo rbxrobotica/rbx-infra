@@ -70,6 +70,14 @@ variable "dkim_iteruno_com_selector" {
   description = "Postmark DKIM selector for iteruno.com (the part before ._domainkey, e.g. 20261218000000pm)"
   type        = string
   default     = ""
+
+  validation {
+    condition = var.dkim_iteruno_com_selector == "" || (
+      lower(var.dkim_iteruno_com_selector) != "dkim" &&
+      can(regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$", var.dkim_iteruno_com_selector))
+    )
+    error_message = "Use the relay's DNS label. The dkim selector is reserved for the mail server."
+  }
 }
 
 variable "dkim_iteruno_com" {

@@ -9,3 +9,9 @@ mailcow_timezone: "Europe/Zurich"
 mailcow_domains:
   - rbxsystems.ch
   - strategos.gr
+  - iteruno.com
+
+# Recovery inventory for exact aliases. Human mailboxes are GUI-owned (ADR-0005).
+mailcow_required_aliases:
+  - address: leandro@iteruno.com
+    goto: info@iteruno.com
