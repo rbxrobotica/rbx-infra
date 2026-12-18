@@ -65,3 +65,15 @@ variable "dkim_zugbrief_com" {
   type        = string
   default     = ""
 }
+
+variable "dkim_iteruno_com_selector" {
+  description = "Postmark DKIM selector for iteruno.com (the part before ._domainkey, e.g. 20261218000000pm)"
+  type        = string
+  default     = ""
+}
+
+variable "dkim_iteruno_com" {
+  description = "Postmark DKIM TXT value for iteruno.com (k=rsa;p=...)"
+  type        = string
+  default     = ""
+}

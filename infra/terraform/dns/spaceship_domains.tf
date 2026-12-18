@@ -125,3 +125,50 @@ resource "powerdns_record" "zugbrief_dkim" {
   ttl     = 3600
   records = [var.dkim_zugbrief_com]
 }
+
+# --- Email: iteruno.com, same path as zugbrief.com: shared Mailcow on lince,
+# outbound relayed through Postmark. The domain and its mailboxes must also
+# exist in Mailcow (GUI) and as a Postmark sender domain. Postmark publishes
+# DKIM as a TXT at <selector>._domainkey, so that record is created only once
+# both variables are set.
+
+resource "powerdns_record" "iteruno_mx" {
+  depends_on = [powerdns_record.iteruno_www]
+
+  zone    = powerdns_zone.spaceship["iteruno.com"].name
+  name    = "iteruno.com."
+  type    = "MX"
+  ttl     = 3600
+  records = ["10 mail.rbxsystems.ch."]
+}
+
+resource "powerdns_record" "iteruno_spf" {
+  depends_on = [powerdns_record.iteruno_mx]
+
+  zone    = powerdns_zone.spaceship["iteruno.com"].name
+  name    = "iteruno.com."
+  type    = "TXT"
+  ttl     = 3600
+  records = ["\"v=spf1 include:spf.mtasv.net ~all\""]
+}
+
+resource "powerdns_record" "iteruno_dmarc" {
+  depends_on = [powerdns_record.iteruno_spf]
+
+  zone    = powerdns_zone.spaceship["iteruno.com"].name
+  name    = "_dmarc.iteruno.com."
+  type    = "TXT"
+  ttl     = 3600
+  records = ["\"v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1\""]
+}
+
+resource "powerdns_record" "iteruno_dkim" {
+  count      = var.dkim_iteruno_com_selector != "" && var.dkim_iteruno_com != "" ? 1 : 0
+  depends_on = [powerdns_record.iteruno_dmarc]
+
+  zone    = powerdns_zone.spaceship["iteruno.com"].name
+  name    = "${var.dkim_iteruno_com_selector}._domainkey.iteruno.com."
+  type    = "TXT"
+  ttl     = 3600
+  records = ["\"${var.dkim_iteruno_com}\""]
+}
