@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: economicus
+  namespace: economicus
+  labels:
+    app.kubernetes.io/name: economicus
+spec:
+  selector:
+    app.kubernetes.io/name: economicus
+  ports:
+    - port: 80
+      targetPort: http
+      name: http

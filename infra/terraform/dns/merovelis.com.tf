@@ -46,6 +46,15 @@ resource "powerdns_record" "app_merovelis_com" {
   records = [var.k3s_ingress_ip]
 }
 
+# Economicus (sales cockpit), apps/prod/economicus.
+resource "powerdns_record" "economicus_merovelis_com" {
+  zone    = powerdns_zone.merovelis_com.name
+  name    = "economicus.merovelis.com."
+  type    = "A"
+  ttl     = 3600
+  records = [var.k3s_ingress_ip]
+}
+
 resource "powerdns_record" "auth_merovelis_com" {
   zone    = powerdns_zone.merovelis_com.name
   name    = "auth.merovelis.com."
