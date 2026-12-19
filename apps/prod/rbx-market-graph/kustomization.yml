@@ -24,6 +24,6 @@ labels:
 images:
   # Both immutable tags are promoted atomically by the product build workflow.
   - name: ghcr.io/rbxrobotica/rbx-market-graph-api
-    newTag: sha-5e9d442e3d3d32b50cbdf8d96205aff3b382c0ce
+    newTag: sha-62f409b06fc93a64b48f227fb47d0f8ffb942973
   - name: ghcr.io/rbxrobotica/rbx-market-graph-web
-    newTag: sha-5e9d442e3d3d32b50cbdf8d96205aff3b382c0ce
+    newTag: sha-62f409b06fc93a64b48f227fb47d0f8ffb942973
