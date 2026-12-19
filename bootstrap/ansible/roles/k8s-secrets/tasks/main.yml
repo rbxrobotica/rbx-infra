@@ -1908,6 +1908,35 @@
   no_log: true
 
 # ---------------------------------------------------------------------------
+# economicus namespace secrets (economicus.merovelis.com)
+# Only needs ghcr-pull-secret here. The app secret (economicus-secrets) lives in
+# rbx-ia-br and is synced via ExternalSecret; the operator creates it there from
+# pass entries under rbx/economicus/ (keys in apps/prod/economicus/externalsecret.yml).
+# ---------------------------------------------------------------------------
+
+- name: Ensure economicus namespace exists
+  shell: >
+    kubectl --kubeconfig {{ kubeconfig_path }}
+    create namespace economicus
+    --dry-run=client -o yaml
+    | kubectl --kubeconfig {{ kubeconfig_path }} apply -f -
+  changed_when: false
+
+- name: Create ghcr-pull-secret in economicus
+  shell: |
+    kubectl --kubeconfig {{ kubeconfig_path }} create secret docker-registry ghcr-pull-secret \
+      --namespace economicus \
+      --docker-server=ghcr.io \
+      --docker-username="{{ ghcr_username }}" \
+      --docker-password="$GHCR_TOKEN" \
+      --dry-run=client -o yaml \
+    | kubectl --kubeconfig {{ kubeconfig_path }} apply -f -
+  environment:
+    GHCR_TOKEN: "{{ ghcr_token_result.stdout | trim }}"
+  changed_when: true
+  no_log: true
+
+# ---------------------------------------------------------------------------
 # rbx-briefing-btc: logged-in Briefing BTC area (app.merovelis.com/briefing-btc,
 # rbx-governance ADR-0014). The namespace needs ghcr-pull-secret. The app
 # secrets live in rbx-ia-br and are mirrored by ExternalSecrets in

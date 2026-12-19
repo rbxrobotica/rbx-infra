@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: economicus
+resources:
+  - namespace.yml
+  - rbac-external-secrets.yml
+  - secretstore.yml
+  - externalsecret.yml
+  - middleware.yml
+  - certificate.yml
+  - ingressroute.yml
+  - postgres-svc.yml
+  - db-migrate-job.yml
+  - deploy.yml
+  - svc.yml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: economicus
+      environment: production
+    includeSelectors: false
+images:
+  # Promoted by economicus CI on each main build (sha-<commit>; fleet
+  # standard, docs/infra/IMAGE-PROMOTION.md).
+  - name: ghcr.io/rbxrobotica/economicus
+    newTag: sha-e3f7755b36c99d9d4dfbc4c2e6deab9f7f2a649c

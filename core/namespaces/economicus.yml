@@ -1,0 +1,10 @@
+# Namespace: economicus (economicus.merovelis.com — Merovelis sales cockpit)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: economicus
+  labels:
+    app.kubernetes.io/part-of: economicus
+    environment: production
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"

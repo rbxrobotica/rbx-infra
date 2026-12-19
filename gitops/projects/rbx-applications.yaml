@@ -114,6 +114,9 @@ spec:
     # Plausible CE self-hosted web analytics for rbx.ia.br + rbxsystems.ch.
     - namespace: plausible
       server: https://kubernetes.default.svc
+    # Economicus: Merovelis sales cockpit (economicus.merovelis.com).
+    - namespace: economicus
+      server: https://kubernetes.default.svc
   clusterResourceWhitelist:
     - group: ""
       kind: Namespace

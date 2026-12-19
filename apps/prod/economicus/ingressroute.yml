@@ -1,0 +1,42 @@
+# IngressRoutes: Economicus (economicus.merovelis.com) → economicus.
+# DNS: economicus.merovelis.com is managed by PowerDNS/OpenTofu (infra/terraform/dns).
+#
+# Two routers on purpose: a TLS-scoped router cannot also serve the plain-HTTP
+# redirect, so `web` gets a non-TLS redirect router and `websecure` serves the
+# app (Traefik documented redirect pattern).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: economicus-web
+  namespace: economicus
+spec:
+  entryPoints:
+    - web
+  routes:
+    # HTTP → HTTPS permanent redirect
+    - match: Host(`economicus.merovelis.com`)
+      kind: Rule
+      middlewares:
+        - name: redirect-https
+          namespace: economicus
+      services:
+        - name: economicus
+          port: 80
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: economicus
+  namespace: economicus
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    # HTTPS → SvelteKit node server (auth in-app: OIDC + allowlist)
+    - match: Host(`economicus.merovelis.com`)
+      kind: Rule
+      services:
+        - name: economicus
+          port: 80
+  tls:
+    secretName: economicus-tls

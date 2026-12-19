@@ -1,0 +1,36 @@
+# ArgoCD Application: economicus (Merovelis sales cockpit, economicus.merovelis.com).
+# One container: Go API + static SvelteKit SPA (repo rbxrobotica/economicus).
+# Prerequisites before the first healthy sync (operator, see
+# rbxrobotica/economicus docs/runbooks/deploy.md):
+#   - economicus-secrets in rbx-ia-br (keys in apps/prod/economicus/externalsecret.yml)
+#   - ghcr-pull-secret in economicus (Ansible k8s-secrets role)
+#   - economicus DB/role on jaguar (bootstrap-external-postgres-app-db.sh)
+#   - ZITADEL web app at auth.merovelis.com (PKCE; redirect
+#     https://economicus.merovelis.com/auth/callback)
+#   - DNS economicus.merovelis.com (infra/terraform/dns/merovelis.com.tf, operator-applied)
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: economicus
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: economicus
+    app.kubernetes.io/part-of: economicus
+  # Image promotion: CI self-push from economicus main (docs/infra/IMAGE-PROMOTION.md).
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: rbx-applications
+  source:
+    repoURL: https://github.com/rbxrobotica/rbx-infra
+    targetRevision: main
+    path: apps/prod/economicus
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: economicus
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
