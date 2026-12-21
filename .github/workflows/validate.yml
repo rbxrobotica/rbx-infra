@@ -58,6 +58,24 @@ jobs:
       - name: Validate rendered reliability chart storage and identity
         run: python3 scripts/validate-reliability-charts.py
 
+      - name: Validate Langfuse stateless placement and preserve stateful dependencies
+        run: python3 scripts/validate-langfuse-placement.py
+
+      - name: Test bounded Langfuse dependency clients and operational guards
+        run: python3 -B -m unittest discover -s scripts/tests -p 'test_langfuse_*.py' -v
+
+      - name: Exercise the exact diagnostic image offline without credentials
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --user 10001:10001 \
+            -e RBX_EXACT_IMAGE_TEST=1 \
+            -v "$PWD/scripts/langfuse-preflight:/work/scripts/langfuse-preflight:ro" \
+            -v "$PWD/scripts/tests/test_langfuse_client.py:/work/scripts/tests/test_langfuse_client.py:ro" \
+            -v "$PWD/scripts/plausible/s3_archive.py:/work/scripts/plausible/s3_archive.py:ro" \
+            --entrypoint /usr/bin/python3 \
+            ghcr.io/rbxrobotica/comms-backup@sha256:3f5ddf6636672be688670d9fe9361697cd73a24775c264f02a30e51f96297248 \
+            -I -B -m unittest discover -s /work/scripts/tests -p test_langfuse_client.py -v
+
       - name: Setup kubeconform
         # Authenticated download: anonymous release downloads from shared
         # Actions runner IPs get rate limited (HTTP 429 with a tiny body,
@@ -78,6 +96,11 @@ jobs:
 
       - name: Setup kubectl
         uses: azure/setup-kubectl@v4
+
+      - name: Validate prepared dependency diagnostics without applying them
+        run: |
+          python3 -B scripts/langfuse-preflight/prepare.py --schema-only --output-dir "$RUNNER_TEMP/langfuse-preflight"
+          kubeconform -strict -summary "$RUNNER_TEMP/langfuse-preflight/"*.yml
 
       - name: Validate Kubernetes manifests
         run: |

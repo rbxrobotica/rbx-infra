@@ -1,0 +1,157 @@
+# Synthetic pressure and API counters; no production fault injection.
+rule_files:
+- rules/rbx-infra-continuity.yml
+evaluation_interval: 1m
+tests:
+- name: healthy hosts do not page
+  interval: 1m
+  input_series:
+  - series: node_memory_MemTotal_bytes{instance="node-a"}
+    values: 1000+0x10
+  - series: node_memory_MemAvailable_bytes{instance="node-a"}
+    values: 300+0x10
+  - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
+    values: 0+0.01x10
+  - series: apiserver_request_total{job="apiserver",instance="node-a:6443",code="500",verb="GET"}
+    values: 0+0x10
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: RBXNodeMemoryHeadroomCritical
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXNodeMemoryStallHigh
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts: []
+- name: sustained low memory, memory stalls and API errors page
+  interval: 1m
+  input_series:
+  - series: node_memory_MemTotal_bytes{instance="node-a"}
+    values: 1000+0x10
+  - series: node_memory_MemAvailable_bytes{instance="node-a"}
+    values: 50+0x10
+  - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
+    values: 0+6x10
+  - series: apiserver_request_total{job="apiserver",instance="node-a:6443",code="500",verb="GET"}
+    values: 0+1x10
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: RBXNodeMemoryHeadroomCritical
+    exp_alerts:
+    - exp_labels:
+        instance: node-a
+        severity: critical
+        rbx_workstream: infra
+      exp_annotations:
+        summary: Node node-a has less than 10% available memory
+        description: Check memory stalls and working sets. Preserve local volumes; use the control-plane stability
+          runbook before any maintenance.
+  - eval_time: 8m
+    alertname: RBXNodeMemoryStallHigh
+    exp_alerts:
+    - exp_labels:
+        instance: node-a
+        severity: critical
+        rbx_workstream: infra
+      exp_annotations:
+        summary: Node node-a is stalled on memory
+        description: All non-idle tasks have waited on memory for over 5% of the observed interval. Correlate refaults,
+          available memory and API latency.
+  - &id001
+    eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts:
+    - exp_labels:
+        instance: node-a:6443
+        severity: critical
+        rbx_workstream: infra
+      exp_annotations:
+        summary: Kubernetes API node-a:6443 returned server errors
+        description: Hold application rollouts and inspect each API endpoint and host pressure. A Ready node alone
+          does not clear this alert.
+- name: brief memory dip and old API errors resolve
+  interval: 1m
+  input_series:
+  - series: node_memory_MemTotal_bytes{instance="node-a"}
+    values: 1000+0x10
+  - series: node_memory_MemAvailable_bytes{instance="node-a"}
+    values: 50 300+0x9
+  - series: node_pressure_memory_stalled_seconds_total{instance="node-a"}
+    values: 0+0.01x10
+  - series: apiserver_request_total{job="apiserver",instance="node-a:6443",code="500",verb="GET"}
+    values: 0 1+0x9
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: RBXNodeMemoryHeadroomCritical
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXNodeMemoryStallHigh
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts: []
+- name: duplicate kubelet scrape creates only one canonical API alert
+  interval: 1m
+  input_series:
+  - series: apiserver_request_total{job="apiserver",instance="node-a:6443",code="500",verb="GET"}
+    values: 0+1x10
+  - series: apiserver_request_total{job="kubelet",instance="node-a:10250",code="500",verb="GET"}
+    values: 0+1x10
+  alert_rule_test:
+  - *id001
+- name: noncanonical scrape alone does not create a duplicate API alert
+  interval: 1m
+  input_series:
+  - series: apiserver_request_total{job="apiserver",instance="node-a:6443",code="500",verb="GET"}
+    values: 0+0x10
+  - series: apiserver_request_total{job="kubelet",instance="node-a:10250",code="500",verb="GET"}
+    values: 0+1x10
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: RBXControlPlaneAPIServerErrors
+    exp_alerts: []
+- name: one missing peer cannot be hidden by duplicate or noncanonical scrapes
+  interval: 1m
+  input_series:
+  - series: up{job="apiserver",instance="node-a:6443"}
+    values: 1+0x8
+  - series: up{job="apiserver",instance="node-a:6443",service="duplicate"}
+    values: 1+0x8
+  - series: up{job="apiserver",instance="node-b:6443"}
+    values: 1+0x8
+  - series: up{job="kubelet",instance="node-c:10250"}
+    values: 1+0x8
+  - series: up{job="another-job",instance="node-c:6443"}
+    values: 1+0x8
+  alert_rule_test:
+  - &coverage_missing
+    eval_time: 4m
+    alertname: RBXControlPlaneAPIScrapeCoverageLow
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        rbx_workstream: infra
+      exp_annotations:
+        summary: RBX has fewer than three successful Kubernetes API scrapes
+        description: The API error series can be incomplete. Check /readyz and native etcd metrics on each control-plane
+          peer before any rollout.
+- name: absent API scrape series still pages
+  interval: 1m
+  input_series: []
+  alert_rule_test:
+  - *coverage_missing
+- name: a failing peer pages and clears after recovery
+  interval: 1m
+  input_series:
+  - series: up{job="apiserver",instance="node-a:6443"}
+    values: 1+0x8
+  - series: up{job="apiserver",instance="node-b:6443"}
+    values: 1+0x8
+  - series: up{job="apiserver",instance="node-c:6443"}
+    values: 0+0x4 1+0x3
+  alert_rule_test:
+  - *coverage_missing
+  - eval_time: 6m
+    alertname: RBXControlPlaneAPIScrapeCoverageLow
+    exp_alerts: []
