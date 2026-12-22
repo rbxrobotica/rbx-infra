@@ -19,7 +19,44 @@ run "routing_and_reports" {
   }
 }
 
+run "reviewed_postmark_records" {
+  command = plan
+  plan_options {
+    target = [powerdns_record.iteruno_postmark_return_path]
+  }
+  assert {
+    condition = (
+      powerdns_record.iteruno_mailcow_dkim.name == "dkim._domainkey.iteruno.com." &&
+      sha256(replace(trim(one(powerdns_record.iteruno_mailcow_dkim.records), "\""), "\" \"", "")) == "390d07175f4c2e6a921cc89360f8deda46cbd6cd0a6b594b8089d224d1925f22" &&
+      powerdns_record.iteruno_dkim[0].name == "20261222202135pm._domainkey.iteruno.com." &&
+      powerdns_record.iteruno_dkim[0].type == "TXT" &&
+      sha256(trim(one(powerdns_record.iteruno_dkim[0].records), "\"")) == "9421216640f6b14ecbc7a2493215e0d81d29d302c93c4b3f1bbf9635e4426822" &&
+      powerdns_record.iteruno_postmark_return_path[0].name == "pm-bounces.iteruno.com." &&
+      powerdns_record.iteruno_postmark_return_path[0].type == "CNAME" &&
+      one(powerdns_record.iteruno_postmark_return_path[0].records) == "pm.mtasv.net."
+    )
+    error_message = "Check both public selectors, key fingerprints and the verified relay target."
+  }
+}
+
+run "reject_bounces_without_signing" {
+  command = plan
+  plan_options {
+    target = [powerdns_record.iteruno_postmark_return_path]
+  }
+  variables {
+    dkim_iteruno_com_selector = ""
+    dkim_iteruno_com          = ""
+  }
+  expect_failures = [var.enable_iteruno_postmark_return_path]
+}
+
 run "mail_server_only" {
+  variables {
+    dkim_iteruno_com_selector           = ""
+    dkim_iteruno_com                    = ""
+    enable_iteruno_postmark_return_path = false
+  }
   command = plan
   plan_options {
     target = [powerdns_record.iteruno_mailcow_dkim, powerdns_record.iteruno_dkim, powerdns_record.iteruno_postmark_return_path]
@@ -32,7 +69,7 @@ run "mail_server_only" {
       powerdns_record.iteruno_mailcow_dkim.name == "dkim._domainkey.iteruno.com." &&
       sha256(replace(trim(one(powerdns_record.iteruno_mailcow_dkim.records), "\""), "\" \"", "")) == "390d07175f4c2e6a921cc89360f8deda46cbd6cd0a6b594b8089d224d1925f22"
     )
-    error_message = "Check the mail server public key and keep both relay records opt-in."
+    error_message = "Explicit rollback must keep the mail server public key and omit both relay records."
   }
 }
 

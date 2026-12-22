@@ -67,12 +67,12 @@ variable "dkim_zugbrief_com" {
 }
 
 variable "dkim_iteruno_com_selector" {
-  description = "Postmark DKIM selector for iteruno.com (the part before ._domainkey, e.g. 20261218000000pm)"
+  description = "Optional relay selector override. Omit both inputs to use the reviewed Iteruno selector and public key."
   type        = string
-  default     = ""
+  default     = null
 
   validation {
-    condition = var.dkim_iteruno_com_selector == "" || (
+    condition = var.dkim_iteruno_com_selector == null ? true : var.dkim_iteruno_com_selector == "" || (
       lower(var.dkim_iteruno_com_selector) != "dkim" &&
       can(regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$", var.dkim_iteruno_com_selector))
     )
@@ -83,15 +83,18 @@ variable "dkim_iteruno_com_selector" {
 variable "dkim_iteruno_com" {
   description = "Unquoted, single-line Postmark DKIM TXT value for iteruno.com (k=rsa;p=...)"
   type        = string
-  default     = ""
+  default     = null
 
   validation {
-    condition     = (var.dkim_iteruno_com_selector == "") == (var.dkim_iteruno_com == "")
-    error_message = "Supply the Iteruno relay DKIM selector and TXT value together or leave both empty."
+    condition = (
+      (var.dkim_iteruno_com_selector == null) == (var.dkim_iteruno_com == null) &&
+      (var.dkim_iteruno_com_selector == "") == (var.dkim_iteruno_com == "")
+    )
+    error_message = "Supply the relay selector and TXT together, omit both for the reviewed records or set both to empty strings to disable relay signing."
   }
 
   validation {
-    condition = var.dkim_iteruno_com == "" || (
+    condition = var.dkim_iteruno_com == null ? true : var.dkim_iteruno_com == "" || (
       can(regex("^[ -~]+$", var.dkim_iteruno_com)) &&
       !can(regex("[\"\\\\]", var.dkim_iteruno_com)) &&
       can(regex("(^|;) *p *= *[A-Za-z0-9+/]+={0,2} *(;|$)", var.dkim_iteruno_com))
@@ -101,7 +104,13 @@ variable "dkim_iteruno_com" {
 }
 
 variable "enable_iteruno_postmark_return_path" {
-  description = "Enable only after confirming pm-bounces.iteruno.com and the target in the relay account"
+  description = "Publish the domain-specific return path confirmed in the relay dashboard."
   type        = bool
-  default     = false
+  default     = true
+  nullable    = false
+
+  validation {
+    condition     = !var.enable_iteruno_postmark_return_path || var.dkim_iteruno_com != ""
+    error_message = "Disable the custom return path when disabling relay signing."
+  }
 }

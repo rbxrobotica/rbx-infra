@@ -15,7 +15,7 @@ Use this checklist to recover or provision a domain on the shared mail service. 
 1. Inspect existing objects first. Create only missing objects. The requested reference domain `zugbrief.com` was absent on 2026-12-18. The three active domains all used the limits above. See [inventory](../../bootstrap/ansible/group_vars/mail_servers.yml) and [ownership rules](../adr/ADR-0005-mail-provisioning-hybrid-iac-gui.md). Inventory records intent. The current role does not reconcile these objects automatically.
 2. Add the domain, then create the human mailbox in the administrative UI. Use the encrypted vault entry `rbx/mail/iteruno-info-password` directly in the password and confirmation fields. Do not include it in command arguments, transcripts or Git. Verify mailbox login over TLS before adding the exact alias. Verify the webmail login separately. Coordinate any required restart of the shared webmail service with its other users.
 3. Reuse the domain signing key if it exists. Generate a signing key on the mail server only when absent. Keep the private key inside the protected service and its encrypted backups. Restore it during disaster recovery or rotate with a new selector and DNS overlap. Publish only the public TXT value.
-4. Verify the sending domain with the outbound relay. The current relay is Postmark. Use its actual selector and public key for the optional relay inputs. Configure an aligned return path only with the relay's confirmed name and target. The apex SPF does not control a different envelope domain. Never replace the mail server selector with the relay selector.
+4. Verify the sending domain with the outbound relay. The current relay is Postmark. Confirm the relay selector and public key against the versioned DNS records. Configure an aligned return path only with the relay's confirmed name and target. The apex SPF does not control a different envelope domain. Never replace the mail server selector with the relay selector.
 
 ## Refresh the webmail domain list
 
@@ -50,6 +50,8 @@ The desired [domain records](../../infra/terraform/dns/spaceship_domains.tf) and
 | `iteruno.com` | MX | `10 mail.rbxsystems.ch.` |
 | `iteruno.com` | TXT | `v=spf1 mx include:spf.mtasv.net ~all` |
 | `dkim._domainkey.iteruno.com` | TXT | One RSA 2048 public key, split into DNS strings of 255 and 165 bytes |
+| `20261222202135pm._domainkey.iteruno.com` | TXT | Postmark public DKIM, one 224-byte string |
+| `pm-bounces.iteruno.com` | CNAME | `pm.mtasv.net.` |
 | `_dmarc.iteruno.com` | TXT | `v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1` |
 | `iteruno.com._report._dmarc.rbxsystems.ch` | TXT | `v=DMARC1` |
 
@@ -57,9 +59,12 @@ The desired [domain records](../../infra/terraform/dns/spaceship_domains.tf) and
 
 The relay must accept the sender before an external test can succeed. Confirm the account and sending domain in [Postmark's domain settings](https://postmarkapp.com/support/article/how-do-i-verify-a-domain). An SMTP 250 from the relay and a local Sent copy can precede an asynchronous rejection. Check the relay's delivery events and SMTP API errors for the exact recipient and time.
 
-* Set `dkim_iteruno_com_selector` and `dkim_iteruno_com` together. Use the label before `._domainkey` and the exact unquoted public TXT. Leave both empty while awaiting verification details. The optional selector cannot collide with `dkim`, even when the case differs.
-* The [custom return path](https://www.postmarkapp.com/support/article/910-how-do-i-add-a-custom-return-path) is disabled by default. Confirm the account expects `pm-bounces.iteruno.com.` pointing to `pm.mtasv.net.` and check that no records already exist at the owner name. Only then propose `enable_iteruno_postmark_return_path = true`. If the account specifies a different target, stop and revise this change.
-* Record the reviewed public values in the reproducible configuration before release. Omitting previously enabled inputs in a later plan could schedule a deletion. Reject any unexpected removal. Check both relay records on each server below and confirm verification in the relay dashboard after publication.
+The account listed only `rbxsystems.ch` before adding `iteruno.com` on 2026-12-22. The new domain showed both records as **inactive**. DNS ownership verification is pending. Its public values are now the versioned defaults. A clean checkout proposes both DKIM selectors and the [custom return path](https://www.postmarkapp.com/support/article/910-how-do-i-add-a-custom-return-path) without private variable files. Check the following before rollout.
+
+* Leave the three Iteruno relay inputs unset on both workstations. Explicit empty strings are different from omitted values. Check environment and local overrides privately. Stop if a planned record or public key differs from the dashboard.
+* Keep the existing MX and one apex SPF. Confirm that no record of any type occupies the new CNAME owner. Verify the TXT and CNAME externally before checking **Sender Signatures → iteruno.com → DNS Settings**. Require both statuses to be verified. Check that the existing sending domain retains its own verified status. Never send a verification link to a third party.
+* Change the selector and key together. The label `dkim` is reserved for the mail server. A rotation requires a reviewed overlap record for the old selector while messages are in flight. The override variables alone do not create this overlap.
+* For an approved retirement after the relay stops signing and processing queued bounces, set both `dkim_iteruno_com_selector` and `dkim_iteruno_com` to empty strings and `enable_iteruno_postmark_return_path` to false together. Review the resulting deletions first. Keep the server selector, alias, MX and mailbox intact.
 
 Run the [mock plan tests](../../infra/terraform/dns/tests/iteruno_mail.tftest.hcl) from a clean DNS directory with the locked provider installed, no credentials, no live state or variable files, and a disposable passphrase. All runs use the mock provider and target only the relevant records because the mock does not support unrelated imports.
 
@@ -72,9 +77,9 @@ TF_VAR_dns_state_passphrase="$(openssl rand -hex 32)" \
 
 Use the [encrypted DNS state workflow](DNS-STATE.md). Review the diff before merge and obtain explicit approval before changing production DNS. Generate a fresh plan in a private directory with locking enabled. Stop for any unrelated change or mismatched live answer.
 
-A direct read of the primary on 2026-12-18 showed a single active apex TXT, the original relay-only SPF at TTL 3600, with no comments or other entries. No selector under the domain or bounce record was configured.
+On 2026-12-22 at 20:25 UTC a read of the primary confirmed a single active apex TXT, the original relay-only SPF at TTL 3600, with no comments or disabled entries. The new DKIM names, bounce CNAME owner and report authorization name had no records, including disabled entries. Recheck immediately before publication.
 
-The 2026-12-18 scoped preview with provider 1.5.0 showed two new TXT sets **and a delete followed by create** for the existing apex TXT set. Do not execute this saved preview. A failure between operations could remove SPF. For a change without a deliberate gap, coordinate a single DNS writer, re-read the entire apex TXT set including disabled records and comments, and require the exact reviewed baseline. After approval, use one [authoritative RRset replacement](https://doc.powerdns.com/authoritative/http-api/zone.html) preserving all other values and TTL. Verify the primary immediately. Run a new locked plan with refresh against the reviewed configuration. Require the SPF replacement to disappear and only the approved additions to remain. Review and apply that new plan only within the approved scope. Confirm convergence with a fresh plan. Keep raw plans and state outside Git.
+The first scoped preview on 2026-12-18 with provider 1.5.0 proposed **a delete followed by create** for the existing apex TXT set. Reject any plan containing this replacement. A failure between operations could remove SPF. For a change without a deliberate gap, coordinate a single DNS writer, re-read the entire apex TXT set including disabled records and comments, and require the exact reviewed baseline. After approval, use one [authoritative RRset replacement](https://doc.powerdns.com/authoritative/http-api/zone.html) preserving all other values and TTL. Verify the primary immediately. Run a new locked plan with refresh against the reviewed configuration. After the SPF update expect exactly four additions covering the two DKIM TXT sets, the return-path CNAME and the external report authorization TXT. Require zero deletions or replacements, unchanged MX and DMARC, and matching key fingerprints. Review and apply the new plan only within the approved scope. Confirm convergence with a fresh plan. Keep raw plans and state outside Git.
 
 ## Acceptance and rollback
 
@@ -87,16 +92,26 @@ for server in ns1.rbxsystems.ch ns2.rbxsystems.ch 1.1.1.1 8.8.8.8; do
   dig @"$server" +short TXT iteruno.com
   dig @"$server" +short TXT _dmarc.iteruno.com
   dig @"$server" +short TXT iteruno.com._report._dmarc.rbxsystems.ch
-  dig @"$server" +short TXT dkim._domainkey.iteruno.com | python3 -c '
+  dig @"$server" +short CNAME pm-bounces.iteruno.com
+  for selector in dkim 20261222202135pm; do
+    dig @"$server" +short TXT "$selector._domainkey.iteruno.com" | python3 -c '
 import hashlib, shlex, sys
+expected = {
+    "dkim": "390d07175f4c2e6a921cc89360f8deda46cbd6cd0a6b594b8089d224d1925f22",
+    "20261222202135pm": "9421216640f6b14ecbc7a2493215e0d81d29d302c93c4b3f1bbf9635e4426822",
+}
 rows = sys.stdin.read().splitlines()
 if len(rows) != 1:
-    sys.exit("Expected a single DKIM answer")
-print(hashlib.sha256("".join(shlex.split(rows[0])).encode("ascii")).hexdigest())'
+    sys.exit("Expected a single DKIM answer for " + sys.argv[1])
+actual = hashlib.sha256("".join(shlex.split(rows[0])).encode("ascii")).hexdigest()
+if actual != expected[sys.argv[1]]:
+    sys.exit("Unexpected DKIM answer for " + sys.argv[1])
+print(sys.argv[1], actual)' "$selector" || exit 1
+  done
 done
 ```
 
-Check the relay selector and return path separately. Submit one uniquely titled message over authenticated SMTP to the designated external test inbox. Confirm the recipient's own Authentication-Results show SPF, DKIM and DMARC passing. Record the envelope domain, aligned signing domain, selector, UTC time and folder. Reply to the mailbox and test the alias independently. Confirm delivery via IMAP or webmail. Save sanitized results only. One inbox delivery does not guarantee future placement.
+The relay TXT must match SHA-256 `9421216640f6b14ecbc7a2493215e0d81d29d302c93c4b3f1bbf9635e4426822` over the exact unquoted ASCII string without a newline. Require one CNAME to `pm.mtasv.net.`. Submit one uniquely titled message over authenticated SMTP to the designated external test inbox. Confirm the recipient's own Authentication-Results show SPF, DKIM and DMARC passing. Record the envelope domain, aligned signing domain, selector, UTC time and folder. Reply to the mailbox and test the alias independently. Confirm delivery via IMAP or webmail. Save sanitized results only. One inbox delivery does not guarantee future placement.
 
 If validation fails, hold outbound use. Check relay authorization, signature alignment, queues and the two authoritative answers. For rollback, review a reverse diff and obtain approval. Restore the prior SPF `v=spf1 include:spf.mtasv.net ~all` with the same single-update procedure. Preserve other TXT values, the MX, DMARC policy, existing relay selectors and mailbox data. Keep the public signing key available for in-flight mail until signing has stopped and queued deliveries have cleared. Remove only new records that are no longer needed. Disable the alias or mailbox separately if approved. Export and verify the data before any deletion.
 
@@ -113,3 +128,9 @@ The service confirmed the active domain, default selector `dkim`, active 3,072 M
 | 21:55:23–21:55:29 | Gmail to the institutional mailbox | A single inbound message arrived in INBOX over TLS 1.3. The receiving service reported SPF, DKIM and DMARC pass for Gmail. This verifies inbound delivery only. |
 
 The internal message did not traverse the outbound relay or use a public DKIM lookup. The incoming Gmail results authenticate Gmail. Relay domain authorization, production DNS changes, webmail login and delivery from Iteruno to Gmail remain unverified. Keep reputation controls in place during testing.
+
+## Observations on 2026-12-22
+
+The account dashboard opened after an incognito login. The relay accepted the domain registration. Verification of the new selector and return path requires DNS publication. At 20:23 UTC, both authorities, Cloudflare and Google returned the existing MX, relay-only SPF and monitoring DMARC policy. All four returned NXDOMAIN for the four proposed additions. No production DNS change, webmail restart or outbound test was performed in this check.
+
+At 20:26 UTC, a full locked preview with the current main DNS configuration and this change showed four new records plus replacement of the apex SPF (five creates, one delete). No unrelated changes or drift appeared. The public key fingerprints matched both intended selectors. This preview fails the no-deletion requirement. Do not apply it.

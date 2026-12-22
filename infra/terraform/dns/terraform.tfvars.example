@@ -22,9 +22,6 @@ pdns_api_key = "REPLACE_WITH_PDNS_API_KEY"
 # dkim_rbx_ia_br        = "pm-xxxxxxxx.domainkey.postmarkapp.com."
 # dkim_zugbrief_com     = "pm-xxxxxxxx.domainkey.postmarkapp.com."
 
-# Iteruno uses TXT for relay DKIM. Use the exact selector and unquoted public
-# value together after domain setup. Never copy a private key here.
-# dkim_iteruno_com_selector = ""
-# dkim_iteruno_com          = ""
-# Set true only for confirmed pm-bounces.iteruno.com. -> pm.mtasv.net.
-# enable_iteruno_postmark_return_path = false
+# Iteruno defaults are versioned in spaceship_domains.tf and variables.tf.
+# Leave the selector, public TXT and return path overrides unset. Never place
+# a private signing key here. Review rotation or removal in ITERUNO-MAIL.md.

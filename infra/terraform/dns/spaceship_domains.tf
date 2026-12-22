@@ -172,19 +172,26 @@ resource "powerdns_record" "iteruno_mailcow_dkim" {
   ]
 }
 
-# Optional relay selector. Keep its state address independent of Mailcow.
+# Public records from the iteruno.com relay dashboard on 2026-12-22.
+# Keep these defaults in Git so a clean recovery needs no workstation tfvars.
+locals {
+  iteruno_relay_selector = var.dkim_iteruno_com_selector == null ? "20261222202135pm" : var.dkim_iteruno_com_selector
+  iteruno_relay_txt      = var.dkim_iteruno_com == null ? "k=rsa;p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDDJcTobr2SLhF73iLy2TrLSR9KkkHQm9IG2yiLxY2EUui3mTQrcDVV4Vdu5KjqLjqSKC85Td9BJ1ys3fh2b0NfmMiPq5XmnydY0oSNr0Dbv326LzAHeQ59UtaXWwbGua8DLDDBBeG4fcA8cbOJ1kCy5SbLAz/c6d5AbMByS8yK0QIDAQAB" : var.dkim_iteruno_com
+}
+
+# Preserve the existing relay resource address and the independent Mailcow key.
 resource "powerdns_record" "iteruno_dkim" {
-  count      = var.dkim_iteruno_com_selector != "" && var.dkim_iteruno_com != "" ? 1 : 0
+  count      = local.iteruno_relay_selector != "" && local.iteruno_relay_txt != "" ? 1 : 0
   depends_on = [powerdns_record.iteruno_mailcow_dkim]
 
   zone    = powerdns_zone.spaceship["iteruno.com"].name
-  name    = "${var.dkim_iteruno_com_selector}._domainkey.iteruno.com."
+  name    = "${local.iteruno_relay_selector}._domainkey.iteruno.com."
   type    = "TXT"
   ttl     = 3600
-  records = [join(" ", [for part in regexall(".{1,255}", var.dkim_iteruno_com) : jsonencode(part)])]
+  records = [join(" ", [for part in regexall(".{1,255}", local.iteruno_relay_txt) : jsonencode(part)])]
 }
 
-# Keep inactive until the relay account and a fresh DNS plan have been reviewed.
+# Bounce processing uses a separate owner name and leaves the apex MX intact.
 resource "powerdns_record" "iteruno_postmark_return_path" {
   count      = var.enable_iteruno_postmark_return_path ? 1 : 0
   depends_on = [powerdns_record.iteruno_dkim]
