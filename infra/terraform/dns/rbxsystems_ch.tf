@@ -172,6 +172,15 @@ resource "powerdns_record" "dmarc_crossdomain_merovelis" {
   records = ["\"v=DMARC1\""]
 }
 
+# Authorize aggregate reports from iteruno.com to the existing report mailbox.
+resource "powerdns_record" "dmarc_crossdomain_iteruno" {
+  zone    = powerdns_zone.rbxsystems_ch.name
+  name    = "iteruno.com._report._dmarc.rbxsystems.ch."
+  type    = "TXT"
+  ttl     = 3600
+  records = ["\"v=DMARC1\""]
+}
+
 # --- Internal tooling ---
 
 resource "powerdns_record" "grafana_rbxsystems_ch" {

@@ -126,11 +126,8 @@ resource "powerdns_record" "zugbrief_dkim" {
   records = [var.dkim_zugbrief_com]
 }
 
-# --- Email: iteruno.com, same path as zugbrief.com: shared Mailcow on lince,
-# outbound relayed through Postmark. The domain and its mailboxes must also
-# exist in Mailcow (GUI) and as a Postmark sender domain. Postmark publishes
-# DKIM as a TXT at <selector>._domainkey, so that record is created only once
-# both variables are set.
+# --- Email: iteruno.com. The shared mail server and the outbound relay
+# have independent DKIM selectors. See docs/runbooks/ITERUNO-MAIL.md.
 
 resource "powerdns_record" "iteruno_mx" {
   depends_on = [powerdns_record.iteruno_www]
@@ -149,7 +146,7 @@ resource "powerdns_record" "iteruno_spf" {
   name    = "iteruno.com."
   type    = "TXT"
   ttl     = 3600
-  records = ["\"v=spf1 include:spf.mtasv.net ~all\""]
+  records = ["\"v=spf1 mx include:spf.mtasv.net ~all\""]
 }
 
 resource "powerdns_record" "iteruno_dmarc" {
@@ -162,13 +159,46 @@ resource "powerdns_record" "iteruno_dmarc" {
   records = ["\"v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1\""]
 }
 
-resource "powerdns_record" "iteruno_dkim" {
-  count      = var.dkim_iteruno_com_selector != "" && var.dkim_iteruno_com != "" ? 1 : 0
+# One TXT RR, split into two DNS character-strings. Only public key material.
+resource "powerdns_record" "iteruno_mailcow_dkim" {
   depends_on = [powerdns_record.iteruno_dmarc]
 
+  zone = powerdns_zone.spaceship["iteruno.com"].name
+  name = "dkim._domainkey.iteruno.com."
+  type = "TXT"
+  ttl  = 3600
+  records = [
+    "\"v=DKIM1;k=rsa;t=s;s=email;p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtgr7FxmzNAYrmvGKDxBtnUCDTjpBcmGwUenE2u+FJOfPf4EsWfJ5Tm3zyX7X23Vcnrm8qfV1z2VoorZPt+jBDJvDI8Jp0/esNo2Ib13KiMeFRzAeJdK8CJ/0SKQxKz1hNTbIv6AeasFRbRSzUsUfRUqwjAS0EIrV+G7PXVljxUI7J/wMhjW30Ey\" \"LiE+8cvCYh/6ECQFL3+MCa+9HhAn8KVQHM9ZcHFwpr6butqv3HNRN6TXhwlRvme675RAL+i7pIhYhKsoeqVxw1iwJpLkkGzEz2u7s2Xpc/joAnSnHpXf9j2gwAkIfFlf9Nnld3WPcMcDfnpYNcty02vVgZQBgdQIDAQAB\"",
+  ]
+}
+
+# Public records from the iteruno.com relay dashboard on 2026-12-22.
+# Keep these defaults in Git so a clean recovery needs no workstation tfvars.
+locals {
+  iteruno_relay_selector = var.dkim_iteruno_com_selector == null ? "20261222202135pm" : var.dkim_iteruno_com_selector
+  iteruno_relay_txt      = var.dkim_iteruno_com == null ? "k=rsa;p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDDJcTobr2SLhF73iLy2TrLSR9KkkHQm9IG2yiLxY2EUui3mTQrcDVV4Vdu5KjqLjqSKC85Td9BJ1ys3fh2b0NfmMiPq5XmnydY0oSNr0Dbv326LzAHeQ59UtaXWwbGua8DLDDBBeG4fcA8cbOJ1kCy5SbLAz/c6d5AbMByS8yK0QIDAQAB" : var.dkim_iteruno_com
+}
+
+# Preserve the existing relay resource address and the independent Mailcow key.
+resource "powerdns_record" "iteruno_dkim" {
+  count      = local.iteruno_relay_selector != "" && local.iteruno_relay_txt != "" ? 1 : 0
+  depends_on = [powerdns_record.iteruno_mailcow_dkim]
+
   zone    = powerdns_zone.spaceship["iteruno.com"].name
-  name    = "${var.dkim_iteruno_com_selector}._domainkey.iteruno.com."
+  name    = "${local.iteruno_relay_selector}._domainkey.iteruno.com."
   type    = "TXT"
   ttl     = 3600
-  records = ["\"${var.dkim_iteruno_com}\""]
+  records = [join(" ", [for part in regexall(".{1,255}", local.iteruno_relay_txt) : jsonencode(part)])]
+}
+
+# Bounce processing uses a separate owner name and leaves the apex MX intact.
+resource "powerdns_record" "iteruno_postmark_return_path" {
+  count      = var.enable_iteruno_postmark_return_path ? 1 : 0
+  depends_on = [powerdns_record.iteruno_dkim]
+
+  zone    = powerdns_zone.spaceship["iteruno.com"].name
+  name    = "pm-bounces.iteruno.com."
+  type    = "CNAME"
+  ttl     = 3600
+  records = ["pm.mtasv.net."]
 }
