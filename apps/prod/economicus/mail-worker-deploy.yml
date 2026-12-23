@@ -1,0 +1,91 @@
+# economicus mail worker: the only process that reads and sends as
+# info@iteruno.com. Operation, rotation and rollback: rbxrobotica/economicus
+# docs/email.md. To stop all e-mail traffic, set replicas to 0; the inbox and
+# the queue stay in Postgres.
+#
+# The name label differs from "economicus" on purpose: the web Service selects
+# that label and would otherwise route browser traffic here.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: economicus-mail-worker
+  namespace: economicus
+  labels:
+    app.kubernetes.io/name: economicus-mail-worker
+    app.kubernetes.io/component: mail-worker
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: economicus-mail-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: economicus-mail-worker
+        app.kubernetes.io/component: mail-worker
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      automountServiceAccountToken: false
+      # Longer than one SMTP session (4 min), so a rollout never cuts a send.
+      terminationGracePeriodSeconds: 270
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mail-worker
+          image: ghcr.io/rbxrobotica/economicus
+          imagePullPolicy: IfNotPresent
+          args: ["mail-worker"]
+          ports:
+            - containerPort: 8080
+              name: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            # One key only: the worker does not need the rest of the Secret.
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: economicus-secrets
+                  key: DATABASE_URL
+            - name: ECONOMICUS_MAILBOXES
+              value: >-
+                [{"unit":"iteruno","address":"info@iteruno.com","name":"Iteruno",
+                "aliases":["leandro@iteruno.com"],
+                "password_file":"/run/secrets/email/iteruno-info-password",
+                "imap_host":"mail.rbxsystems.ch","smtp_host":"mail.rbxsystems.ch"}]
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            failureThreshold: 10
+          resources:
+            requests: {memory: 64Mi, cpu: 20m}
+            limits: {memory: 512Mi, cpu: 500m}
+          volumeMounts:
+            # No subPath: a rotated password must reach the running pod.
+            - name: email
+              mountPath: /run/secrets/email
+              readOnly: true
+      volumes:
+        - name: email
+          secret:
+            secretName: economicus-email-secrets
+            defaultMode: 0440

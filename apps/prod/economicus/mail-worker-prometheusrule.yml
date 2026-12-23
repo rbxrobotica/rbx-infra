@@ -1,0 +1,50 @@
+# Alerts for the mail worker. Labels carry the mailbox address only, never
+# message contents.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: economicus-mail-worker
+  namespace: economicus
+  labels:
+    release: kube-prometheus-stack
+    app.kubernetes.io/name: economicus-mail-worker
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  groups:
+    - name: economicus.mail
+      rules:
+        - alert: EconomicusMailWorkerDown
+          expr: |
+            kube_deployment_spec_replicas{namespace="economicus", deployment="economicus-mail-worker"} > 0
+            unless on(namespace, deployment)
+            kube_deployment_status_replicas_available{namespace="economicus", deployment="economicus-mail-worker"} > 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Economicus mail worker is down"
+            description: "No worker has been ready for 10 minutes. Mail stays safe in Mailcow, but nothing arrives in or leaves Economicus."
+        - alert: EconomicusMailLoginRefused
+          expr: increase(economicus_mail_auth_failures_total[30m]) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "Mail server refused the login of {{ $labels.mailbox }}"
+            description: "Check that the password in rbx-ia-br/economicus-email-secrets matches pass and Mailcow (economicus docs/email.md, rotation)."
+        - alert: EconomicusMailSyncStale
+          expr: economicus_mail_sync_age_seconds > 1800 or economicus_mail_sync_age_seconds < 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Inbox {{ $labels.mailbox }} is not being read"
+            description: "The last complete read is over 30 minutes old, or never happened."
+        - alert: EconomicusMailQueueStuck
+          expr: economicus_mail_outbox_oldest_seconds > 1800
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "E-mail waiting over 30 minutes to leave {{ $labels.mailbox }}"
+            description: "An authorised message is still queued. Check the SMTP state on the E-mail screen."
