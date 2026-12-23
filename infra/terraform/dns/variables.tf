@@ -60,8 +60,14 @@ variable "dkim_rbx_ia_br" {
   default     = ""
 }
 
+variable "dkim_zugbrief_com_selector" {
+  description = "Postmark DKIM selector for zugbrief.com, without ._domainkey (from Postmark)"
+  type        = string
+  default     = ""
+}
+
 variable "dkim_zugbrief_com" {
-  description = "DKIM CNAME target for zugbrief.com (from Postmark)"
+  description = "Postmark DKIM public key TXT value for zugbrief.com (k=rsa; p=...)"
   type        = string
   default     = ""
 }

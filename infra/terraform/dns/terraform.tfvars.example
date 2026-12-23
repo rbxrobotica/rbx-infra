@@ -20,7 +20,8 @@ pdns_api_key = "REPLACE_WITH_PDNS_API_KEY"
 # dkim_strategos_gr     = "pm-xxxxxxxx.domainkey.postmarkapp.com."
 # dkim_tx_strategos_gr  = "pm-xxxxxxxx.domainkey.postmarkapp.com."
 # dkim_rbx_ia_br        = "pm-xxxxxxxx.domainkey.postmarkapp.com."
-# dkim_zugbrief_com     = "pm-xxxxxxxx.domainkey.postmarkapp.com."
+# dkim_zugbrief_com_selector = "20261223000000pm"
+# dkim_zugbrief_com          = "k=rsa;p=MIGf..."
 
 # Iteruno defaults are versioned in spaceship_domains.tf and variables.tf.
 # Leave the selector, public TXT and return path overrides unset. Never place

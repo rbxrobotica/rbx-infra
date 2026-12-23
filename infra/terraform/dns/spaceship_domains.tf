@@ -115,15 +115,28 @@ resource "powerdns_record" "zugbrief_dmarc" {
   records = ["\"v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1\""]
 }
 
+# Postmark DKIM: a TXT at <selector>._domainkey, where Postmark picks the
+# selector (e.g. 20261223000000pm). Long keys are split into 255-byte strings.
 resource "powerdns_record" "zugbrief_dkim" {
-  count      = var.dkim_zugbrief_com != "" ? 1 : 0
+  count      = var.dkim_zugbrief_com_selector != "" && var.dkim_zugbrief_com != "" ? 1 : 0
   depends_on = [powerdns_record.zugbrief_dmarc]
 
   zone    = powerdns_zone.spaceship["zugbrief.com"].name
-  name    = "pm._domainkey.zugbrief.com."
+  name    = "${var.dkim_zugbrief_com_selector}._domainkey.zugbrief.com."
+  type    = "TXT"
+  ttl     = 3600
+  records = [join(" ", [for chunk in chunklist(split("", var.dkim_zugbrief_com), 255) : "\"${join("", chunk)}\""])]
+}
+
+# Postmark Return-Path, so bounces and SPF align with zugbrief.com.
+resource "powerdns_record" "pm_bounces_zugbrief_com" {
+  depends_on = [powerdns_record.zugbrief_dmarc]
+
+  zone    = powerdns_zone.spaceship["zugbrief.com"].name
+  name    = "pm-bounces.zugbrief.com."
   type    = "CNAME"
   ttl     = 3600
-  records = [var.dkim_zugbrief_com]
+  records = ["pm.mtasv.net."]
 }
 
 # --- Email: iteruno.com. The shared mail server and the outbound relay
