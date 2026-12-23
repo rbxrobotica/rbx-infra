@@ -22,4 +22,4 @@ images:
   # Promoted by economicus CI on each main build (sha-<commit>; fleet
   # standard, docs/infra/IMAGE-PROMOTION.md).
   - name: ghcr.io/rbxrobotica/economicus
-    newTag: sha-516f9e8ef9201443fdd982c8800324a37b907eab
+    newTag: sha-651ac96780ea90d9d53c4f8da4cde5156b2c3089
