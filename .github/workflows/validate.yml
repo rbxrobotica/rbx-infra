@@ -79,6 +79,11 @@ jobs:
       - name: Setup kubectl
         uses: azure/setup-kubectl@v4
 
+      - name: Test Economicus mail source and rendered access boundaries offline
+        run: |
+          python3 -B -m unittest discover -s scripts/tests -p 'test_stage_economicus_email_source.py' -v
+          python3 -B -m unittest discover -s scripts/tests -p 'test_economicus_mail_manifests.py' -v
+
       - name: Validate Kubernetes manifests
         run: |
           # Exclude archived manifests (not deployed) and skip HTTPRoute (Gateway
