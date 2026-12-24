@@ -16,6 +16,10 @@
       bootstrap/scripts/init-vault-from-pass.sh to populate
       postmark_server_token from pass.
 
+- name: Prepare the dedicated map before enabling its lookup
+  ansible.builtin.import_tasks: zugbrief.yml
+  when: mailcow_zugbrief_relay_enabled | bool
+
 - name: Render Postfix extra.cf (relay + myhostname)
   template:
     src: extra.cf.j2

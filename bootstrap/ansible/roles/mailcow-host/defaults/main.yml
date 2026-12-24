@@ -56,3 +56,6 @@ mailcow_relay_port: 587
 # bootstrap/scripts/init-vault-from-pass.sh
 mailcow_relay_user: "{{ postmark_server_token }}"
 mailcow_relay_pass: "{{ postmark_server_token }}"
+
+# Opt in only for the inventory that owns this sender domain.
+mailcow_zugbrief_relay_enabled: false
