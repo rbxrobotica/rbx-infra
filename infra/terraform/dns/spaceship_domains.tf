@@ -115,17 +115,21 @@ resource "powerdns_record" "zugbrief_dmarc" {
   records = ["\"v=DMARC1; p=none; rua=mailto:dmarc@rbxsystems.ch; fo=1\""]
 }
 
-# Postmark DKIM: a TXT at <selector>._domainkey, where Postmark picks the
-# selector (e.g. 20261223000000pm). Long keys are split into 255-byte strings.
+# Public relay verification record. See docs/runbooks/ZUGBRIEF-MAIL.md.
+locals {
+  zugbrief_relay_selector = var.dkim_zugbrief_com_selector == null ? "20261224020258pm" : var.dkim_zugbrief_com_selector
+  zugbrief_relay_txt      = var.dkim_zugbrief_com == null ? "k=rsa;p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCXs2YzHAttsrx8WSIijk8v9jT3/rXHnKwpdSsX7wbnraTH6j1o8qrXNUItE0KmkBJpy6xHtixPgSFMQNt//m+lgO1aF5DUv88d+Pg5UzFV3QxQwF97D986w4iW7IgquBiP3S8VktKBVur/hz8mxo5DslaYnQBBiFqArMxs5BW6vwIDAQAB" : var.dkim_zugbrief_com
+}
+
 resource "powerdns_record" "zugbrief_dkim" {
-  count      = var.dkim_zugbrief_com_selector != "" && var.dkim_zugbrief_com != "" ? 1 : 0
+  count      = local.zugbrief_relay_selector != "" && local.zugbrief_relay_txt != "" ? 1 : 0
   depends_on = [powerdns_record.zugbrief_dmarc]
 
   zone    = powerdns_zone.spaceship["zugbrief.com"].name
-  name    = "${var.dkim_zugbrief_com_selector}._domainkey.zugbrief.com."
+  name    = "${local.zugbrief_relay_selector}._domainkey.zugbrief.com."
   type    = "TXT"
   ttl     = 3600
-  records = [join(" ", [for chunk in chunklist(split("", var.dkim_zugbrief_com), 255) : "\"${join("", chunk)}\""])]
+  records = [join(" ", [for part in regexall(".{1,255}", local.zugbrief_relay_txt) : jsonencode(part)])]
 }
 
 # Postmark Return-Path, so bounces and SPF align with zugbrief.com.
