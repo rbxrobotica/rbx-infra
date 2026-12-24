@@ -4,7 +4,14 @@ myhostname = {{ mailcow_hostname }}
 # Outbound relay through Postmark — Option B per docs/PLAN-mail-self-hosted.md
 relayhost = [{{ mailcow_relay_host }}]:{{ mailcow_relay_port }}
 smtp_sasl_auth_enable = yes
+{% if mailcow_zugbrief_relay_enabled | bool %}
+{# A miss on the dedicated lookup must defer before the destination lookup. #}
+{% set sender = "pcre:{ { /@zugbrief[.]com\\z/ zugbrief.com } }" %}
+smtp_sender_dependent_authentication = yes
+smtp_sasl_password_maps = pipemap:{ {{ sender }}, hash:/opt/postfix/conf/zugbrief_sasl }, pipemap:{ {{ sender }}, fail:zugbrief }, hash:/opt/postfix/conf/sasl_passwd
+{% else %}
 smtp_sasl_password_maps = hash:/opt/postfix/conf/sasl_passwd
+{% endif %}
 smtp_sasl_security_options = noanonymous
 smtp_sasl_tls_security_options = noanonymous
 smtp_use_tls = yes

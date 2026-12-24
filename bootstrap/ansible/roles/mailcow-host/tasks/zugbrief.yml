@@ -1,0 +1,36 @@
+---
+- name: Require the dedicated relay to use the reviewed endpoint
+  ansible.builtin.assert:
+    that:
+      - mailcow_relay_host == 'smtp.postmarkapp.com'
+      - mailcow_relay_port | int == 587
+      - "'zugbrief.com' in mailcow_domains"
+
+- name: Refuse accidental reuse of the institutional credential
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.pipe', 'pass show rbx/postmark/zugbrief-server-token') != mailcow_relay_user
+      - lookup('ansible.builtin.pipe', 'pass show rbx/postmark/zugbrief-server-token') != mailcow_relay_pass
+  no_log: true
+
+- name: Check or install only the dedicated sender authentication database
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - exec
+      - -T
+      - postfix-mailcow
+      - /bin/sh
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path + '/files/zugbrief-sasl.sh') }}"
+      - zugbrief-sasl
+      - "{{ 'check' if ansible_check_mode else 'install' }}"
+    stdin: "{{ lookup('ansible.builtin.pipe', 'pass show rbx/postmark/zugbrief-server-token') }}"
+    chdir: "{{ mailcow_install_dir }}"
+  register: zugbrief_sasl
+  failed_when: zugbrief_sasl.rc != 0 or zugbrief_sasl.stdout not in (['current', 'pending'] if ansible_check_mode else ['current', 'installed'])
+  changed_when: zugbrief_sasl.stdout in ['pending', 'installed']
+  check_mode: false
+  no_log: true
+  diff: false
