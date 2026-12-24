@@ -1912,6 +1912,8 @@
 # Only needs ghcr-pull-secret here. The app secret (economicus-secrets) lives in
 # rbx-ia-br and is synced via ExternalSecret; the operator creates it there from
 # pass entries under rbx/economicus/ (keys in apps/prod/economicus/externalsecret.yml).
+# The mail worker's economicus-email-secrets works the same way, from pass
+# rbx/mail/iteruno-info-password (apps/prod/economicus/mail-worker-externalsecret.yml).
 # ---------------------------------------------------------------------------
 
 - name: Ensure economicus namespace exists

@@ -13,6 +13,9 @@ resources:
   - db-migrate-job.yml
   - deploy.yml
   - svc.yml
+  - mail-worker-externalsecret.yml
+  - mail-worker-deploy.yml
+  - mail-worker-prometheusrule.yml
 labels:
   - pairs:
       app.kubernetes.io/part-of: economicus
