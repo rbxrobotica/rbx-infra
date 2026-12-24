@@ -61,15 +61,40 @@ variable "dkim_rbx_ia_br" {
 }
 
 variable "dkim_zugbrief_com_selector" {
-  description = "Postmark DKIM selector for zugbrief.com, without ._domainkey (from Postmark)"
+  description = "Optional relay selector override. Omit both inputs to use the reviewed Zugbrief selector and public key."
   type        = string
-  default     = ""
+  default     = null
+
+  validation {
+    condition = var.dkim_zugbrief_com_selector == null ? true : var.dkim_zugbrief_com_selector == "" || (
+      lower(var.dkim_zugbrief_com_selector) != "dkim" &&
+      can(regex("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$", var.dkim_zugbrief_com_selector))
+    )
+    error_message = "Use the relay's DNS label. The dkim selector is reserved for the mail server."
+  }
 }
 
 variable "dkim_zugbrief_com" {
-  description = "Postmark DKIM public key TXT value for zugbrief.com (k=rsa; p=...)"
+  description = "Unquoted, single-line Postmark DKIM TXT value for zugbrief.com (k=rsa;p=...)"
   type        = string
-  default     = ""
+  default     = null
+
+  validation {
+    condition = (
+      (var.dkim_zugbrief_com_selector == null) == (var.dkim_zugbrief_com == null) &&
+      (var.dkim_zugbrief_com_selector == "") == (var.dkim_zugbrief_com == "")
+    )
+    error_message = "Supply the relay selector and TXT together, omit both for the reviewed records or set both to empty strings to remove this DNS record."
+  }
+
+  validation {
+    condition = var.dkim_zugbrief_com == null ? true : var.dkim_zugbrief_com == "" || (
+      can(regex("^[ -~]+$", var.dkim_zugbrief_com)) &&
+      !can(regex("[\"\\\\]", var.dkim_zugbrief_com)) &&
+      can(regex("(^|;) *p *= *[A-Za-z0-9+/]+={0,2} *(;|$)", var.dkim_zugbrief_com))
+    )
+    error_message = "Paste the unquoted DKIM TXT on one ASCII line with a non-empty public key (p=)."
+  }
 }
 
 variable "dkim_iteruno_com_selector" {
