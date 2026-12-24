@@ -1,0 +1,30 @@
+---
+# Public site of the permanent Iteruno survey. Same image and Service as iteruno.com: the
+# image's nginx picks the page by host name, so the image must already include the survey page.
+# An older image would answer this host with the iteruno.com home page.
+# Separate Ingress and certificate, so a pending HTTP-01 challenge here cannot affect iteruno-tls.
+# The challenge completes only after pesquisa.iteruno.com resolves to the cluster ingress
+# (powerdns_record.iteruno_pesquisa in infra/terraform/dns/spaceship_domains.tf).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: iteruno-pesquisa
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    traefik.ingress.kubernetes.io/router.middlewares: websites-iteruno-https@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [pesquisa.iteruno.com]
+      secretName: iteruno-pesquisa-tls
+  rules:
+    - host: pesquisa.iteruno.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: iteruno
+                port:
+                  name: http
