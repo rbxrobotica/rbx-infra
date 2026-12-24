@@ -70,6 +70,18 @@ resource "powerdns_record" "iteruno_www" {
   records = ["iteruno.com."]
 }
 
+# Public site of the permanent Iteruno survey, served by the iteruno pods
+# (apps/prod/iteruno/ingress-pesquisa.yml).
+resource "powerdns_record" "iteruno_pesquisa" {
+  depends_on = [powerdns_record.iteruno_www]
+
+  zone    = powerdns_zone.spaceship["iteruno.com"].name
+  name    = "pesquisa.iteruno.com."
+  type    = "CNAME"
+  ttl     = 300
+  records = ["iteruno.com."]
+}
+
 resource "powerdns_record" "zugbrief_www" {
   depends_on = [powerdns_record.spaceship_parking_a]
 
