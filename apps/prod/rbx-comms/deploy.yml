@@ -18,6 +18,8 @@ spec:
         app.kubernetes.io/name: rbx-comms
         app.kubernetes.io/component: api
       annotations:
+        # Advance only after the contact Secret has converged. See ZUGBRIEF-MAIL.md.
+        rbxsystems.ch/contact-route-revision: "1"
         prometheus.io/scrape: "true"
         prometheus.io/path: /metrics
         prometheus.io/port: "8080"
