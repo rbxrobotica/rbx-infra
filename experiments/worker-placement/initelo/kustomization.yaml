@@ -1,0 +1,13 @@
+---
+# Offline review overlay. Do not point an Application at this directory.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../apps/prod/initelo
+patches:
+  - path: placement.yaml
+    target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: ^initelo$
