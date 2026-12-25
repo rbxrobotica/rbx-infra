@@ -28,6 +28,10 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
+        # Mirrors ROBSON_VENUE in robsond-config.yml. The daemon reads the
+        # ConfigMap only at start, so this is what makes a venue change
+        # recreate the pod.
+        robson.rbx.io/venue: "binance_spot"
     spec:
       serviceAccountName: robsond
       # Capacity-checked recovery host; keep one runtime and Recreate strategy.
