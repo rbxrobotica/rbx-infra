@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - access.yaml
+  - bridge.yaml
+  - policy-server.yaml
+configMapGenerator:
+  - name: mint-deepseek-code
+    namespace: llm-gateway
+    files: [gateway.py]
+  - name: mint-desktop-policy
+    namespace: thalamus
+    files: [policy.json]

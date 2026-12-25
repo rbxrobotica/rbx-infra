@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mint-deepseek
+  namespace: llm-gateway
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: mint-deepseek}
+  template:
+    metadata:
+      labels: {app: mint-deepseek}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: bridge
+          image: docker.io/library/python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+          command: ["/usr/local/bin/python", "-I", "-B", "/opt/mint/gateway.py"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          ports:
+            - {name: desktop, containerPort: 18192}
+            - {name: callback, containerPort: 4000}
+          volumeMounts:
+            - {name: code, mountPath: /opt/mint, readOnly: true}
+            - {name: private, mountPath: /run/mint, readOnly: true}
+          resources:
+            requests: {cpu: 15m, memory: 32Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          readinessProbe:
+            tcpSocket: {port: callback}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: desktop}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+      volumes:
+        - name: code
+          configMap: {name: mint-deepseek-code}
+        - name: private
+          secret:
+            secretName: mint-desktop
+            defaultMode: 288
+            items:
+              - {key: deepseek, path: deepseek}
+              - {key: client, path: client}
+---
+# No Service for the desktop listener. It is used via a private port forward.
+apiVersion: v1
+kind: Service
+metadata:
+  name: mint-callback
+  namespace: llm-gateway
+spec:
+  type: ClusterIP
+  selector: {app: mint-deepseek}
+  ports:
+    - {name: http, port: 4000, targetPort: callback}

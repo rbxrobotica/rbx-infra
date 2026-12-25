@@ -1,0 +1,19 @@
+{
+  "listen": "0.0.0.0:8080",
+  "policies": [{
+    "id": "mint-desktop-deepseek",
+    "tenant": "rbx",
+    "product": "mint-desktop",
+    "workflow": "coding",
+    "permitted_backends": [
+      {"id":"deepseek-flash","backend_type":"Model"},
+      {"id":"deepseek-v4-pro","backend_type":"Model"}
+    ],
+    "max_tokens": 1048576,
+    "max_latency_ms": 225000,
+    "context_grants": [],
+    "redaction_rules": [],
+    "audit_required": true,
+    "risk_threshold": "High"
+  }]
+}

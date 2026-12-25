@@ -1,0 +1,66 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mint-policy
+  namespace: thalamus
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: mint-policy}
+  template:
+    metadata:
+      labels: {app: mint-policy}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - {name: ghcr-pull-secret}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: thalamus
+          # Immutable digest of the existing RBX Thalamus release sha-bc7ca57.
+          image: ghcr.io/rbxrobotica/thalamus-core@sha256:47a7ced4057ce2751da53cf5e6a1132976b2fb4657e4b68f99f618a407f98070
+          args: ["/etc/thalamus/policy.json"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          env:
+            - name: THALAMUS_DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: thalamus-db, key: database-url}
+            - {name: THALAMUS_DURABLE_AUDIT, value: "on"}
+            - {name: LITELLM_ENDPOINT, value: "http://mint-callback.llm-gateway.svc.cluster.local:4000"}
+            - {name: THALAMUS_RBX_API, value: "off"}
+          ports:
+            - {name: http, containerPort: 8080}
+          resources:
+            requests: {cpu: 30m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          volumeMounts:
+            - {name: policy, mountPath: /etc/thalamus, readOnly: true}
+      volumes:
+        - name: policy
+          configMap: {name: mint-desktop-policy}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mint-policy
+  namespace: thalamus
+spec:
+  type: ClusterIP
+  selector: {app: mint-policy}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
