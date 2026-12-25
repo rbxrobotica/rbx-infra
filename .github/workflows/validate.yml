@@ -33,6 +33,9 @@ jobs:
       - name: Test Headscale observations and candidate preparation with isolated fixtures
         run: python3 -B -m unittest discover -s scripts/tests -p 'test_headscale_*.py' -v
 
+      - name: Test development PostgreSQL probe cadence and namespace isolation
+        run: python3 -B -m unittest discover -s scripts/tests -p 'test_dev_sandbox_probes.py' -v
+
       - name: Test bounded Headscale inventory with required YAML parser
         run: |
           python3 -B -c 'import yaml'

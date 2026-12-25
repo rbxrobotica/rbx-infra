@@ -131,9 +131,10 @@ spec:
             - -d
             - robson_v2
           initialDelaySeconds: 5
-          periodSeconds: 3
+          # Keep a 30s nominal readiness budget with fewer exec calls.
+          periodSeconds: 10
           timeoutSeconds: 3
-          failureThreshold: 10
+          failureThreshold: 3
         livenessProbe:
           exec:
             command:
