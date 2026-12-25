@@ -1,4 +1,7 @@
 ---
+# A physical host move of an existing VPS does not require this playbook.
+# Follow docs/runbooks/K3S-PROVIDER-RELOCATION.md for read-only checks.
+
 # Phase 1: Harden all nodes
 # agent_workbench (corbetti) is excluded: it is registered in the inventory
 # but not yet managed by this playbook. Its baseline (hardening, runner,
