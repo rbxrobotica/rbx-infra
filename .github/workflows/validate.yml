@@ -79,6 +79,11 @@ jobs:
       - name: Setup kubectl
         uses: azure/setup-kubectl@v4
 
+      - name: Validate suspended worker probe and synthetic IRC recovery offline
+        run: |
+          python3 -IB experiments/bengal-rbxnet/test_offline.py -v
+          python3 -IB experiments/bengal-rbxnet/synthetic_drill.py
+
       - name: Test Economicus mail source and rendered access boundaries offline
         run: |
           python3 -B -m unittest discover -s scripts/tests -p 'test_stage_economicus_email_source.py' -v

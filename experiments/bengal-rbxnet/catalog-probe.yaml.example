@@ -1,0 +1,113 @@
+---
+# Review only. Require policy enforcement before separately authorizing any run.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bengal-pull-check
+  namespace: rbx-catalog
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bengal-pull-check
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rbx-catalog-console
+      ports:
+        - {protocol: TCP, port: 3000}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bengal-pull-check
+  namespace: rbx-catalog
+spec:
+  suspend: true
+  parallelism: 1
+  completions: 1
+  activeDeadlineSeconds: 120
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bengal-pull-check
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      hostNetwork: false
+      dnsPolicy: ClusterFirst
+      nodeSelector:
+        kubernetes.io/hostname: bengal
+        kubernetes.io/arch: amd64
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: workload
+                    operator: NotIn
+                    values: [analytics]
+      tolerations:
+        - key: rbx.io/os-pilot
+          operator: Equal
+          value: ubuntu-2604
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      containers:
+        - name: read-only-probe
+          image: ghcr.io/rbxrobotica/rbx-catalog-console@sha256:19a7715563806653d326b98dd4b639cbfd837cf27cb5741955bcc53e0c97cc1f
+          imagePullPolicy: Always
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          command: ["node", "-e"]
+          args:
+            - |
+              const http = require("node:http");
+              const dns = require("node:dns").promises;
+              const host = "rbx-catalog-console.rbx-catalog.svc.cluster.local";
+              const fail = () => { console.error("probe failed"); process.exit(1); };
+              const deadline = setTimeout(fail, 12000);
+              dns.resolve4(host).then(addresses => {
+                if (addresses.length !== 1) return fail();
+                const req = http.get({hostname: addresses[0], port: 80, path: "/",
+                  headers: {Host: "catalog.rbx.ia.br"}, agent: false}, res => {
+                  if (res.statusCode !== 200) return fail();
+                  res.on("error", fail);
+                  res.on("aborted", fail);
+                  res.on("end", () => {
+                    if (!res.complete) return fail();
+                    clearTimeout(deadline);
+                    console.log("DNS OK, console HTTP 200");
+                  });
+                  res.resume();
+                });
+                req.on("error", fail);
+              }).catch(fail);
