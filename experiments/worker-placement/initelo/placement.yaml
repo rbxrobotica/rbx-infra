@@ -1,0 +1,45 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: initelo
+spec:
+  minReadySeconds: 30
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    spec:
+      automountServiceAccountToken: false
+      tolerations:
+        - key: rbx.io/os-pilot
+          operator: Equal
+          value: ubuntu-2604
+          effect: NoSchedule
+        - key: rbx.io/worker-pilot
+          operator: Equal
+          value: corbetti
+          effect: NoSchedule
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [bengal, corbetti]
+                  - key: rbx.io.node-restriction.kubernetes.io/public-web
+                    operator: In
+                    values: ["approved"]
+                  - key: workload
+                    operator: NotIn
+                    values: [analytics]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: initelo
+              matchLabelKeys: [pod-template-hash]
+              topologyKey: kubernetes.io/hostname

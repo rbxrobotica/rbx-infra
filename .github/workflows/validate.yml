@@ -144,6 +144,9 @@ jobs:
           kubectl kustomize apps/prod/rbx-briefing-btc-sandbox >/dev/null
           kubectl kustomize apps/prod/robson >/dev/null
 
+      - name: Test offline worker placement previews
+        run: python3 -B -m unittest discover -s scripts/tests -p 'test_worker_placement.py' -v
+
       - name: Validate inert sandbox buyer identity contract locally
         run: python3 scripts/validate-satwake-sandbox-identity.py
 

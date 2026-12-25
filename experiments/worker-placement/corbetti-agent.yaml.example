@@ -1,0 +1,5 @@
+# Proposed fragment for the first registration of a clean agent.
+# Never install this on the current workbench or place a token in this file.
+node-name: corbetti
+node-taint:
+  - "rbx.io/worker-pilot=corbetti:NoSchedule"
