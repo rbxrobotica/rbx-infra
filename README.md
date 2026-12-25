@@ -118,6 +118,10 @@ transition alias. Product domains remain the public brand surfaces.
 
 ### Bootstrap New Cluster
 
+For an existing VPS moved between physical hosts, use the
+[provider relocation checks](docs/runbooks/K3S-PROVIDER-RELOCATION.md) instead.
+Keep the existing cluster and its trust anchors intact.
+
 ```bash
 # 1. Install ArgoCD
 kubectl apply -k platform/argocd

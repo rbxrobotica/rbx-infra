@@ -3,6 +3,9 @@
 > **STATUS: COMPLETED 2026-06-24** — migration executed successfully; Ansible codified in PR #59.
 > See [Execution Notes](#execution-notes-2026-06-24) below for actual outcomes and corrections.
 
+For a provider moving an existing VPS between hosts, stop here and follow
+[K3s provider relocation](K3S-PROVIDER-RELOCATION.md). That operation preserves the datastore.
+
 **Audience:** RBX operators executing the control-plane HA migration.
 **Prerequisites:** root SSH to all nodes (key-based); `KUBECONFIG=~/.kube/config-rbx`; ArgoCD admin; `pass` access; an offsite backup target (rsync.net Zurich, ADR-0004).
 **Origin:** Action item P1 from `docs/incidents/INCIDENT-2026-06-22-KINE-BLOAT.md`.
