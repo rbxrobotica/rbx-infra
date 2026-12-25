@@ -44,6 +44,9 @@ spec:
               value: "https://auth.merovelis.com"
             - name: ECONOMICUS_PUBLIC_URL
               value: "https://economicus.merovelis.com"
+            # Public survey sites whose form may post to /inscricao (host=unit).
+            - name: ECONOMICUS_SURVEY_HOSTS
+              value: "pesquisa.iteruno.com=iteruno"
           envFrom:
             - secretRef:
                 name: economicus-secrets
