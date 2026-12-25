@@ -40,3 +40,29 @@ spec:
           port: 80
   tls:
     secretName: economicus-tls
+---
+# Form of the public survey site: only POST pesquisa.iteruno.com/inscricao
+# reaches Economicus; the rest of that host is served by the iteruno app
+# (apps/prod/iteruno/ingress-pesquisa.yml), which also owns the certificate.
+# `tls: {}` lets Traefik pick that certificate by SNI. The app answers this
+# path only for the hosts in ECONOMICUS_SURVEY_HOSTS (deploy.yml).
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: survey-signup
+  namespace: economicus
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`pesquisa.iteruno.com`) && Path(`/inscricao`) && Method(`POST`)
+      kind: Rule
+      # Above the catch-all rule that Traefik derives from the iteruno Ingress.
+      priority: 1000
+      middlewares:
+        - name: survey-signup-ratelimit
+          namespace: economicus
+      services:
+        - name: economicus
+          port: 80
+  tls: {}

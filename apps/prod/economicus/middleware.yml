@@ -7,3 +7,18 @@ spec:
   redirectScheme:
     scheme: https
     permanent: true
+---
+# Public survey form. No sourceCriterion: the remote address is the client in
+# this topology (see apps/prod/rbx-comms/middleware.yml, comms-contact-ratelimit).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: survey-signup-ratelimit
+  namespace: economicus
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  rateLimit:
+    average: 5
+    period: 1m
+    burst: 10
