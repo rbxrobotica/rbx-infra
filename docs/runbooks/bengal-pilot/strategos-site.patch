@@ -1,0 +1,50 @@
+--- a/apps/prod/strategos/strategos-site-deploy.yml
++++ b/apps/prod/strategos/strategos-site-deploy.yml
+@@ -11,4 +11,10 @@
+ spec:
+   replicas: 2
++  minReadySeconds: 30
++  strategy:
++    type: RollingUpdate
++    rollingUpdate:
++      maxSurge: 1
++      maxUnavailable: 0
+   selector:
+     matchLabels:
+@@ -20,4 +26,36 @@
+         app.kubernetes.io/component: frontend
+     spec:
++      # ADR-0010. Keep the pilot tainted and opt in only this stateless app.
++      tolerations:
++        - key: rbx.io/os-pilot
++          operator: Equal
++          value: ubuntu-2604
++          effect: NoSchedule
++      affinity:
++        nodeAffinity:
++          requiredDuringSchedulingIgnoredDuringExecution:
++            nodeSelectorTerms:
++              - matchExpressions:
++                  - key: kubernetes.io/hostname
++                    operator: In
++                    values: [bengal, altaica]
++          preferredDuringSchedulingIgnoredDuringExecution:
++            - weight: 100
++              preference:
++                matchExpressions:
++                  - key: kubernetes.io/hostname
++                    operator: In
++                    values: [bengal]
++      topologySpreadConstraints:
++        - maxSkew: 1
++          topologyKey: kubernetes.io/hostname
++          whenUnsatisfiable: DoNotSchedule
++          nodeAffinityPolicy: Honor
++          nodeTaintsPolicy: Honor
++          # Count the new revision independently of both old pods on Altaica.
++          matchLabelKeys: [pod-template-hash]
++          labelSelector:
++            matchLabels:
++              app.kubernetes.io/name: strategos-site
+       imagePullSecrets:
+         - name: ghcr-pull-secret

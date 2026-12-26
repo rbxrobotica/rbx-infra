@@ -147,6 +147,9 @@ jobs:
           kubectl kustomize apps/prod/rbx-briefing-btc-sandbox >/dev/null
           kubectl kustomize apps/prod/robson >/dev/null
 
+      - name: Check the stateless Bengal pilot on rendered resources
+        run: python3 -B scripts/validate-bengal-pilot.py
+
       - name: Validate inert sandbox buyer identity contract locally
         run: python3 scripts/validate-satwake-sandbox-identity.py
 
