@@ -1,5 +1,14 @@
 # Decision-to-Action Bridge: Flight Deck, Public Presence, Maestro and Corbetti
 
+> **2026-12-03 operator decision:** the Corbetti agent laboratory is retired.
+> References below to applying its workbench role describe the historical
+> September rollout, not instructions to reactivate that laboratory. The
+> shared FlightDeck/Maestro owner is preparing a worker-agnostic, per-mission
+> Job pilot; infrastructure owns RBXNet migration and worker qualification.
+> Start with [Maestro admission recovery](MAESTRO-ADMISSION-RECOVERY.md).
+> The existing admission, activation, fencing and result contracts remain in
+> force. A local synthetic proof is not an executed Kubernetes pilot.
+
 **Owner:** rbx-infra (GitOps), with rbx-flightdeck, rbx-public-presence and
 rbx-maestro.
 
