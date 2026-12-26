@@ -231,6 +231,14 @@ spec:
           enabled: true
 
         prometheus-node-exporter:
+          extraArgs:
+            - --collector.textfile.directory=/rbx-etcd-textfiles
+          extraHostVolumeMounts:
+            - name: rbx-etcd-textfiles
+              hostPath: /var/lib/rbx-etcd-textfiles
+              mountPath: /rbx-etcd-textfiles
+              type: DirectoryOrCreate
+              readOnly: true
           resources:
             requests:
               cpu: 10m
@@ -253,6 +261,76 @@ spec:
               memory: 64Mi
 
         additionalPrometheusRulesMap:
+          rbx-etcd-native-observation:
+            groups:
+              - name: rbx.etcd.native-observation
+                rules:
+                  - record: rbx:etcd_local_probe_current:success
+                    expr: |
+                      (rbx_etcd_local_probe_success{job="node-exporter"} == 1)
+                      and on (instance) (time() - rbx_etcd_local_probe_timestamp_seconds{job="node-exporter"} < 150)
+                      and on (instance) (time() - rbx_etcd_local_probe_timestamp_seconds{job="node-exporter"} >= 0)
+                  - record: rbx:etcd_local_wal_fsync_seconds:mean5m
+                    expr: |
+                      (rate(rbx_etcd_local_disk_wal_fsync_duration_seconds_sum{job="node-exporter"}[5m])
+                      / (rate(rbx_etcd_local_disk_wal_fsync_duration_seconds_count{job="node-exporter"}[5m]) > 0))
+                      and rbx_etcd_local_disk_wal_fsync_duration_seconds_sum{job="node-exporter"}
+                      and rbx_etcd_local_disk_wal_fsync_duration_seconds_count{job="node-exporter"}
+                      and on (instance) rbx:etcd_local_probe_current:success
+                  - record: rbx:etcd_local_backend_commit_seconds:mean5m
+                    expr: |
+                      (rate(rbx_etcd_local_disk_backend_commit_duration_seconds_sum{job="node-exporter"}[5m])
+                      / (rate(rbx_etcd_local_disk_backend_commit_duration_seconds_count{job="node-exporter"}[5m]) > 0))
+                      and rbx_etcd_local_disk_backend_commit_duration_seconds_sum{job="node-exporter"}
+                      and rbx_etcd_local_disk_backend_commit_duration_seconds_count{job="node-exporter"}
+                      and on (instance) rbx:etcd_local_probe_current:success
+                  - record: rbx:etcd_local_peer_rtt_seconds:mean5m
+                    expr: |
+                      (rate(rbx_etcd_local_network_peer_round_trip_time_seconds_sum{job="node-exporter"}[5m])
+                      / (rate(rbx_etcd_local_network_peer_round_trip_time_seconds_count{job="node-exporter"}[5m]) > 0))
+                      and rbx_etcd_local_network_peer_round_trip_time_seconds_sum{job="node-exporter"}
+                      and rbx_etcd_local_network_peer_round_trip_time_seconds_count{job="node-exporter"}
+                      and on (instance) rbx:etcd_local_probe_current:success
+                  - alert: RBXEtcdNativeCoverageLow
+                    expr: (sum(max by (instance) (rbx:etcd_local_probe_current:success)) or vector(0)) < 3
+                    for: 2m
+                    labels:
+                      severity: critical
+                      rbx_workstream: infra
+                    annotations:
+                      summary: Fewer than three fresh native etcd observations
+                      description: Check local probe failures, CPU and I/O pressure before control-plane changes.
+                  - alert: RBXEtcdNativeProbeFailed
+                    expr: min_over_time(rbx_etcd_local_probe_success{job="node-exporter"}[15m]) < 1
+                    for: 1m
+                    labels:
+                      severity: warning
+                      rbx_workstream: infra
+                    annotations:
+                      summary: Native etcd observation failed on {{ $labels.instance }}
+                      description: Inspect local endpoint timing even if successful scrapes have since resumed.
+                  - alert: RBXEtcdNativePeerNoLeader
+                    expr: |
+                      (rbx_etcd_local_has_leader{job="node-exporter"} == 0)
+                      and on (instance) rbx:etcd_local_probe_current:success
+                    for: 1m
+                    labels:
+                      severity: critical
+                      rbx_workstream: infra
+                    annotations:
+                      summary: Native etcd on {{ $labels.instance }} reports no leader
+                      description: Check quorum and the three peer metrics before considering maintenance.
+                  - alert: RBXEtcdPeerCPUContention
+                    expr: |
+                      (rate(node_pressure_cpu_waiting_seconds_total{job="node-exporter"}[5m]) > 0.75)
+                      and on (instance) rbx_etcd_local_probe_timestamp_seconds{job="node-exporter"}
+                    for: 5m
+                    labels:
+                      severity: warning
+                      rbx_workstream: infra
+                    annotations:
+                      summary: Sustained CPU contention on etcd peer {{ $labels.instance }}
+                      description: Attribute host and runtime CPU time before relocating a workload or changing reservations.
           rbx-p1b-core:
             groups:
               - name: rbx.p1b.core
