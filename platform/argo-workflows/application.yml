@@ -36,6 +36,15 @@ spec:
         controller:
           extraArgs:
             - --managed-namespace=agent-missions
+          # Scoped CPU relief canary on the opt-in OS pilot (ADR-0010).
+          nodeSelector:
+            kubernetes.io/os: linux
+            kubernetes.io/hostname: bengal
+          tolerations:
+            - key: rbx.io/os-pilot
+              operator: Equal
+              value: ubuntu-2604
+              effect: NoSchedule
           # No ClusterWorkflowTemplates: keeps the install free of a
           # controller ClusterRoleBinding (ADR-0008 §4).
           clusterWorkflowTemplates:
