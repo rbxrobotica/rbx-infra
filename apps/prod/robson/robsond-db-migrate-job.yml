@@ -46,12 +46,18 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
       restartPolicy: OnFailure
-      # Temporary rollout recovery (2026-11-29): altaica cannot fit this
-      # hook's requests. See the dated qualification record for tiger's
-      # capacity, network checks and remaining admission gates before sync.
-      # Keep the image, requests, limits and SQLx safeguards unchanged.
+      # Temporary rollout recovery (2026-12-28): neither altaica nor tiger
+      # can fit this hook's requests. Run it on sumatrae, where the daemon
+      # already runs against the same database. The source and target
+      # releases carry identical migrations, so this run applies none.
+      # Requalify the placement before a release that adds migrations.
       nodeSelector:
-        kubernetes.io/hostname: tiger
+        kubernetes.io/hostname: sumatrae
+      tolerations:
+      - key: rbx.io/maintenance
+        operator: Equal
+        value: stabilization
+        effect: NoSchedule
 
       containers:
       - name: db-migrate
