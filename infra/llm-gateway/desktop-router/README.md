@@ -1,0 +1,44 @@
+# Desktop router pilot
+
+Phase 1 keeps the existing Mint token and Cauê ZITADEL paths, with a single
+advertised `thalamus-auto` Responses alias. The bridge accepts the existing
+explicit `deepseek-flash` alias during migration, while Pro is rejected. The
+policy callback authorizes and audits every actual model attempt, including a
+fallback; opaque continuation context is never sent to a different provider.
+
+The two baseline files are the private desktop bridge sources installed on
+29 December 2026 before this change. `render.py` produces the single-file
+ConfigMap payload while preserving platform-specific authorization, listeners
+and callback bindings. Run `python3 -B -m unittest -v test_router` and render
+both profiles before deployment. Changes to a snapshot must be reviewed against
+its live ConfigMap and deployment. Rollback is restoring the previous source
+and policy ConfigMaps and restarting the respective deployments.
+
+| Request | Initial candidate order |
+|---|---|
+| Engineering/general | DeepSeek, then Luna |
+| Bounded task with correlation | Luna, then DeepSeek |
+| Recognized continued conversation | Pinned actual provider |
+| Unknown auto continuation | Typed refusal; start a new task |
+
+`/run/mint/deepseek` and `/run/mint/openai` are the respective cluster-mounted
+credentials. The latter is optional: its absence excludes Luna. Both actual
+model IDs must appear in the dedicated desktop policy. Never put a provider
+key in a desktop TOML/catalog. A quota or explicit upstream availability error
+on a fresh request permits at most one alternate eligible provider attempt,
+with distinct dispatch/release receipts linked by `route_id`. Denials,
+validation errors, unknown continuations and pinned provider contexts cannot
+be retried across providers. Late failures are returned without a new attempt.
+The bridge bounds requested output to 32,768 tokens for auto requests.
+
+The rules are provisional and classify only bounded user text. This is the
+legacy bridge pilot, not the new governed `/rbx/v1` lifecycle or a trained
+classifier. Its affinity map lives in process memory, so new conversations are
+needed after restart when prior state cannot be reconstructed. It retains the
+existing buffered Responses SSE delivery. The per-attempt cost receipt is an
+estimate from provider-reported usage; DeepSeek peak pricing is used as a
+conservative upper tariff. Durable cross-run dollar reservations, invoice
+reconciliation and evaluation-driven adoption are subsequent Thalamus work.
+
+The Mistral Nano and Luna routing evaluations are separate Verentir workflows.
+Do not add Mistral to the desktop provider allowlist merely to evaluate it.

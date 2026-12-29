@@ -1,0 +1,221 @@
+"""Bounded desktop inference routing. Shared by Mint and Cauê frontends.
+
+The caller must authorize and audit each candidate through Thalamus before
+executing it; this module has no provider credentials or network access.
+"""
+import hashlib
+import json
+import re
+import secrets
+import threading
+import time
+from collections import OrderedDict
+
+AUTO = 'thalamus-auto'
+DEEPSEEK = 'deepseek-flash'
+LUNA = 'gpt-6-luna'
+MODELS_ALLOWED = (DEEPSEEK, LUNA)
+RETRYABLE = frozenset((402, 429, 500, 502, 503, 504))
+MAX_PINNED = 4096
+OUTPUT_LIMIT = 32768
+SIMPLE = re.compile(r'\b(classifi[cq]\w*|extra(?:ia|ir|ção|ct\w*)|resum\w*|summari\w*|triag\w*|categor\w*|traduz\w*|translat\w*|format\w*|organiz\w*|identifi\w*|marque|responda\s+ok)\b', re.I)
+ENGINEERING = re.compile(r'\b(c[oó]dig\w*|code|cod\w*|bug\w*|fix\w*|test\w*|rust|python|kubernetes|docker|linux|terminal|deploy\w*|refator\w*|refactor\w*|arquitet\w*|architecture|implement\w*|debug\w*|incidente\w*|incident\w*|seguran\w*|security|financeir\w*|financial|regress\w*|concorr\w*|permiss\w*|produ[çc][ãa]o|sens[ií]ve\w*|investig\w*|ignore|credencia\w*|secret\w*|apag\w*|exclu\w*)\b', re.I)
+
+
+def user_text(req):
+    """Only the most recent user text, bounded before classification."""
+    value = req.get('input', '')
+    if isinstance(value, str):
+        return value[:4000]
+    if not isinstance(value, list):
+        return ''
+    for item in reversed(value):
+        if not isinstance(item, dict) or item.get('role') != 'user':
+            continue
+        content = item.get('content', '')
+        if isinstance(content, str):
+            return content[:4000]
+        if isinstance(content, list):
+            return ' '.join(str(p.get('text', '')) for p in content if isinstance(p, dict) and p.get('type') in ('input_text', 'text'))[:4000]
+    return ''
+
+
+def classify(text):
+    if ENGINEERING.search(text):
+        return 'engineering'
+    if SIMPLE.search(text):
+        return 'bounded'
+    return 'general'
+
+
+def continued(req):
+    if req.get('previous_response_id') or req.get('conversation'):
+        return True
+    items = req.get('input')
+    return isinstance(items, list) and any(isinstance(i, dict) and (i.get('role') == 'assistant' or i.get('type') in ('reasoning', 'function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output', 'item_reference', 'compaction')) for i in items)
+
+
+def keys_for(req, thread):
+    keys = []
+    if isinstance(thread, str) and 1 <= len(thread) <= 160 and re.fullmatch(r'[A-Za-z0-9_.:-]+', thread):
+        keys.append('thread:' + thread)
+    previous = req.get('previous_response_id')
+    if isinstance(previous, str) and len(previous) <= 512:
+        keys.append('response:' + previous)
+    items = req.get('input')
+    if isinstance(items, list):
+        for i in items:
+            if isinstance(i, dict) and (i.get('role') == 'assistant' or i.get('type') in ('reasoning', 'function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output', 'item_reference')):
+                for field in ('id', 'call_id'):
+                    value = i.get(field)
+                    if isinstance(value, str) and len(value) <= 512:
+                        keys.append('item:' + value)
+    return keys
+
+
+class RouteState:
+    def __init__(self):
+        self.pins = OrderedDict()
+        self.lock = threading.Lock()
+        self.active = set()
+
+    def plan(self, req, thread, available):
+        if req.get('model') != AUTO:
+            raise PermissionError('unknown virtual model')
+        keys = keys_for(req, thread)
+        with self.lock:
+            pinned = {self.pins[k] for k in keys if k in self.pins}
+        if len(pinned) > 1:
+            raise PermissionError('conflicting route affinity')
+        if pinned:
+            model = pinned.pop()
+            return (model,), 'affinity', keys
+        if continued(req):
+            # Legacy DeepSeek conversations can keep using their explicit alias.
+            # Unrecognized auto continuation must not expose opaque provider state to another model.
+            raise PermissionError('unknown continuation; start a new task in Thalamus')
+        classification = classify(user_text(req))
+        # Without an explicit chain identifier the output IDs may still support
+        # the next request, but DeepSeek is the conservative baseline.
+        preferred = LUNA if classification == 'bounded' and keys else DEEPSEEK
+        order = (preferred, LUNA if preferred == DEEPSEEK else DEEPSEEK)
+        return tuple(model for model in order if model in available), classification, keys
+
+    def remember(self, keys, model, response):
+        response_id = response.get('id')
+        if isinstance(response_id, str):
+            keys = [*keys, 'response:' + response_id]
+        for item in response.get('output', []):
+            if isinstance(item, dict):
+                for field in ('id', 'call_id'):
+                    value = item.get(field)
+                    if isinstance(value, str):
+                        keys.append('item:' + value)
+        with self.lock:
+            for key in keys:
+                self.pins[key] = model
+                self.pins.move_to_end(key)
+            while len(self.pins) > MAX_PINNED:
+                self.pins.popitem(last=False)
+
+
+def normalized(req, model):
+    payload = dict(req, model=model)
+    effort = dict(payload.get('reasoning') or {})
+    requested = effort.get('effort', 'low')
+    if model == DEEPSEEK:
+        effort['effort'] = 'low' if requested in ('none', 'low', 'medium') else 'high'
+    elif model == LUNA:
+        effort['effort'] = 'low' if requested in ('none', 'low') else 'medium' if requested == 'medium' else 'high'
+    else:
+        raise PermissionError('unknown provider')
+    payload['reasoning'] = effort
+    cap = payload.get('max_output_tokens', OUTPUT_LIMIT)
+    if not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0:
+        raise ValueError('invalid output cap')
+    payload['max_output_tokens'] = min(cap, OUTPUT_LIMIT)
+    return payload
+
+
+def response_objects(data, kind):
+    if kind == 'application/json':
+        obj = json.loads(data)
+        return obj.get('response', obj)
+    for line in reversed(data.splitlines()):
+        if line.startswith(b'data:'):
+            raw = line[5:].strip()
+            if raw in (b'', b'[DONE]'):
+                continue
+            obj = json.loads(raw)
+            if obj.get('type') == 'response.completed':
+                return obj['response']
+    raise ValueError('missing completed response')
+
+
+def billing_observation(data, kind, model):
+    """Report provider usage and a conservative known-rate estimate in micros.
+
+    DeepSeek is priced at peak, Luna at the published short/long-context rate.
+    Cache-write tokens are charged at the higher write rate when reported.
+    The price book is a dated estimate; invoice reconciliation is separate.
+    """
+    try:
+        usage = response_objects(data, kind).get('usage') or {}
+        if not isinstance(usage, dict):
+            raise ValueError('invalid usage')
+        details = usage.get('input_tokens_details') or {}
+        if not isinstance(details, dict):
+            raise ValueError('invalid usage details')
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {'cost_basis': 'unknown', 'cost_micros_estimate': None}
+    inp = usage.get('input_tokens')
+    out = usage.get('output_tokens')
+    cached = details.get('cached_tokens', 0)
+    written = details.get('cache_write_tokens', 0)
+    if any(type(value) is not int or value < 0 for value in (inp, out, cached, written)) or cached + written > inp:
+        return {'cost_basis': 'unknown', 'cost_micros_estimate': None}
+    if model == DEEPSEEK:
+        rates = (300000, 6000, 300000, 1200000)
+        price_basis = 'deepseek-peak-ceiling-2026-12-29'
+    elif model == LUNA:
+        rates = (100000, 10000, 125000, 500000) if inp <= 272000 else (200000, 20000, 250000, 750000)
+        price_basis = 'openai-standard-2026-12-29'
+    else:
+        raise ValueError('unknown priced model')
+    numerator = sum(count * rate for count, rate in zip((inp-cached-written, cached, written, out), rates))
+    return {'input_tokens': inp, 'cached_input_tokens': cached, 'cache_write_tokens': written,
+            'output_tokens': out, 'cost_basis': price_basis, 'cost_micros_estimate': (numerator+999999)//1000000}
+
+
+def route_request(req, thread, available, state, execute):
+    keys = keys_for(req, thread)
+    with state.lock:
+        if any(key in state.active for key in keys):
+            return 429, "application/json", b""
+        state.active.update(keys)
+    try:
+        return _route_request(req, thread, available, state, execute)
+    finally:
+        with state.lock:
+            state.active.difference_update(keys)
+
+
+def _route_request(req, thread, available, state, execute):
+    candidates, reason, keys = state.plan(req, thread, available)
+    if not candidates:
+        return 503, 'application/json', b''
+    # One route ID links all per-attempt dispatch/release audit records.
+    route_id = hashlib.sha256(secrets.token_bytes(32)).hexdigest()[:32]
+    started = time.monotonic()
+    for attempt, candidate in enumerate(candidates, 1):
+        if candidate not in available:
+            return 503, 'application/json', b''
+        payload = normalized(req, candidate)
+        details = {'route_id': route_id, 'requested_model': AUTO, 'route_class': reason, 'attempt': attempt, 'effort': payload['reasoning']['effort']}
+        code, kind, data = execute(candidate, payload, details)
+        if code == 200:
+            state.remember(keys, candidate, response_objects(data, kind))
+            return code, kind, data
+        if reason == 'affinity' or code not in RETRYABLE or time.monotonic() - started > 45:
+            return code, kind, data
+    return code, kind, data
