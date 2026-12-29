@@ -49,17 +49,24 @@ def classify(text):
     return 'general'
 
 
-def strip_desktop_receipts(req):
-    """Remove Codex app control receipts, which have no model-side tool call."""
+def normalize_desktop_delegation(req):
+    """Translate Codex app delegation into portable user messages."""
     items = req.get('input')
     if not isinstance(items, list):
         return req
-    def is_receipt(item):
-        return (isinstance(item, dict) and item.get('type') == 'function_call_output'
-                and item.get('namespace') == 'codex_app'
-                and item.get('name') in ('create_thread', 'send_message_to_thread')
-                and not item.get('call_id'))
-    return dict(req, input=[item for item in items if not is_receipt(item)])
+    normalized_items = []
+    for item in items:
+        is_delegation = (isinstance(item, dict) and item.get('type') == 'function_call_output'
+                         and item.get('namespace') == 'codex_app'
+                         and item.get('name') in ('create_thread', 'send_message_to_thread')
+                         and not item.get('call_id'))
+        output = item.get('output') if is_delegation else None
+        if isinstance(output, str):
+            envelope = re.fullmatch(r'<codex_delegation>\s*<source_thread_id>[A-Za-z0-9_.:-]{1,160}</source_thread_id>\s*<input>(.*)</input>\s*</codex_delegation>\s*', output, re.S)
+            if envelope:
+                item = {'type':'message', 'role':'user', 'content':[{'type':'input_text', 'text':envelope.group(1)}]}
+        normalized_items.append(item)
+    return dict(req, input=normalized_items)
 
 
 def continued(req):
@@ -223,7 +230,7 @@ def billing_observation(data, kind, model):
 
 
 def route_request(req, thread, available, state, execute):
-    req = strip_desktop_receipts(req)
+    req = normalize_desktop_delegation(req)
     keys = keys_for(req, thread)
     with state.lock:
         if any(key in state.active for key in keys):

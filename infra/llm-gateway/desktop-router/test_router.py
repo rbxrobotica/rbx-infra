@@ -59,15 +59,15 @@ class RouterTests(unittest.TestCase):
 
     def test_codex_app_receipts_do_not_create_false_continuation(self):
         receipt = {'type':'function_call_output','namespace':'codex_app','name':'create_thread',
-                   'id':'fco_receipt','output':'created'}
+                   'id':'fco_receipt','output':'<codex_delegation><source_thread_id>source-1</source_thread_id><input>Contexto isolado</input></codex_delegation>'}
         user = {'type':'message','role':'user','content':'Responda OK'}
         req = {'model':AUTO,'input':[receipt,user]}
         seen = []
         code, *_ = route_request(req, None, {DEEPSEEK,LUNA}, RouteState(),
                                  lambda model,payload,_: seen.append(payload) or ok(model))
         self.assertEqual(code,200)
-        self.assertEqual(seen[0]['input'],[user])
-        for foreign in (dict(receipt, call_id='call_actual'), dict(receipt, namespace='other')):
+        self.assertEqual(seen[0]['input'],[{'type':'message','role':'user','content':[{'type':'input_text','text':'Contexto isolado'}]},user])
+        for foreign in (dict(receipt, call_id='call_actual'), dict(receipt, namespace='other'), dict(receipt, output='malformed')):
             with self.assertRaises(PermissionError):
                 route_request(dict(req, input=[foreign,user]), None, {DEEPSEEK,LUNA}, RouteState(),
                               lambda *_: self.fail('provider state must not be replayed'))

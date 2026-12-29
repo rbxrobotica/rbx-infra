@@ -31,7 +31,7 @@ validation errors, unknown continuations and pinned provider contexts cannot
 be retried across providers. Late failures are returned without a new attempt.
 The bridge bounds requested output to 32,768 tokens for auto requests.
 
-The rules are provisional and classify only bounded user text. The default low effort is raised automatically for detected complex architecture, production, incident, security, permission, migration and related tasks. Explicit high effort remains supported. Codex app control receipts from thread creation or messaging, without a model-side call ID, are removed before routing and provider dispatch. Other tool outputs still require established affinity. This is the
+The rules are provisional and classify only bounded user text. The default low effort is raised automatically for detected complex architecture, production, incident, security, permission, migration and related tasks. Explicit high effort remains supported. Codex app control receipts from thread creation or messaging, without a model-side call ID, are translated into ordinary user messages before routing and provider dispatch, preserving their delegated prompts. Other tool outputs still require established affinity. This is the
 legacy bridge pilot, not the new governed `/rbx/v1` lifecycle or a trained
 classifier. Its affinity map lives in process memory, so new conversations are
 needed after restart when prior state cannot be reconstructed. It retains the
