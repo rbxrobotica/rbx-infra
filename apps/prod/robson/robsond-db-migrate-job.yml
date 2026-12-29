@@ -46,11 +46,18 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
       restartPolicy: OnFailure
-      # Migration 38 recovery (2026-11-20): bounded migrations need every
-      # round trip under 20 ms. Measured from tiger, 8% exceeded 40 ms; altaica
-      # stayed under 16 ms. Operator-authorized pin to altaica.
+      # Temporary rollout recovery (2026-12-28): neither altaica nor tiger
+      # can fit this hook's requests. Run it on sumatrae, where the daemon
+      # already runs against the same database. The source and target
+      # releases carry identical migrations, so this run applies none.
+      # Requalify the placement before a release that adds migrations.
       nodeSelector:
-        kubernetes.io/hostname: altaica
+        kubernetes.io/hostname: sumatrae
+      tolerations:
+      - key: rbx.io/maintenance
+        operator: Equal
+        value: stabilization
+        effect: NoSchedule
 
       containers:
       - name: db-migrate
@@ -92,7 +99,7 @@ spec:
             cpu: "100m"
             memory: "64Mi"
           limits:
-            # Request stays 100m so it fits altaica; the limit removes CPU
-            # throttling as a cause of client-side gaps in the bounded apply.
+            # Preserve the 100m request and the reviewed 1-CPU M38 limit;
+            # placement and observed timing are qualified separately.
             cpu: "1000m"
             memory: "128Mi"
