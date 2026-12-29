@@ -20,6 +20,7 @@ MAX_PINNED = 4096
 OUTPUT_LIMIT = 32768
 SIMPLE = re.compile(r'\b(classifi[cq]\w*|extra(?:ia|ir|ção|ct\w*)|resum\w*|summari\w*|triag\w*|categor\w*|traduz\w*|translat\w*|format\w*|organiz\w*|identifi\w*|marque|responda\s+ok)\b', re.I)
 ENGINEERING = re.compile(r'\b(c[oó]dig\w*|code|cod\w*|bug\w*|fix\w*|test\w*|rust|python|kubernetes|docker|linux|terminal|deploy\w*|refator\w*|refactor\w*|arquitet\w*|architecture|implement\w*|debug\w*|incidente\w*|incident\w*|seguran\w*|security|financeir\w*|financial|regress\w*|concorr\w*|permiss\w*|produ[çc][ãa]o|sens[ií]ve\w*|investig\w*|ignore|credencia\w*|secret\w*|apag\w*|exclu\w*)\b', re.I)
+HIGH_COMPLEXITY = re.compile(r'\b(arquitet\w*|architecture|regress\w*|concorr\w*|incident\w*|incidente\w*|seguran\w*|security|produ[çc][ãa]o|permission\w*|permiss\w*|migra\w*|rollback|transa[çc][ãa]o|transaction\w*)\b', re.I)
 
 
 def user_text(req):
@@ -46,6 +47,19 @@ def classify(text):
     if SIMPLE.search(text):
         return 'bounded'
     return 'general'
+
+
+def strip_desktop_receipts(req):
+    """Remove Codex app control receipts, which have no model-side tool call."""
+    items = req.get('input')
+    if not isinstance(items, list):
+        return req
+    def is_receipt(item):
+        return (isinstance(item, dict) and item.get('type') == 'function_call_output'
+                and item.get('namespace') == 'codex_app'
+                and item.get('name') in ('create_thread', 'send_message_to_thread')
+                and not item.get('call_id'))
+    return dict(req, input=[item for item in items if not is_receipt(item)])
 
 
 def continued(req):
@@ -123,6 +137,8 @@ def normalized(req, model):
     payload = dict(req, model=model)
     effort = dict(payload.get('reasoning') or {})
     requested = effort.get('effort', 'low')
+    if HIGH_COMPLEXITY.search(user_text(req)):
+        requested = 'high'
     if model == DEEPSEEK:
         effort['effort'] = 'low' if requested in ('none', 'low', 'medium') else 'high'
     elif model == LUNA:
@@ -188,6 +204,7 @@ def billing_observation(data, kind, model):
 
 
 def route_request(req, thread, available, state, execute):
+    req = strip_desktop_receipts(req)
     keys = keys_for(req, thread)
     with state.lock:
         if any(key in state.active for key in keys):

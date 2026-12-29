@@ -45,6 +45,26 @@ class RouterTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             route_request({'model':AUTO,'previous_response_id':'foreign'}, None, {DEEPSEEK,LUNA}, RouteState(), limited)
 
+    def test_automatic_effort_for_complex_tasks(self):
+        from router import normalized
+        self.assertEqual(normalized({'input':'Analise incidente de produção','reasoning':{'effort':'low'}}, LUNA)['reasoning']['effort'],'high')
+        self.assertEqual(normalized({'input':'Responda OK','reasoning':{'effort':'low'}}, DEEPSEEK)['reasoning']['effort'],'low')
+
+    def test_codex_app_receipts_do_not_create_false_continuation(self):
+        receipt = {'type':'function_call_output','namespace':'codex_app','name':'create_thread',
+                   'id':'fco_receipt','output':'created'}
+        user = {'type':'message','role':'user','content':'Responda OK'}
+        req = {'model':AUTO,'input':[receipt,user]}
+        seen = []
+        code, *_ = route_request(req, None, {DEEPSEEK,LUNA}, RouteState(),
+                                 lambda model,payload,_: seen.append(payload) or ok(model))
+        self.assertEqual(code,200)
+        self.assertEqual(seen[0]['input'],[user])
+        for foreign in (dict(receipt, call_id='call_actual'), dict(receipt, namespace='other')):
+            with self.assertRaises(PermissionError):
+                route_request(dict(req, input=[foreign,user]), None, {DEEPSEEK,LUNA}, RouteState(),
+                              lambda *_: self.fail('provider state must not be replayed'))
+
     def test_missing_key_no_call_or_cost(self):
         seen=[]
         self.assertEqual(route_request({'model':AUTO,'input':'Classifique'},'thread-3',{DEEPSEEK},RouteState(),lambda m,*_:seen.append(m) or ok(m))[0],200)
