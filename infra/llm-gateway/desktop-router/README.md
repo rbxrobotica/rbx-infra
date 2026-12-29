@@ -42,3 +42,13 @@ reconciliation and evaluation-driven adoption are subsequent Thalamus work.
 
 The Mistral Nano and Luna routing evaluations are separate Verentir workflows.
 Do not add Mistral to the desktop provider allowlist merely to evaluate it.
+
+Live compatibility test, 29 December: Codex CLI 0.177.1 used the virtual alias
+and read a synthetic file via a local command tool, returning the expected
+marker. The turn reported 372,918 input tokens, of which 196,864 were cached,
+and 89 output tokens. A separate small direct Responses tool-call/replay test
+also succeeded. DeepSeek's Responses API is stateless: the client must replay
+full input and output history, including tool calls. A synthetic request using
+only `previous_response_id` and a tool output returned HTTP 400 upstream,
+as documented by the provider. The working Codex loop performs full replay.
+See https://api-docs.deepseek.com/guides/responses_api/ .
