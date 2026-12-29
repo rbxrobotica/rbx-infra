@@ -69,6 +69,25 @@ def continued(req):
     return isinstance(items, list) and any(isinstance(i, dict) and (i.get('role') == 'assistant' or i.get('type') in ('reasoning', 'function_call', 'function_call_output', 'custom_tool_call', 'custom_tool_call_output', 'item_reference', 'compaction')) for i in items)
 
 
+def desktop_thread(headers):
+    """Resolve the client correlation header without retaining request metadata."""
+    for field in ('session_id', 'session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
+        value = headers.get(field)
+        if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
+            return value
+    raw = headers.get('x-codex-turn-metadata')
+    if isinstance(raw, str) and len(raw) <= 4096:
+        try:
+            metadata = json.loads(raw)
+            for field in ('thread_id', 'conversation_id', 'session_id'):
+                value = metadata.get(field) if isinstance(metadata, dict) else None
+                if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
+                    return value
+        except ValueError:
+            pass
+    return None
+
+
 def keys_for(req, thread):
     keys = []
     if isinstance(thread, str) and 1 <= len(thread) <= 160 and re.fullmatch(r'[A-Za-z0-9_.:-]+', thread):

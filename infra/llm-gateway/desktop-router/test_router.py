@@ -50,6 +50,13 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(normalized({'input':'Analise incidente de produção','reasoning':{'effort':'low'}}, LUNA)['reasoning']['effort'],'high')
         self.assertEqual(normalized({'input':'Responda OK','reasoning':{'effort':'low'}}, DEEPSEEK)['reasoning']['effort'],'low')
 
+    def test_desktop_correlation_variants(self):
+        from router import desktop_thread
+        self.assertEqual(desktop_thread({'session-id':'thread-1'}),'thread-1')
+        self.assertEqual(desktop_thread({'thread-id':'thread-2'}),'thread-2')
+        self.assertEqual(desktop_thread({'x-codex-turn-metadata':'{"thread_id":"thread-3"}'}),'thread-3')
+        self.assertIsNone(desktop_thread({'x-codex-turn-metadata':'{"turn_id":"turn-4"}'}))
+
     def test_codex_app_receipts_do_not_create_false_continuation(self):
         receipt = {'type':'function_call_output','namespace':'codex_app','name':'create_thread',
                    'id':'fco_receipt','output':'created'}

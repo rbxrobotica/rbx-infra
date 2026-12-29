@@ -40,7 +40,7 @@ def render(profile):
         code = replace(code, '            tokens = usage(data, kind, client)', '            tokens = usage(data, kind, client)\n            if path == "/responses":\n                billing = billing_observation(data, kind, model)')
     else:
         code = replace(code, '            tokens = usage(data, kind)', '            tokens = usage(data, kind)\n            billing = billing_observation(data, kind, model)')
-    code = replace(code, 'code, kind, data = mediate(path, body)', 'code, kind, data = mediate(path, body, self.headers.get("session_id") or self.headers.get("x-codex-session-id"))')
+    code = replace(code, 'code, kind, data = mediate(path, body)', 'code, kind, data = mediate(path, body, desktop_thread(self.headers))')
     code = code.replace('DeepSeek: saldo insuficiente. Confira o saldo antes de continuar.', 'Thalamus: saldo insuficiente nas rotas elegíveis.')
     code = code.replace('DeepSeek: limite de uso. Confira o painel antes de tentar novamente.', 'Thalamus: limite de uso nas rotas elegíveis ou afinidade de sessão.')
     code = code.replace('Chamada interrompida no caminho RBX. Sem rota alternativa.', 'Chamada interrompida no caminho governado RBX.')
