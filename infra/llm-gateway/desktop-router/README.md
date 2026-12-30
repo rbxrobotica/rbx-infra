@@ -169,3 +169,57 @@ remain implementation gates. Do not enable automatic replay of uncertain
 requests or claim a financial hard cap based on the circuit breaker alone.
 
 See [ADR-0031](https://github.com/rbxrobotica/rbx-governance/blob/main/docs/adr/ADR-0031-ai-finops-and-inference-resilience.md).
+
+## P2 — graceful termination and durable idempotency proposal
+
+The generated Mint and Cauê bridges handle SIGTERM/SIGINT by closing inference
+admission and returning HTTP 503 from `/readyz`. A new authenticated inference
+receives HTTP 503 before dispatch. In-flight requests retain their admission
+slot through the response write, and the callback listener remains available
+throughout the drain. After all admitted work completes, both listeners stop.
+The drain has a maximum duration of 600 seconds, after which interruption is
+possible. This deadline is an operational bound and does not authorize replay.
+
+For Mint, install the generated script and apply `p2-mint-drain-patch.yml` as a
+strategic merge patch to `deployment/mint-deepseek` in `llm-gateway`, keeping
+its existing RollingUpdate and PDB. The patch gives Kubernetes 630 seconds
+for termination and checks readiness on the frontend plus callback listener.
+The first replacement of an old bridge still uses its original shutdown
+behavior. Schedule that rollout without active desktop inference. Confirm the
+new pod probes and then exercise a controlled termination during an authorized
+synthetic request, checking that only one dispatch and release are recorded.
+
+Cauê's generated process implements the same drain. Its ordinary Tailscale
+sidecar may receive termination independently and close the client connection
+before inference finishes. End-to-end graceful termination on that profile
+requires coordinated ingress termination or ingress separation, and its own
+integration test. The Mint patch is specific to Mint.
+
+### Durable idempotency (proposed decision, pending implementation)
+
+* Establish a stable identifier for each logical Responses request, preserved
+  across client transport retries. A conversation or turn ID can span multiple
+  inference calls and cannot serve as that identifier. A body hash alone can
+  identify intentionally repeated requests as duplicates.
+* Scope the identifier to an authenticated client/tenant and bind it to a
+  canonical request fingerprint. Atomically reserve the key in a durable
+  shared transactional store before authorization/dispatch. A reused key with
+  a different fingerprint returns a conflict.
+* Record dispatch and release evidence, route and attempt identifiers, and
+  delivery state. After a crash, any reserved key for which dispatch cannot be
+  excluded remains `outcome_unknown` until reconciled. Never start another
+  paid attempt for that key based on a transport error alone.
+* Only replay a completed response from an authorized durable response store
+  with bounded retention, access isolation and encryption. Verify Codex's
+  retry identifier semantics and approve response storage before enabling this
+  behavior. A repeated request whose outcome is unknown must communicate that
+  status without creating another dispatch.
+* Preserve the distinction between budget (authorized spending possibility),
+  monitored spend (proxy usage evidence), and billed spend (provider billing
+  evidence). Deduplication limits repeated invocations; it cannot establish
+  whether an ambiguous upstream invocation was billed.
+
+The implementation gate is end-to-end validation of a stable per-request key,
+shared transactional storage across failure domains, and response recovery
+without a second provider invocation. Current circuit breaker, fallback and
+no-automatic-replay rules continue to apply.
