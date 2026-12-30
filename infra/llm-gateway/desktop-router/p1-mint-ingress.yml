@@ -30,6 +30,11 @@ spec:
             cidr: 173.212.246.8/32
         - ipBlock:
             cidr: 5.189.178.212/32
+        # Observed node-originated Service traffic after Flannel SNAT.
+        - ipBlock:
+            cidr: 10.42.6.0/32
+        - ipBlock:
+            cidr: 10.42.8.0/32
       ports:
         - protocol: TCP
           port: 18192
