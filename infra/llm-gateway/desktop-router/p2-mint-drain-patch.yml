@@ -1,0 +1,16 @@
+# Strategic merge patch for deployment/mint-deepseek after the rendered bridge is installed.
+spec:
+  template:
+    spec:
+      terminationGracePeriodSeconds: 630
+      containers:
+        - name: bridge
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - 'import socket, urllib.request; urllib.request.urlopen("http://127.0.0.1:18192/readyz", timeout=2).close(); socket.create_connection(("127.0.0.1", 4000), 1).close()'
+            failureThreshold: 1
+            periodSeconds: 5
+            timeoutSeconds: 4

@@ -311,3 +311,82 @@ class RouterTests(unittest.TestCase):
 
 
 if __name__=='__main__': unittest.main()
+
+
+class DrainTests(unittest.TestCase):
+    def test_admission_and_deadline(self):
+        from lifecycle import GracefulDrain
+        drain = GracefulDrain(1)
+        self.assertTrue(drain.ready())
+        self.assertEqual(drain.admit(), 200)
+        self.assertEqual(drain.admit(), 429)
+        drain.begin()
+        self.assertFalse(drain.ready())
+        self.assertEqual(drain.admit(), 503)
+        self.assertFalse(drain.wait(0))
+        drain.release()
+        self.assertTrue(drain.wait(0))
+        self.assertEqual(drain.admit(), 503)
+
+    def test_both_bridges_keep_inflight_and_callbacks(self):
+        import http.client
+        import http.server
+        import threading
+        import uuid
+
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                namespace = {'__name__': 'gateway_test'}
+                with patch.dict(os.environ, {'THALAMUS_AFFINITY_DB': ''}):
+                    exec(render(profile), namespace)
+                entered, finish = threading.Event(), threading.Event()
+                calls = []
+
+                def mediate(*args):
+                    calls.append(args)
+                    entered.set()
+                    if not finish.wait(5):
+                        raise RuntimeError('test deadline')
+                    return 200, 'application/json', b'{}'
+
+                namespace.update(mediate=mediate, verify_bearer=lambda _: (200, ''),
+                                 backend=lambda *_: {'ok': True})
+                servers = [http.server.ThreadingHTTPServer(('127.0.0.1', 0), namespace['Request']) for _ in range(2)]
+                front, back = servers
+                front.backend, back.backend = False, True
+                front.client_token = b'test'
+                for server in servers:
+                    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+                def request(server, method, path, body=None):
+                    conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=5)
+                    try:
+                        conn.request(method, path, body, {'Authorization': 'Bearer test', 'Content-Type': 'application/json', 'x-audit-id': str(uuid.uuid4())})
+                        response = conn.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        conn.close()
+
+                result = []
+                worker = threading.Thread(target=lambda: result.append(request(front, 'POST', '/responses', '{}')))
+                try:
+                    self.assertEqual(request(front, 'GET', '/readyz')[0], 200)
+                    worker.start()
+                    self.assertTrue(entered.wait(2))
+                    drain = namespace['DRAIN']
+                    drain.begin()
+                    self.assertEqual(request(front, 'GET', '/readyz')[0], 503)
+                    self.assertEqual(request(front, 'POST', '/responses', '{}')[0], 503)
+                    self.assertEqual(request(back, 'POST', '/v1/chat/completions', '{}')[0], 200)
+                    self.assertFalse(drain.wait(0))
+                    finish.set()
+                    worker.join(3)
+                    self.assertEqual(result, [(200, b'{}')])
+                    self.assertTrue(drain.wait(1))
+                    self.assertEqual(len(calls), 1)
+                finally:
+                    finish.set()
+                    worker.join(5) if worker.ident else None
+                    for server in servers:
+                        server.shutdown()
+                        server.server_close()
