@@ -12,9 +12,262 @@ def replace(source, old, new):
     return source.replace(old, new, 1)
 
 
+def inject_error_helpers(code, profile):
+    helpers = '''    def emit_error(self, code, reason, *, source="local", phase="request",
+                   retryable=False, dispatch_occurred=False, retry_after=None,
+                   provider_status=None, next_eligible_at=None, category=None,
+                   message=None):
+        body = error_body(
+            code, reason, source=source, phase=phase, retryable=retryable,
+            dispatch_occurred=dispatch_occurred, retry_after=retry_after,
+            provider_status=provider_status, next_eligible_at=next_eligible_at,
+            category=category,
+            correlation_id=getattr(self, "correlation_id", None), message=message,
+        )
+        headers = {}
+        if retry_after is not None:
+            headers["Retry-After"] = str(retry_after)
+        if code == 401:
+            headers["WWW-Authenticate"] = "Bearer"
+        if not getattr(self.server, "backend", False):
+            log_event(
+                "inference_response", correlation_id=getattr(self, "correlation_id", None),
+                tenant=getattr(self, "tenant", None), user=getattr(self, "user", None),
+                path=self.path.split("?")[0], status=code, reason=reason,
+                source=source, phase=phase, category=category,
+                retryable=retryable,
+                dispatch_occurred=dispatch_occurred, provider_status=provider_status,
+                retry_after=retry_after, next_eligible_at=next_eligible_at,
+            )
+        try:
+            self.reply(code, body, "application/json", extra_headers=headers)
+        except (BrokenPipeError, ConnectionResetError):
+            if not getattr(self.server, "backend", False):
+                log_event(
+                    "delivery_interrupted",
+                    correlation_id=getattr(self, "correlation_id", None),
+                    path=self.path.split("?")[0], status=code, reason=reason,
+                    dispatch_occurred=dispatch_occurred,
+                )
+
+    def fail_result(self, result):
+        raw = result[0]
+        reason = getattr(result, "reason", None) or "provider_error"
+        source = getattr(result, "source", None) or "local"
+        phase = getattr(result, "phase", None) or "gateway"
+        category = getattr(result, "category", None)
+        retryable = bool(getattr(result, "retryable", False))
+        dispatch = bool(getattr(result, "dispatch_occurred", False))
+        provider_status = getattr(result, "provider_status", None)
+        retry_after = getattr(result, "retry_after", None)
+        next_eligible_at = getattr(result, "next_eligible_at", None)
+        if raw == CIRCUIT_OPEN:
+            code = 503
+        elif raw == UNKNOWN_OUTCOME:
+            code = 502
+        elif raw in (400, 401, 402, 403, 409, 429, 499):
+            code = raw
+        else:
+            code = 503 if source == "local" else 502
+        self.emit_error(
+            code, reason, source=source, phase=phase, category=category,
+            retryable=retryable, dispatch_occurred=dispatch,
+            retry_after=retry_after, provider_status=provider_status,
+            next_eligible_at=next_eligible_at,
+        )
+        return code
+
+    def fail_exception(self, exc):
+        if isinstance(exc, GatewayDenied) or isinstance(getattr(exc, "reason_code", None), str):
+            reason, status = exc.reason_code, getattr(exc, "status", 403)
+            source = getattr(exc, "source", "local")
+            phase = getattr(exc, "phase", "policy")
+            retryable = bool(getattr(exc, "retryable", False))
+        elif isinstance(exc, PermissionError):
+            reason, status = denied_code(exc), denied_status(exc)
+            source = "local"
+            phase = ("isolation" if reason == "cross_tenant_access_denied"
+                     else "validation" if reason == "invalid_request" else "policy")
+            retryable = False
+        elif isinstance(exc, ValueError):
+            reason, status, source, phase, retryable = (
+                "invalid_request", 400, "local", "validation", False)
+        else:
+            reason, status, source, phase, retryable = (
+                "gateway_unavailable", 503, "local", "gateway", True)
+        self.emit_error(
+            status, reason, source=source, phase=phase,
+            retryable=retryable, dispatch_occurred=False,
+        )
+        return status
+
+    def fail(self, code, reason=""):
+        reason_map = {
+            400: "invalid_request",
+            401: "auth_required",
+            402: "provider_quota_exhausted",
+            403: "policy_denied" if str(reason).startswith(("perm:", "policy")) else "access_denied",
+            404: "not_found",
+            413: "request_too_large",
+            429: "local_overload",
+            503: "gateway_unavailable",
+        }
+        machine = reason if reason in ERROR_MESSAGES else reason_map.get(code, "request_rejected")
+        retryable = code == 429 or code == 503
+        self.emit_error(
+            code, machine, source="local", phase="request",
+            retryable=retryable, dispatch_occurred=False,
+        )
+        return code
+
+    def client_departed(self):
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            if not ready:
+                return False
+            return self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+'''
+    return replace(code, '    def do_GET(self):\n', helpers + '    def do_GET(self):\n')
+
 def render(profile):
     code = (ROOT / f'{profile}-baseline.py').read_text()
     shared = (ROOT / 'router.py').read_text() + '\n' + (ROOT / 'lifecycle.py').read_text()
+    if profile == 'mint':
+        code = replace(
+            code,
+            '''    if (
+        doc.get("decision") != "Allow"
+        or doc.get("backend_error")
+        or post.get("status") != "Valid"
+        or not post.get("executable_by_agent")
+        or not post.get("schema_valid")
+    ):
+        raise PermissionError
+''',
+            '''    if (
+        doc.get("decision") != "Allow"
+        or doc.get("backend_error")
+        or post.get("status") != "Valid"
+        or not post.get("executable_by_agent")
+        or not post.get("schema_valid")
+    ):
+        raise policy_denied(doc)
+''',
+        )
+    else:
+        code = replace(
+            code,
+            '''    if (doc.get("decision") != "Allow" or doc.get("backend_error")
+            or post.get("status") != "Valid" or not post.get("executable_by_agent")
+            or not post.get("schema_valid")):
+        raise PermissionError
+''',
+            '''    if (doc.get("decision") != "Allow" or doc.get("backend_error")
+            or post.get("status") != "Valid" or not post.get("executable_by_agent")
+            or not post.get("schema_valid")):
+        raise policy_denied(doc)
+''',
+        )
+    # Replace baseline failure helpers before text localisation below.
+    if profile == 'mint':
+        code = replace(
+            code,
+            '''    def fail(self, code):
+        text = {
+            402: "DeepSeek: saldo insuficiente. Confira o saldo antes de continuar.",
+            429: "DeepSeek: limite de uso. Confira o painel antes de tentar novamente.",
+        }
+        self.reply(
+            code,
+            encode(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "api_error",
+                        "message": text.get(
+                            code, "Chamada interrompida no caminho RBX. Sem rota alternativa."
+                        ),
+                    },
+                }
+            ),
+        )
+''',
+            '''    def fail(self, code, reason=""):
+        return _BASELINE_FAIL(self, code, reason)
+''',
+        )
+        code = replace(
+            code,
+            '''    def reply(self, code, body, kind="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+''',
+            '''    def reply(self, code, body, kind="application/json", extra_headers=None):
+        self.send_response(code)
+        if getattr(self, "correlation_id", None):
+            self.send_header("X-Correlation-Id", self.correlation_id)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+''',
+        )
+    else:
+        code = replace(
+            code,
+            '''    def fail(self, code, reason=""):
+        if not getattr(self.server, "backend", False):
+            print("http", self.command, self.path.split("?")[0], "status", code, "reason", reason, flush=True)
+        text = {
+            401: "Autenticação ZITADEL necessária.",
+            402: "DeepSeek: saldo insuficiente. Confira o saldo antes de continuar.",
+            403: "Acesso negado pela política do Thalamus.",
+            429: "DeepSeek: limite de uso. Confira o painel antes de tentar novamente.",
+        }
+        headers = {"WWW-Authenticate": "Bearer"} if code == 401 else None
+        self.reply(
+            code,
+            encode(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "api_error",
+                        "message": text.get(code, "Chamada interrompida no caminho RBX."),
+                    },
+                }
+            ),
+            extra_headers=headers,
+        )
+''',
+            '''    def fail(self, code, reason=""):
+        return _BASELINE_FAIL(self, code, reason)
+''',
+        )
+        code = replace(
+            code,
+            '''        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+''',
+            '''        self.send_response(code)
+        if getattr(self, "correlation_id", None):
+            self.send_header("X-Correlation-Id", self.correlation_id)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+''',
+        )
+
     code = replace(code, 'MODELS = ("deepseek-flash",)', 'MODELS = ("thalamus-auto",)')
     # Inference host is selected from a constant map; caller cannot influence it.
     code = replace(code, '    provider_key = (KEYS / "deepseek").read_text().strip()', '''    actual_model = json.loads(body)["model"]
@@ -40,7 +293,7 @@ def render(profile):
     code = replace(code, 'def mediate(path, body):', 'def mediate_fixed(path, body, routing=None):')
     code = replace(code, 'if model not in MODELS:', 'if model not in MODELS_ALLOWED and not (path == CLASSIFIER_PATH and model == MISTRAL):')
     if profile == 'mint':
-        code = replace(code, '    client = PATHS[path]', '    client = \"codex\" if path == CLASSIFIER_PATH else PATHS[path]')
+        code = replace(code, '    client = PATHS[path]', '    client = "codex" if path == CLASSIFIER_PATH else PATHS[path]')
         code = replace(code, '    meta = {"operation": client, "model": model, "bytes": len(body)}', '    meta = {"operation": client, "model": model, "bytes": len(body), **(routing or {})}')
         code = replace(code, 'for name in MODELS\n', 'for name in ((DEEPSEEK,) if self.path.split("?")[0] == "/anthropic/v1/models" else MODELS)\n')
     else:
@@ -58,11 +311,10 @@ def render(profile):
     else:
         code = replace(code, '            tokens = usage(data, kind)', '            tokens = usage(data, kind)\n            billing = cost_observation(data, kind, model)')
     code = replace(code, '    finish, _ = check_phase(', '    if path == CLASSIFIER_PATH:\n        billing["classifier_result"] = classifier_result(model, code, kind, data) or "failed"\n    finish, _ = check_phase(')
-    code = replace(code, 'code, kind, data = mediate(path, body)', 'code, kind, data = mediate(path, body, desktop_thread(self.headers))')
     code = code.replace('DeepSeek: saldo insuficiente. Confira o saldo antes de continuar.', 'Thalamus: saldo insuficiente nas rotas elegíveis.')
     code = code.replace('DeepSeek: limite de uso. Confira o painel antes de tentar novamente.', 'Thalamus: limite de uso nas rotas elegíveis ou afinidade de sessão.')
     code = code.replace('Chamada interrompida no caminho RBX. Sem rota alternativa.', 'Chamada interrompida no caminho governado RBX.')
-    code = code.replace('except PermissionError:\n            self.fail(403)', 'except PermissionError as exc:\n            print("route_denied", str(exc) if str(exc) in ("unknown continuation; start a new task in Thalamus", "conflicting route affinity", "unknown virtual model", "model not permitted") else "policy_or_callback", flush=True)\n            self.fail(403)')
+    code = inject_error_helpers(code, profile)
     # The originating bridge keeps the prompt and provider dispatch closure in
     # memory. Any sibling on the shared local PVC may consume the one-use
     # authorization callback; only the origin can execute the provider call.
@@ -72,14 +324,14 @@ def render(profile):
         try:
             audit, outcome = policy_call(call)
             if not ROUTER.callback_verified(handle, audit, outcome):
-                raise PermissionError("callback receipt mismatch")
+                raise GatewayDenied("policy_denied", "callback receipt mismatch", phase="callback")
             return audit, partial(forward, *payload) if payload is not None else None
         finally:
             ROUTER.callback_forget(handle)
     ticket = {{"binding": ({metadata}, payload, result)}}''')
     code = replace(code, '    with LOCK:\n        ticket = PENDING.get(metadata["request"])', '''    if ROUTER.database:
         if msg["role"] != "user" or req["model"] != metadata["model"]:
-            raise PermissionError("callback binding mismatch")
+            raise GatewayDenied("policy_denied", "callback binding mismatch", phase="callback")
         summary = ROUTER.callback_consume(metadata, audit)
         tokens = summary.get("tokens")
         return {"model": req["model"], "choices": [{"index": 0, "finish_reason": "stop",
@@ -87,18 +339,256 @@ def render(profile):
                 "usage": {"total_tokens": tokens} if tokens is not None else {}}
     with LOCK:
         ticket = PENDING.get(metadata["request"])''')
-    # A disconnected desktop must not trigger a second HTTP write or traceback.
-    code = replace(code, '            self.reply(code, data, kind)\n        except PermissionError', '            self.reply(code, data, kind)\n        except (BrokenPipeError, ConnectionResetError):\n            print("desktop_disconnected", flush=True)\n        except PermissionError')
     code = replace(code, 'SLOTS = threading.BoundedSemaphore(3)\n', '')
-    code = replace(code, 'if not is_backend and not SLOTS.acquire(blocking=False):\n            return self.fail(503)', 'if not is_backend:\n            admission = DRAIN.admit()\n            if admission != 200:\n                return self.fail(admission)')
-    code = replace(code, 'SLOTS.release()', 'DRAIN.release()')
-    code = replace(code, '    def do_GET(self):\n', '    def do_GET(self):\n        if not self.server.backend and self.path.split("?")[0] == "/readyz":\n            return self.reply(200 if DRAIN.ready() else 503, b"{}")\n')
+    code = replace(
+        code,
+        '        if not is_backend and not SLOTS.acquire(blocking=False):\n            return self.fail(503)',
+        '        if not is_backend and not DRAIN.ready():\n            return self.fail(503, "local_service_draining")',
+    )
+    code = replace(code, 'SLOTS.release()', 'pass')
+    # Correlate each incoming delivery before authentication/admission and carry
+    # the verified identity into mediation and all error responses.
+    code = replace(
+        code,
+        '    def do_POST(self):\n        is_backend = self.server.backend\n',
+        '''    def do_POST(self):
+        is_backend = self.server.backend
+        self.correlation_id = request_correlation(self.headers)
+        if not is_backend:
+            log_event("desktop_ingress", correlation_id=self.correlation_id,
+                      path=self.path.split("?")[0], client=CLIENT)
+''',
+    )
+    inference_result = '''            tenant, user = request_identity(self)
+            self.tenant, self.user = tenant, user
+            result = mediate(path, body, desktop_thread(self.headers),
+                             correlation_id=self.correlation_id, tenant=tenant,
+                             user=user, cancel_check=self.client_departed)
+            code, kind, data = result
+            if code != 200:
+                self.fail_result(result)
+                return
+            self.reply(code, data, kind)
+            if not is_backend:
+                log_event("inference_response", correlation_id=self.correlation_id,
+                          tenant=tenant, user=user, path=path, status=code,
+                          reason="ok", source="provider", phase="completed",
+                          retryable=False, dispatch_occurred=True,
+                          queue_wait_ms=getattr(result, "queue_wait_ms", None))
+'''
+    mint_tail = '''            code, kind, data = mediate(path, body)
+            if code != 200:
+                return self.fail(code if code in (400, 401, 402, 403, 429) else 502)
+            self.reply(code, data, kind)
+        except PermissionError:
+            self.fail(403)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            AttributeError,
+            http.client.HTTPException,
+        ):
+            self.fail(503)
+        finally:
+            if not is_backend:
+                pass
+'''
+    caue_tail = '''            code, kind, data = mediate(path, body)
+            if code != 200:
+                return self.fail(code if code in (400, 401, 402, 403, 429) else 502)
+            self.reply(code, data, kind)
+        except PermissionError as exc:
+            self.fail(403, "perm:" + str(exc))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as exc:
+            self.fail(503, "exc:" + type(exc).__name__)
+        finally:
+            if not is_backend:
+                pass
+'''
+    exception_tail = '''        except (BrokenPipeError, ConnectionResetError):
+            log_event("delivery_interrupted",
+                      correlation_id=getattr(self, "correlation_id", None),
+                      path=self.path.split("?")[0], dispatch_occurred=True)
+        except Exception as exc:
+            self.fail_exception(exc)
+        finally:
+            if not is_backend:
+                pass
+'''
+    code = replace(code, mint_tail if profile == 'mint' else caue_tail,
+                   inference_result + exception_tail)
+    code = replace(
+        code,
+        '    def do_GET(self):\n',
+        '''    def do_GET(self):
+        self.correlation_id = request_correlation(self.headers)
+        if not self.server.backend and self.path.split("?")[0] == "/readyz":
+            return self.reply(200 if DRAIN.ready() else 503, b"{}")
+''',
+    )
     code = replace(code, '    threading.Thread(target=back.serve_forever, daemon=True).start()\n    front.serve_forever()', '    run_servers(front, back, DRAIN)')
     # Preserve transport metadata for circuit accounting after the release receipt.
-    code = replace(code, '    return code, kind, data if code == 200 else b""', '    return ProviderResponse(code, kind, data if code == 200 else b"", retry_after)')
-    code = replace(code, 'code if code in (400, 401, 402, 403, 429) else 502', '503 if code == CIRCUIT_OPEN else code if code in (400, 401, 402, 403, 429) else 502')
+    code = replace(code, '    return code, kind, data if code == 200 else b""', '    return ProviderResponse(code, kind, data if code == 200 else b"", retry_after, provider_status if provider_status is not None else code)')
     # Existing explicit DeepSeek requests remain supported during bootstrap migration.
-    wrapper = '''\n\nDRAIN = GracefulDrain(3)\nROUTER = RouteState(os.environ.get("THALAMUS_AFFINITY_DB"))\n\ndef governed_attempt(path, body, details=None):\n    model = json.loads(body)["model"]\n    details = details or {"route_id": secrets.token_hex(16), "attempt_id": secrets.token_hex(16), "requested_model": model, "route_class": "explicit", "attempt": 1}\n    generation = ROUTER.circuits.acquire(model)\n    if generation is None:\n        print("circuit_skip", model, "route_id", details.get("route_id"), "attempt_id", details.get("attempt_id"), flush=True)\n        return CIRCUIT_OPEN, "application/json", b""\n    try:\n        result = mediate_fixed(path, body, details)\n    except PermissionError:\n        ROUTER.circuits.finish(model, generation, 403)\n        raise\n    except Exception:\n        ROUTER.circuits.finish(model, generation, UNKNOWN_OUTCOME)\n        raise\n    ROUTER.circuits.finish(model, generation, result[0], getattr(result, "retry_after", None))\n    return result\n\ndef mediate(path, body, thread=None):\n    req = json.loads(body, object_pairs_hook=unique_fields)\n    if req.get("model") == DEEPSEEK:\n        return governed_attempt(path, body)\n    if req.get("model") != AUTO or path != "/responses":\n        raise PermissionError("model not permitted")\n    available = {model for model, key in ((DEEPSEEK, "deepseek"), (LUNA, "openai")) if (KEYS / key).is_file()}\n    def execute(model, payload, details):\n        return governed_attempt(path, encode(payload), details)\n    classifier_available = available | ({MISTRAL} if (KEYS / "mistral").is_file() else set())\n    def classifier(text, route_id):\n        return semantic_classify(text, classifier_available, lambda model, payload, details: governed_attempt(CLASSIFIER_PATH, encode(payload), details), route_id)\n    try:\n        return route_request(req, thread, available, ROUTER, execute, classifier)\n    except PermissionError:\n        items = req.get("input")\n        kinds = sorted({(item.get("type") if item.get("type") in ("message", "reasoning", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "item_reference", "compaction") else "other", item.get("role") if item.get("role") in ("user", "assistant", "developer", "system") else "other") for item in items if isinstance(item, dict)}) if isinstance(items, list) else []\n        print("route_rejected", "thread_present", bool(thread), "previous_present", bool(req.get("previous_response_id")), "conversation_present", bool(req.get("conversation")), "item_kinds", kinds, flush=True)\n        raise\n\n'''
+    user = 'mint-desktop' if profile == 'mint' else 'caue'
+    if profile == 'mint':
+        identity_snippet = '''def request_identity(request):
+    return TENANT, USER
+'''
+    else:
+        identity_snippet = '''def request_identity(request):
+    auth = request.headers.get("Authorization", "")
+    token = auth.removeprefix("Bearer ").strip()
+    try:
+        claims = b64url_json(token.split(".")[1])
+    except Exception:
+        claims = {}
+    subject = claims.get("sub") if isinstance(claims, dict) else None
+    if not isinstance(subject, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", subject):
+        subject = ALLOWED_SUB
+    tenant = claims.get("urn:zitadel:iam:org:id") if isinstance(claims, dict) else None
+    if not isinstance(tenant, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", tenant):
+        tenant = TENANT
+    return tenant, "caue:" + subject
+'''
+    wrapper = f'''\n\nDRAIN = GracefulDrain(
+    3,
+    max_queue=int(os.environ.get("THALAMUS_MAX_QUEUE", "32")),
+    admission_deadline=float(os.environ.get("THALAMUS_ADMISSION_DEADLINE_SECONDS", "30")),
+    max_per_tenant=int(os.environ.get("THALAMUS_MAX_QUEUED_PER_TENANT", "8")),
+    max_per_user=int(os.environ.get("THALAMUS_MAX_QUEUED_PER_USER", "4")),
+)
+ROUTER = RouteState(os.environ.get("THALAMUS_AFFINITY_DB"))
+TENANT = "rbx"
+CLIENT = "{profile}"
+USER = "{user}"
+
+{identity_snippet}
+def _BASELINE_FAIL(request, code, reason=""):
+    reason_map = {{
+        400: "invalid_request",
+        401: "auth_required",
+        402: "provider_quota_exhausted",
+        403: "policy_denied" if str(reason).startswith(("perm:", "policy")) else "access_denied",
+        404: "not_found",
+        413: "request_too_large",
+        429: "local_overload",
+        503: "gateway_unavailable",
+    }}
+    machine = reason if reason in ERROR_MESSAGES else reason_map.get(code, "request_rejected")
+    request.emit_error(code, machine, source="local", phase="request",
+                       retryable=(code == 429 or code == 503), dispatch_occurred=False)
+    return code
+
+def governed_attempt(path, body, details=None):
+    model = json.loads(body)["model"]
+    details = dict(details or {{"route_id": secrets.token_hex(16), "attempt_id": secrets.token_hex(16), "requested_model": model, "route_class": "explicit", "attempt": 1}})
+    generation = ROUTER.circuits.acquire(model)
+    if generation is None:
+        wait_after, next_at = ROUTER.circuits.wait_info(model)
+        print("circuit_skip", model, "route_id", details.get("route_id"), "attempt_id", details.get("attempt_id"), flush=True)
+        log_event("provider_skipped", correlation_id=details.get("correlation_id"), model=model,
+                  reason="circuit_open", source="circuit", phase="pre_dispatch",
+                  retryable=True, retry_after=wait_after, next_eligible_at=next_at,
+                  dispatch_occurred=False)
+        return RouteResult(CIRCUIT_OPEN, "application/json", b"", reason="circuit_open",
+                           source="circuit", phase="pre_dispatch", category="circuit",
+                           retryable=True, retry_after=wait_after,
+                           next_eligible_at=next_at, dispatch_occurred=False,
+                           correlation_id=details.get("correlation_id"))
+    try:
+        result = mediate_fixed(path, body, details)
+    except PermissionError:
+        ROUTER.circuits.finish(model, generation, 403)
+        raise
+    except Exception:
+        ROUTER.circuits.finish(model, generation, UNKNOWN_OUTCOME)
+        raise
+    ROUTER.circuits.finish(model, generation, result[0], getattr(result, "retry_after", None))
+    return result
+
+def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER, cancel_check=None):
+    correlation_id = correlation_id or secrets.token_hex(16)
+    req = json.loads(body, object_pairs_hook=unique_fields)
+    if req.get("model") == DEEPSEEK:
+        pass
+    elif req.get("model") != AUTO or path != "/responses":
+        raise GatewayDenied("invalid_request", "model not permitted", status=400, phase="validation")
+    started = time.monotonic()
+    scope = conversation_scope(req, thread) or ("request:" + correlation_id)
+    deadline = started + DRAIN.admission_deadline
+    with ROUTER.reserve_scope(scope, tenant=tenant, timeout=max(0.0, deadline - time.monotonic()), cancel_check=cancel_check) as lock:
+        if not lock:
+            cancelled = lock.reason == "cancelled"
+            status = 499 if cancelled else 429
+            reason = "client_cancelled" if cancelled else "session_reservation_conflict"
+            log_event("admission_rejected", correlation_id=correlation_id, tenant=tenant,
+                      user=user, path=path, reason=reason, source="local",
+                      phase="reservation", category="cancelled" if cancelled else "session_conflict",
+                      status=status, retryable=status == 429, dispatch_occurred=False)
+            return RouteResult(status, "application/json", b"", reason=reason, source="local",
+                               phase="reservation", category="cancelled" if cancelled else "session_conflict",
+                               retryable=status == 429, dispatch_occurred=False,
+                               correlation_id=correlation_id)
+        remaining = max(0.0, deadline - time.monotonic())
+        outcome = DRAIN.acquire(tenant, user, timeout=remaining, cancel_check=cancel_check,
+                                correlation_id=correlation_id, path=path)
+        if not outcome.admitted:
+            return RouteResult(outcome.status, "application/json", b"", reason=outcome.reason,
+                               source="local", phase="admission", category=outcome.category,
+                               retryable=outcome.retryable, retry_after=outcome.retry_after,
+                               dispatch_occurred=False, correlation_id=correlation_id,
+                               queue_wait_ms=round(outcome.wait_ms, 3))
+        slot = outcome.ticket
+        wait_ms = round(outcome.wait_ms, 3)
+        try:
+            if cancel_check and cancel_check():
+                log_event("admission_rejected", correlation_id=correlation_id, tenant=tenant,
+                          user=user, path=path, reason="client_cancelled", source="local",
+                          phase="dispatch", category="cancelled", status=499,
+                          retryable=False, dispatch_occurred=False, queue_wait_ms=wait_ms)
+                return RouteResult(499, "application/json", b"", reason="client_cancelled",
+                                   source="local", phase="dispatch", category="cancelled",
+                                   retryable=False, dispatch_occurred=False,
+                                   correlation_id=correlation_id, queue_wait_ms=wait_ms)
+            if req.get("model") == DEEPSEEK:
+                details = {{"route_id": secrets.token_hex(16), "attempt_id": secrets.token_hex(16),
+                           "requested_model": DEEPSEEK, "route_class": "explicit", "attempt": 1,
+                           "correlation_id": correlation_id, "queue_wait_ms": wait_ms}}
+                try:
+                    result = governed_attempt(path, body, details)
+                except PermissionError as exc:
+                    log_route_rejected(exc, req, thread=thread, correlation_id=correlation_id,
+                                       tenant=tenant, user=user)
+                    raise
+                return ensure_route_result(result, correlation_id)
+            available = {{model for model, key in ((DEEPSEEK, "deepseek"), (LUNA, "openai")) if (KEYS / key).is_file()}}
+            def execute(model, payload, details):
+                merged = dict(details)
+                merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms}})
+                return governed_attempt(path, encode(payload), merged)
+            classifier_available = available | ({{MISTRAL}} if (KEYS / "mistral").is_file() else set())
+            def classifier(text, route_id):
+                def classify_call(model, payload, details):
+                    merged = dict(details)
+                    merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms}})
+                    return governed_attempt(CLASSIFIER_PATH, encode(payload), merged)
+                return semantic_classify(text, classifier_available, classify_call, route_id)
+            try:
+                result = route_request(req, thread, available, ROUTER, execute, classifier,
+                                       tenant=tenant, correlation_id=correlation_id,
+                                       lock_held=True, queue_wait_ms=wait_ms)
+            except PermissionError as exc:
+                log_route_rejected(exc, req, thread=thread, correlation_id=correlation_id,
+                                   tenant=tenant, user=user)
+                raise
+            return ensure_route_result(result, correlation_id)
+        finally:
+            slot.release()
+
+'''
     code = replace(code, 'if __name__ == "__main__":', shared + wrapper + 'if __name__ == "__main__":')
     compile(code, f'{profile}-gateway.py', 'exec')
     return code
@@ -106,7 +596,7 @@ def render(profile):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('profile', choices=('mint','caue'))
+    parser.add_argument('profile', choices=('mint', 'caue'))
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     args.output.write_text(render(args.profile))

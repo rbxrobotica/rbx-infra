@@ -170,6 +170,116 @@ requests or claim a financial hard cap based on the circuit breaker alone.
 
 See [ADR-0031](https://github.com/rbxrobotica/rbx-governance/blob/main/docs/adr/ADR-0031-ai-finops-and-inference-resilience.md).
 
+### Bounded admission, conversation isolation and auditable errors (P0.1–P0.4)
+
+Ingress logs a credential-free correlation event before authentication or
+admission. An incoming valid `X-Correlation-Id` or `X-Request-Id` is preserved;
+otherwise the bridge generates an opaque 32-hex identifier. Every inference and
+error response carries `X-Correlation-Id`, and structured errors include it in
+the JSON body. Telemetry records correlation, tenant/user identifiers, path,
+phase, reason, source, category, status, retry eligibility, `next_eligible_at`
+when known, dispatch occurrence, queue depth and queue wait. Prompt content,
+credentials and provider keys are never logged.
+
+Conversation identity is the logical thread/conversation, never historical item
+IDs. Supported thread headers are `session-id`, `session_id`, `x-session-id`,
+`x-codex-session-id`, `thread-id` and `x-codex-thread-id`; turn metadata may also
+supply `thread_id`, `conversation_id` or `session_id`. Otherwise a conversation
+ID or `previous_response_id` scopes the reservation. Parent and child/subagent
+threads therefore proceed independently even when they share inherited history
+or item IDs. Response/item identifiers remain ownership evidence for affinity:
+they are checked against the authenticated tenant and cross-tenant reads are
+rejected with `cross_tenant_access_denied`.
+
+Same-conversation transitions use FIFO local waiters plus a tenant-scoped
+SHA-256 lock filename under the affinity volume's `route-locks` directory; lock
+files are not sharded, avoiding false collisions. In durable mode, legacy P1
+unscoped affinity rows are lazily migrated on first authorized access, with
+ownership recorded for response/item keys. The conversation lock is acquired
+before an execution slot is requested, so waiting on a conversation never
+consumes one of the three slots, and locks and slots are released on every exit.
+
+Admission uses three execution slots plus a bounded FIFO queue. Requests above
+capacity wait only for the admission deadline; provider connect/processing
+timeouts begin after admission. Per-tenant and per-user queue limits prevent one
+caller from occupying the whole queue. Disconnect polling while queued or
+waiting for the conversation lock cancels the request before dispatch. Rejected
+or canceled work never invokes policy dispatch/release and creates no
+monitored/billed spend. `/readyz` reports 503 while draining. Configuration is
+read by the rendered bridge at startup:
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `THALAMUS_MAX_QUEUE` | `32` | Maximum queued requests (three active slots are additional) |
+| `THALAMUS_ADMISSION_DEADLINE_SECONDS` | `30` | Maximum combined conversation-lock and queue wait |
+| `THALAMUS_MAX_QUEUED_PER_TENANT` | `8` | Maximum queued requests for one tenant |
+| `THALAMUS_MAX_QUEUED_PER_USER` | `4` | Maximum queued requests for one user |
+| `THALAMUS_AFFINITY_DB` | unset | Durable affinity/callback/circuit/lock state path |
+
+Actionable failures use `{"type":"error","error":{...}}` with `code`/`reason`,
+human-readable `message`, `source` (`local`, `provider`, `policy`, `circuit`),
+`phase`, `category`, `status`, `retryable`, `dispatch_occurred`,
+`correlation_id`, and optional `provider_status`, `retry_after` and
+`next_eligible_at`. Local admission/conflict rejections are HTTP 429 with
+`source: local` and `dispatch_occurred: false`; distinct reasons include
+`local_admission_queue_full`, `local_admission_tenant_limit`,
+`local_admission_user_limit`, `local_admission_deadline_exceeded`,
+`session_reservation_conflict` and `local_service_draining`. Provider 429 is
+`provider_rate_limited` with `source: provider`, `dispatch_occurred: true`,
+`provider_status: 429` and `Retry-After` only when the provider supplied one.
+A skipped circuit is `circuit_open` with real eligibility time. Policy denials
+are mapped to `budget_denied`, `institutional_quota_denied` or `policy_denied`
+without echoing policy content. Invalid JSON/model requests return HTTP 400
+`invalid_request`. No local rejection invents `Retry-After` or creates provider
+spend.
+
+P0 evidence (run without paid inference):
+
+- `python3 -B -m unittest -v` — 31 tests pass, including each local 429 path
+  (queue full, tenant/user limit, deadline, same-conversation conflict, drain),
+  provider 429 vs circuit-open metadata, policy budget/quota vs invalid request,
+  tenant isolation and legacy migration, shared-history subagents, same-thread
+  serialization, cancellation before dispatch, and no slot held while waiting a
+  conversation lock.
+- Simulated-provider load regression (`test_p0_4_...`) on both Mint and Cauê
+  profiles: Codex parent continuation, child/subagent with shared history,
+  five independent sessions and two Responses-compatible OpenCode fixture
+  sessions (nine accepted requests, simulated 200 ms provider delay). Observed
+  9 accepted / 9 provider dispatches / 9 releases, `max_active=3`, no duplicate
+  dispatch, no unexplained 429, and approximately 0.4 s maximum queue wait with
+  all responses HTTP 200. Queue depth/wait/outcome metrics are emitted in
+  `audit_event` JSON lines (`desktop_ingress`, `admission_queued`,
+  `admission_admitted`, `admission_rejected`, `inference_response`,
+  `provider_skipped`, `delivery_interrupted`).
+
+Rollout and rollback for P0 require explicit operator approval and are separate
+from implementation approval:
+
+1. Back up the existing affinity SQLite database and both bridge ConfigMaps.
+   Render both profiles and run the full test suite; review the generated
+   single-file bridges against the live ConfigMap and deployment.
+2. Roll out during low load, one bridge at a time, using the existing replica
+   and strategy constraints. Verify `/readyz`, one known continued thread (legacy
+   affinity migration), a new classifier-routed turn, authenticated errors with
+   correlation IDs, and that provider dispatch/release receipts match accepted
+   requests.
+3. Roll back by restoring the previous source and policy ConfigMaps and
+   restarting the respective deployment. Because the older bridge cannot read
+   tenant-scoped affinity rows, restore the pre-rollout affinity backup if
+   rollback must preserve affinity for sessions established before rollout;
+   otherwise expect pinned continuation sessions to require recovery/new threads.
+
+Unresolved risks / next gates: the OpenCode P0.4 case uses a simulated
+Responses-compatible client fixture; live OpenCode protocol conformance and
+client error rendering remain P3. Durable request identity/idempotency,
+exposure reservation/reconciliation and crash recovery remain P1; cross-node
+HA and coordinated storage remain P2. Local FIFO admission and file locks rely
+on one bridge's shared process/PVC semantics and are not a cross-node queue.
+In-flight disconnects after dispatch are still governed by provider observation
+and are never automatically redispatched; budget/quota classification depends
+on policy denial metadata containing stable budget/quota markers. Queue metrics
+are currently audit log events, not Prometheus counters.
+
 ## P2 — graceful termination and durable idempotency proposal
 
 The generated Mint and Cauê bridges handle SIGTERM/SIGINT by closing inference
