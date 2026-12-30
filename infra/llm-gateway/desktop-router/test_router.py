@@ -15,6 +15,9 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(classify('Classifique estes registros'), 'bounded')
         self.assertEqual(classify('Resuma este bug de Kubernetes'), 'engineering')
         self.assertEqual(classify('Bom dia'), 'general')
+        self.assertEqual(classify('Investigue a inflação e o PIB'), 'economics')
+        self.assertEqual(classify('Faça pesquisa de mercado dos concorrentes'), 'market_research')
+        self.assertEqual(classify('Otimize a logística e estoques'), 'logistics')
 
     def test_quota_fallback_and_affinity(self):
         state = RouteState()

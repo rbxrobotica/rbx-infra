@@ -16,7 +16,7 @@ and policy ConfigMaps and restarting the respective deployments.
 
 | Request | Initial candidate order |
 |---|---|
-| Engineering/general | DeepSeek, then Luna |
+| Engineering, economics, market research, logistics, general | DeepSeek, then Luna |
 | Bounded task with correlation | Luna, then DeepSeek |
 | Recognized continued conversation | Pinned actual provider |
 | Unknown auto continuation | Typed refusal; start a new task |
@@ -35,7 +35,7 @@ Fresh auto requests run a semantic classifier, in order: Mistral 5 Nano
 (`mistral-5-nano`), Luna (`gpt-6-luna`), then the deterministic rules.
 Each available classifier receives only the most recent user text (up to 4,000
 characters), a fixed classification instruction, and a 256-token output cap.
-The classifier accepts only the three enumerated task classes. Provider errors,
+The classifier accepts only the six enumerated task classes. Provider errors,
 missing credentials and invalid classifications advance the chain. A failed
 policy/audit callback stops the request. Each classifier attempt is authorized
 and released through the same governance callback as inference, with its own
@@ -44,7 +44,7 @@ receipt and the shared `route_id`; the release records the classification or
 only through the private classifier path. Actual inference is still DeepSeek or
 Luna. Affinity avoids additional classification calls on continuations.
 
-The deterministic fallback searches the user text for engineering keywords
+The deterministic fallback searches the user text for logistics, market research, economics and engineering keywords
 first, then bounded-task keywords (summary, extraction, translation, etc.), and
 otherwise selects general. The rules are provisional and classify only bounded user text. The default low effort is raised automatically for detected complex architecture, production, incident, security, permission, migration and related tasks. Explicit high effort remains supported. Codex app control receipts from thread creation or messaging, without a model-side call ID, are translated into ordinary user messages before routing and provider dispatch, preserving their delegated prompts. Other tool outputs still require established affinity. This is the
 legacy bridge pilot, not the new governed `/rbx/v1` lifecycle or a trained
