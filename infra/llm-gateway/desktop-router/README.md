@@ -184,6 +184,8 @@ For Mint, install the generated script and apply `p2-mint-drain-patch.yml` as a
 strategic merge patch to `deployment/mint-deepseek` in `llm-gateway`, keeping
 its existing RollingUpdate and PDB. The patch gives Kubernetes 630 seconds
 for termination and checks readiness on the frontend plus callback listener.
+The readiness exec probe uses a 15-second timeout and a 10-second period
+after the initial 4-second probe timed out under Tiger node load.
 The first replacement of an old bridge still uses its original shutdown
 behavior. Schedule that rollout without active desktop inference. Confirm the
 new pod probes and then exercise a controlled termination during an authorized
