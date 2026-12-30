@@ -20,6 +20,14 @@ data:
   ROBSON_API_HOST: "0.0.0.0"
   ROBSON_API_PORT: "8080"
 
+  # Venue (ADR-0056 section 3). binance_spot starts the daemon in
+  # non-trading mode: it reads the account and prepares the December
+  # cutover report, and refuses every venue mutation. Needs image
+  # sha-a9ae347c or later; older images refuse to start on this value.
+  # Keep robsond-deploy.yml's robson.rbx.io/venue annotation equal to
+  # this value, so a sync that changes it also recreates the pod.
+  ROBSON_VENUE: "binance_spot"
+
   # Logging
   RUST_LOG: "robsond=info,robson_engine=info,robson_exec=info,robson_store=info"
 
