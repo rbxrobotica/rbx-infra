@@ -3,10 +3,13 @@
 The caller must authorize and audit each candidate through Thalamus before
 executing it; this module has no provider credentials or network access.
 """
+import contextlib
 import hashlib
 import json
+import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -157,17 +160,55 @@ def keys_for(req, thread):
 
 
 class RouteState:
-    def __init__(self):
+    def __init__(self, database=None):
         self.pins = OrderedDict()
         self.lock = threading.Lock()
         self.active = set()
+        self.database = database
+        if database:
+            with contextlib.closing(sqlite3.connect(database)) as conn, conn:
+                conn.execute('CREATE TABLE IF NOT EXISTS affinity (key TEXT PRIMARY KEY, model TEXT NOT NULL)')
+
+    @staticmethod
+    def fingerprint(key):
+        return hashlib.sha256(key.encode()).hexdigest()
+
+    def lookup(self, keys):
+        if not self.database:
+            return {self.pins[k] for k in keys if k in self.pins}
+        try:
+            with contextlib.closing(sqlite3.connect(self.database)) as conn:
+                return {row[0] for key in set(keys)
+                        for row in conn.execute('SELECT model FROM affinity WHERE key = ?', (self.fingerprint(key),))}
+        except sqlite3.Error as exc:
+            raise OSError('affinity storage unavailable') from exc
+
+    def persist(self, keys, model):
+        if not self.database:
+            for key in keys:
+                self.pins[key] = model
+                self.pins.move_to_end(key)
+            while len(self.pins) > MAX_PINNED:
+                self.pins.popitem(last=False)
+            return
+        try:
+            with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+                conn.execute('BEGIN IMMEDIATE')
+                for key in set(keys):
+                    digest = self.fingerprint(key)
+                    row = conn.execute('SELECT model FROM affinity WHERE key = ?', (digest,)).fetchone()
+                    if row and row[0] != model:
+                        raise PermissionError('conflicting route affinity')
+                    conn.execute('INSERT OR IGNORE INTO affinity (key, model) VALUES (?, ?)', (digest, model))
+        except sqlite3.Error as exc:
+            raise OSError('affinity storage unavailable') from exc
 
     def plan(self, req, thread, available, classify_fresh=None):
         if req.get('model') != AUTO:
             raise PermissionError('unknown virtual model')
         keys = keys_for(req, thread)
         with self.lock:
-            pinned = {self.pins[k] for k in keys if k in self.pins}
+            pinned = self.lookup(keys)
         if len(pinned) > 1:
             raise PermissionError('conflicting route affinity')
         if pinned:
@@ -195,11 +236,7 @@ class RouteState:
                     if isinstance(value, str):
                         keys.append('item:' + value)
         with self.lock:
-            for key in keys:
-                self.pins[key] = model
-                self.pins.move_to_end(key)
-            while len(self.pins) > MAX_PINNED:
-                self.pins.popitem(last=False)
+            self.persist(keys, model)
 
 
 def normalized(req, model):
@@ -305,6 +342,8 @@ def _route_request(req, thread, available, state, execute, classifier):
             return 503, 'application/json', b''
         payload = normalized(req, candidate)
         details = {'route_id': route_id, 'requested_model': AUTO, 'route_class': reason, 'classifier_source': source, 'attempt': attempt, 'effort': payload['reasoning']['effort']}
+        if thread and 'thread:' + thread in keys:
+            details['affinity_hash'] = state.fingerprint('thread:' + thread)
         code, kind, data = execute(candidate, payload, details)
         if code == 200:
             state.remember(keys, candidate, response_objects(data, kind))

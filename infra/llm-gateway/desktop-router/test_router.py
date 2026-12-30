@@ -1,5 +1,6 @@
 import json
 import unittest
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from router import AUTO, DEEPSEEK, LUNA, MISTRAL, RouteState, classify, route_request, semantic_classify
@@ -89,6 +90,20 @@ class RouterTests(unittest.TestCase):
             self.assertEqual(seen,[DEEPSEEK])
         with self.assertRaises(PermissionError):
             route_request({'model':'deepseek-v4-pro'},None,{DEEPSEEK,LUNA},RouteState(),lambda *_:self.fail('upstream called'))
+
+    def test_durable_affinity_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / 'affinity.sqlite')
+            initial = RouteState(database)
+            req = {'model': AUTO, 'input': 'Classifique registros'}
+            self.assertEqual(route_request(req, 'thread', {DEEPSEEK,LUNA}, initial, lambda m,*_: ok(m))[0], 200)
+            restored = RouteState(database)
+            continuation = {'model': AUTO, 'previous_response_id': 'resp_' + LUNA, 'input': 'Continue'}
+            seen = []
+            self.assertEqual(route_request(continuation, 'thread', {DEEPSEEK,LUNA}, restored, lambda m,*_: seen.append(m) or ok(m), lambda *_: self.fail('classifier reran'))[0], 200)
+            self.assertEqual(seen, [LUNA])
+            with self.assertRaises(PermissionError):
+                restored.remember(['thread:thread'], DEEPSEEK, {})
 
     def test_classifier_priority_and_fallback(self):
         for failing, expected in ((set(), MISTRAL), ({MISTRAL}, LUNA), ({MISTRAL,LUNA}, 'rules')):

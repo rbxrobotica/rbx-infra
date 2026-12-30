@@ -48,8 +48,20 @@ The deterministic fallback searches the user text for logistics, market research
 first, then bounded-task keywords (summary, extraction, translation, etc.), and
 otherwise selects general. The rules are provisional and classify only bounded user text. The default low effort is raised automatically for detected complex architecture, production, incident, security, permission, migration and related tasks. Explicit high effort remains supported. Codex app control receipts from thread creation or messaging, without a model-side call ID, are translated into ordinary user messages before routing and provider dispatch, preserving their delegated prompts. Other tool outputs still require established affinity. This is the
 legacy bridge pilot, not the new governed `/rbx/v1` lifecycle or a trained
-classifier. Its affinity map lives in process memory, so new conversations are
-needed after restart when prior state cannot be reconstructed. It retains the
+classifier. Set `THALAMUS_AFFINITY_DB=/var/lib/thalamus-affinity/routes.sqlite` on each
+bridge and mount a separate persistent ReadWriteOnce volume at
+`/var/lib/thalamus-affinity`. Using separate volumes preserves the identity
+boundary between Mint and Cauê. Each successful response commits SHA-256
+fingerprints of the thread, response and item identifiers with its actual
+model before delivery. A restart opens the same SQLite database and uses
+its saved affinity without reclassification. The database contains neither
+conversation content nor credentials. The durable mode does not evict older
+routes at the in-memory cache limit, and fails closed on storage errors or
+conflicting affinity. The Recreate deployment strategy avoids overlapping
+bridge instances. Sessions whose old affinity was already lost must be
+recovered from independently verified provenance or started in a new thread.
+The local-path storage available in this cluster survives pod restarts;
+node/disk loss requires backup or replicated storage for recovery. It retains the
 existing buffered Responses SSE delivery. The per-attempt cost receipt is an
 estimate from provider-reported usage; DeepSeek peak pricing is used as a
 conservative upper tariff. Durable cross-run dollar reservations, invoice
