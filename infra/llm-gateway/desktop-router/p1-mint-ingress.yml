@@ -26,6 +26,10 @@ spec:
     - from:
         - ipBlock:
             cidr: 158.220.116.31/32
+        - ipBlock:
+            cidr: 173.212.246.8/32
+        - ipBlock:
+            cidr: 5.189.178.212/32
       ports:
         - protocol: TCP
           port: 18192

@@ -105,13 +105,13 @@ the same local volume. Use this design only with the existing local filesystem.
 
 Rollout requires explicit production approval. Recommended order:
 
-1. Verify the live selectors, ports, mounts, node source address and policy
+1. Verify the live selectors, ports, mounts, three authorized SSH node source addresses and policy
    bindings against the current cluster. Back up both affinity databases and
    the current ConfigMaps. Render both gateway scripts and run the tests.
 2. Update each bridge in turn, using Recreate and one replica until the old
    callback implementation is completely replaced. Verify authentication,
    actual dispatch/release receipts, continued sessions and callback isolation.
-3. Apply `p1-mint-ingress.yml`. Verify from the existing authorized SSH node
+3. Apply `p1-mint-ingress.yml`. Verify from each existing authorized SSH node
    that the private Service answers `/models` with HTTP 401 and that an
    authenticated synthetic turn succeeds. Validate the exact ingress policy
    with the active CNI before enabling the bootstrap transport supervisor.
@@ -128,7 +128,7 @@ Rollout requires explicit production approval. Recommended order:
    Tailscale identity. Policy workers also require independent HA validation.
 
 Full node-failure tolerance requires replicated affinity storage (including
-transactional locking semantics) and redundant authenticated SSH/Tailscale
+transactional locking semantics) and validated redundant authenticated SSH/Tailscale
 entry points. The cluster currently uses local-path RWO storage. A second pod
 on that node protects against pod failure only. Do not scale either bridge
 across nodes with separate affinity databases.
