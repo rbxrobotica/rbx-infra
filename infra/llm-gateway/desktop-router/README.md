@@ -31,7 +31,22 @@ validation errors, unknown continuations and pinned provider contexts cannot
 be retried across providers. Late failures are returned without a new attempt.
 The bridge bounds requested output to 32,768 tokens for auto requests.
 
-The rules are provisional and classify only bounded user text. The default low effort is raised automatically for detected complex architecture, production, incident, security, permission, migration and related tasks. Explicit high effort remains supported. Codex app control receipts from thread creation or messaging, without a model-side call ID, are translated into ordinary user messages before routing and provider dispatch, preserving their delegated prompts. Other tool outputs still require established affinity. This is the
+Fresh auto requests run a semantic classifier, in order: Mistral 5 Nano
+(`mistral-5-nano`), Luna (`gpt-6-luna`), then the deterministic rules.
+Each available classifier receives only the most recent user text (up to 4,000
+characters), a fixed classification instruction, and a 256-token output cap.
+The classifier accepts only the three enumerated task classes. Provider errors,
+missing credentials and invalid classifications advance the chain. A failed
+policy/audit callback stops the request. Each classifier attempt is authorized
+and released through the same governance callback as inference, with its own
+receipt and the shared `route_id`; the release records the classification or
+`failed`, and final inference records `classifier_source`. Mistral is accessible
+only through the private classifier path. Actual inference is still DeepSeek or
+Luna. Affinity avoids additional classification calls on continuations.
+
+The deterministic fallback searches the user text for engineering keywords
+first, then bounded-task keywords (summary, extraction, translation, etc.), and
+otherwise selects general. The rules are provisional and classify only bounded user text. The default low effort is raised automatically for detected complex architecture, production, incident, security, permission, migration and related tasks. Explicit high effort remains supported. Codex app control receipts from thread creation or messaging, without a model-side call ID, are translated into ordinary user messages before routing and provider dispatch, preserving their delegated prompts. Other tool outputs still require established affinity. This is the
 legacy bridge pilot, not the new governed `/rbx/v1` lifecycle or a trained
 classifier. Its affinity map lives in process memory, so new conversations are
 needed after restart when prior state cannot be reconstructed. It retains the
@@ -41,7 +56,12 @@ conservative upper tariff. Durable cross-run dollar reservations, invoice
 reconciliation and evaluation-driven adoption are subsequent Thalamus work.
 
 The Mistral Nano and Luna routing evaluations are separate Verentir workflows.
-Do not add Mistral to the desktop provider allowlist merely to evaluate it.
+For the classifier rollout, mount the Mistral key at `/run/mint/mistral` in both
+bridges and authorize `mistral-5-nano` in the dedicated desktop policies along
+with the existing two model IDs. The public bridge continues to reject explicit
+Mistral requests. Mistral usage is recorded as tokens; its dollar estimate is
+unknown pending a verified price book. Rollout requires operator approval for
+secret staging, policy updates and bridge deployment changes.
 
 Live compatibility test, 29 December: Codex CLI 0.177.1 used the virtual alias
 and read a synthetic file via a local command tool, returning the expected

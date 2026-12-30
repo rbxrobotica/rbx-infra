@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from router import AUTO, DEEPSEEK, LUNA, RouteState, classify, route_request
+from router import AUTO, DEEPSEEK, LUNA, MISTRAL, RouteState, classify, route_request, semantic_classify
 from render import render
 
 
@@ -87,11 +87,33 @@ class RouterTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             route_request({'model':'deepseek-v4-pro'},None,{DEEPSEEK,LUNA},RouteState(),lambda *_:self.fail('upstream called'))
 
+    def test_classifier_priority_and_fallback(self):
+        for failing, expected in ((set(), MISTRAL), ({MISTRAL}, LUNA), ({MISTRAL,LUNA}, 'rules')):
+            seen = []
+            def execute(model, payload, details):
+                seen.append(model)
+                self.assertEqual(details['route_id'], 'route')
+                if model in failing:
+                    return 429, 'application/json', b''
+                message = json.dumps({'class': 'bounded'})
+                doc = {'choices': [{'message': {'content': message}}]} if model == MISTRAL else {'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': message}]}]}
+                return 200, 'application/json', json.dumps(doc).encode()
+            self.assertEqual(semantic_classify('Classifique', {MISTRAL,LUNA}, execute, 'route'), ('bounded', expected))
+            self.assertEqual(seen, [MISTRAL] if expected == MISTRAL else [MISTRAL,LUNA])
+
+    def test_classifier_never_runs_for_affinity(self):
+        state = RouteState()
+        req = {'model': AUTO, 'input': 'hello'}
+        route_request(req, 'thread', {DEEPSEEK,LUNA}, state, lambda m,*_: ok(m), lambda *_: ('general', MISTRAL))
+        route_request(req, 'thread', {DEEPSEEK,LUNA}, state, lambda m,*_: ok(m), lambda *_: self.fail('classifier reran'))
+
     def test_rendered_gateways_audit_each_attempt(self):
         for profile in ('mint','caue'):
             ns={'__name__':'test_gateway'}
             exec(compile(render(profile),profile,'exec'),ns)
             with patch.object(Path,'is_file',return_value=True):
+                with self.assertRaises(PermissionError):
+                    ns['mediate']('/responses',json.dumps({'model':MISTRAL,'input':'x'}).encode(),'t')
                 seen=[]
                 # Verify exact real mediate_fixed path, not just pure ranking.
                 def phase(metadata, payload=None, result=None):
@@ -103,11 +125,13 @@ class RouterTests(unittest.TestCase):
                 ns['check_phase']=phase
                 result=ns['mediate']('/responses',json.dumps({'model':AUTO,'input':'Classifique registros'}).encode(),'t')
                 self.assertEqual(result[0],200)
-                self.assertEqual([v[0]['model'] for v in seen],[LUNA,LUNA,DEEPSEEK,DEEPSEEK])
-                self.assertEqual([v[0]['phase'] for v in seen],['dispatch','release','dispatch','release'])
+                self.assertEqual([v[0]['model'] for v in seen],[MISTRAL,MISTRAL,LUNA,LUNA,LUNA,LUNA,DEEPSEEK,DEEPSEEK])
+                self.assertEqual([v[0]['phase'] for v in seen],['dispatch','release'] * 4)
                 self.assertEqual(len({v[0]['route_id'] for v in seen}),1)
-                self.assertEqual(seen[1][1]['provider_status'],429)
-                self.assertEqual(seen[3][1]['tokens'],12)
+                self.assertEqual(seen[1][1]['classifier_result'],'failed')
+                self.assertEqual(seen[3][1]['provider_status'],429)
+                self.assertEqual(seen[4][0]['classifier_source'],'rules')
+                self.assertEqual(seen[7][1]['tokens'],12)
 
 
 if __name__=='__main__': unittest.main()
