@@ -132,3 +132,40 @@ transactional locking semantics) and validated redundant authenticated SSH/Tails
 entry points. The cluster currently uses local-path RWO storage. A second pod
 on that node protects against pod failure only. Do not scale either bridge
 across nodes with separate affinity databases.
+
+## P0 — bounded recovery and circuit breaker (ADR-0031)
+
+Desktop Responses continue to be buffered with the existing 12 MiB limit and
+terminal-event validation before the governed release receipt. A truncated,
+malformed or otherwise unverifiable reply is recorded as `attempt_outcome:
+unknown`. Its provider status, when a response header was received, is retained
+separately. No automatic second inference is dispatched after an ambiguous
+transport failure or HTTP 5xx. No same-model automatic retry is enabled. A
+provider rejection (402/429), an unavailable credential, or a skipped open
+circuit can select an otherwise eligible alternate under the P1 history rules.
+Classifier rejection can try the second classifier; ambiguous classifier
+outcomes use the existing programmatic rules. Each actual provider invocation
+has a distinct attempt ID under the same route ID, with dispatch/release receipts.
+
+The account-local circuit is persisted with the existing affinity database,
+shared by processes mounting that volume. Two transient observations no more
+than 120 seconds apart open the circuit for 60 seconds. HTTP 429 opens it for
+at least 60 seconds, and 402 for at least one hour. Valid provider `Retry-After`
+values extend the cooldown. After eligibility, one leased half-open attempt
+can proceed; stale generations cannot close an open circuit. These are initial
+pilot settings. Circuit skips are logged with route and attempt IDs and cause
+no provider invocation. The probe is an otherwise authorized request, never an
+extra background inference. Mint and Cauê have independent databases and hence
+independent circuits until a shared transactional store is deployed.
+
+The release adds `monitored_cost_micros`, `monitored_cost_currency` and the
+versioned `monitored_cost_tariff` when known, while preserving legacy fields for
+existing readers. Missing monetary evidence remains null; HTTP outcomes do not
+establish a provider charge. Mistral usage has no verified tariff in this pilot.
+Provider invoices, reconciliation, pending exposure reservations, atomic hard
+monetary caps across callers, durable deduplication of desktop resubmissions,
+and incremental streaming with an appropriate authorization/release protocol
+remain implementation gates. Do not enable automatic replay of uncertain
+requests or claim a financial hard cap based on the circuit breaker alone.
+
+See [ADR-0031](https://github.com/rbxrobotica/rbx-governance/blob/main/docs/adr/ADR-0031-ai-finops-and-inference-resilience.md).

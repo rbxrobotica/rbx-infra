@@ -4,7 +4,7 @@ import unittest
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
-from router import AUTO, DEEPSEEK, LUNA, MISTRAL, RouteState, classify, route_request, semantic_classify
+from router import AUTO, DEEPSEEK, LUNA, MISTRAL, CIRCUIT_OPEN, UNKNOWN_OUTCOME, CircuitBreaker, RouteState, classify, route_request, semantic_classify
 from render import render
 
 
@@ -238,19 +238,76 @@ class RouterTests(unittest.TestCase):
                 def phase(metadata, payload=None, result=None):
                     seen.append((metadata, result))
                     if payload is not None:
-                        return 'dispatch',lambda: (429,'application/json',b'') if metadata['model']==LUNA else (
+                        return 'dispatch',lambda: (429,'application/json',b'') if metadata['model'] in (MISTRAL,LUNA) else (
                             200,'application/json',json.dumps({'id':'r','output':[], 'usage':{'total_tokens':12}}).encode())
                     return 'release',None
                 ns['check_phase']=phase
                 result=ns['mediate']('/responses',json.dumps({'model':AUTO,'input':'Classifique registros'}).encode(),'t')
                 self.assertEqual(result[0],200)
-                self.assertEqual([v[0]['model'] for v in seen],[MISTRAL,MISTRAL,LUNA,LUNA,LUNA,LUNA,DEEPSEEK,DEEPSEEK])
-                self.assertEqual([v[0]['phase'] for v in seen],['dispatch','release'] * 4)
+                self.assertEqual([v[0]['model'] for v in seen],[MISTRAL,MISTRAL,LUNA,LUNA,DEEPSEEK,DEEPSEEK])
+                self.assertEqual([v[0]['phase'] for v in seen],['dispatch','release'] * 3)
                 self.assertEqual(len({v[0]['route_id'] for v in seen}),1)
                 self.assertEqual(seen[1][1]['classifier_result'],'failed')
                 self.assertEqual(seen[3][1]['provider_status'],429)
                 self.assertEqual(seen[4][0]['classifier_source'],'rules')
-                self.assertEqual(seen[7][1]['tokens'],12)
+                self.assertEqual(seen[5][1]['tokens'],12)
+
+    def test_circuit_is_shared_and_has_single_half_open_probe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = str(Path(tmp) / 'circuit.sqlite')
+            now = [1000]
+            first = CircuitBreaker(database, lambda: now[0])
+            other = CircuitBreaker(database, lambda: now[0])
+            first.finish(LUNA, first.acquire(LUNA), 429, '120')
+            self.assertIsNone(other.acquire(LUNA))
+            self.assertIsNotNone(other.acquire(DEEPSEEK))
+            now[0] += 119
+            self.assertIsNone(other.acquire(LUNA))
+            now[0] += 1
+            probe = other.acquire(LUNA)
+            self.assertIsNotNone(probe)
+            self.assertIsNone(first.acquire(LUNA))
+            other.finish(LUNA, probe, 200)
+            self.assertIsNotNone(first.acquire(LUNA))
+
+    def test_circuit_transient_failure_window_and_stale_completion(self):
+        now = [1000]
+        breaker = CircuitBreaker(None, lambda: now[0])
+        breaker.finish(LUNA, breaker.acquire(LUNA), UNKNOWN_OUTCOME)
+        now[0] += 121
+        breaker.finish(LUNA, breaker.acquire(LUNA), UNKNOWN_OUTCOME)
+        stale = breaker.acquire(LUNA)
+        self.assertIsNotNone(stale)
+        breaker.finish(LUNA, breaker.acquire(LUNA), UNKNOWN_OUTCOME)
+        breaker.finish(LUNA, stale, 200)
+        self.assertIsNone(breaker.acquire(LUNA))
+
+    def test_unknown_inference_does_not_dispatch_another_provider(self):
+        for status in (UNKNOWN_OUTCOME, 500, 502, 503, 504):
+            calls = []
+            result = route_request({'model': AUTO, 'input': 'Corrija bug'}, 'thread',
+                {DEEPSEEK,LUNA}, RouteState(), lambda m,*_: calls.append(m) or (status,'application/json',b''))
+            self.assertEqual(result[0], status)
+            self.assertEqual(calls,[DEEPSEEK])
+
+    def test_rendered_truncated_stream_audits_unknown_and_avoids_fallback(self):
+        for profile in ('mint','caue'):
+            ns={'__name__':'test_gateway'}
+            exec(compile(render(profile),profile,'exec'),ns)
+            phases=[]
+            def phase(metadata, payload=None, result=None):
+                phases.append((metadata, result))
+                if metadata['phase']=='dispatch':
+                    return 'dispatch', lambda: (200,'text/event-stream',b'data: {"type":"response.created"}\n\n')
+                return 'release', None
+            ns['check_phase']=phase
+            result=ns['mediate']('/responses',json.dumps({'model':DEEPSEEK,'input':'x'}).encode())
+            self.assertEqual(result[0],UNKNOWN_OUTCOME)
+            self.assertEqual(len(phases),2)
+            self.assertEqual(phases[1][1]['provider_status'],200)
+            self.assertEqual(phases[1][1]['attempt_outcome'],'unknown')
+            self.assertIsNone(phases[1][1]['monitored_cost_micros'])
+
 
 
 if __name__=='__main__': unittest.main()
