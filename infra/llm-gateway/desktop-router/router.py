@@ -245,9 +245,10 @@ def keys_for(req, thread):
 
 class ProviderResponse(tuple):
     """HTTP result with transport metadata kept out of the provider payload."""
-    def __new__(cls, status, kind, data, retry_after=None):
+    def __new__(cls, status, kind, data, retry_after=None, provider_status=None):
         value = super().__new__(cls, (status, kind, data))
         value.retry_after = retry_after
+        value.provider_status = status if provider_status is None else provider_status
         return value
 
 

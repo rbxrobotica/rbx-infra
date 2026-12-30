@@ -29,7 +29,14 @@ def render(profile):
     provider_key = (KEYS / key_file).read_text().strip()''')
     code = replace(code, 'if not provider_key.startswith("sk-") or not provider_key.isprintable():', 'if not provider_key or not provider_key.isprintable() or (actual_model != MISTRAL and not provider_key.startswith("sk-")):')
     code = replace(code, 'http.client.HTTPSConnection("api.deepseek.com", timeout=210)', 'http.client.HTTPSConnection(host, timeout=10 if classifier_call else 210)')
-    code = replace(code, '        return r.status, r.headers.get_content_type(), content', '        return ProviderResponse(r.status, r.headers.get_content_type(), content, r.headers.get("Retry-After"))')
+    code = replace(code, '        content = r.read(MAX_REPLY + 1)\n        if len(content) > MAX_REPLY:\n            raise ValueError\n        return r.status, r.headers.get_content_type(), content', '''        retry_after = r.headers.get("Retry-After")
+        try:
+            content = r.read(MAX_REPLY + 1)
+            if len(content) > MAX_REPLY:
+                raise ValueError("provider reply exceeds limit")
+        except (OSError, ValueError, http.client.HTTPException):
+            return ProviderResponse(UNKNOWN_OUTCOME, "application/json", b"", retry_after, r.status)
+        return ProviderResponse(r.status, r.headers.get_content_type(), content, retry_after)''')
     code = replace(code, 'def mediate(path, body):', 'def mediate_fixed(path, body, routing=None):')
     code = replace(code, 'if model not in MODELS:', 'if model not in MODELS_ALLOWED and not (path == CLASSIFIER_PATH and model == MISTRAL):')
     if profile == 'mint':
@@ -42,7 +49,7 @@ def render(profile):
     # Preserve provider-reported usage in the release receipt without exposing content.
     code = replace(code, 'result={"provider_status": code, "tokens": tokens},', 'result={"provider_status": provider_status, "tokens": tokens, **billing},')
     code = replace(code, '    tokens = None\n    try:', '    tokens = None\n    billing = {"cost_basis": "unknown", "cost_micros_estimate": None, "monitored_cost_micros": None, "monitored_cost_currency": "USD"}\n    provider_status = None\n    retry_after = None\n    try:')
-    code = replace(code, '        code, kind, data = dispatch()', '        upstream = dispatch()\n        code, kind, data = upstream\n        provider_status = code\n        retry_after = getattr(upstream, "retry_after", None)')
+    code = replace(code, '        code, kind, data = dispatch()', '        upstream = dispatch()\n        code, kind, data = upstream\n        provider_status = getattr(upstream, "provider_status", code)\n        retry_after = getattr(upstream, "retry_after", None)')
     code = replace(code, '        code, kind, data = 502, "application/json", b""', '        code, kind, data = UNKNOWN_OUTCOME, "application/json", b""')
     code = replace(code, '    finish, _ = check_phase(', '    billing["attempt_outcome"] = "unknown" if code == UNKNOWN_OUTCOME or code == 408 or code >= 500 else "completed" if code == 200 else "rejected"\n    finish, _ = check_phase(')
 
