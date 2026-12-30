@@ -4,9 +4,11 @@ The caller must authorize and audit each candidate through Thalamus before
 executing it; this module has no provider credentials or network access.
 """
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import secrets
 import sqlite3
@@ -115,6 +117,80 @@ def normalize_desktop_delegation(req):
     return dict(req, input=normalized_items)
 
 
+def portable_message(item):
+    """A self-contained text message can be replayed without a provider item ID."""
+    if not isinstance(item, dict) or item.get('type') != 'message':
+        return None
+    if item.get('role') not in ('user', 'assistant', 'developer', 'system'):
+        return None
+    if set(item) - {'type', 'role', 'content', 'id', 'status', 'phase', 'internal_chat_message_metadata_passthrough'}:
+        return None
+    if item.get('status') not in (None, 'completed'):
+        return None
+    content = item.get('content')
+    if isinstance(content, str):
+        return {'type': 'message', 'role': item['role'], 'content': content}
+    if not isinstance(content, list) or not content:
+        return None
+    parts = []
+    for part in content:
+        if (not isinstance(part, dict) or part.get('type') not in ('input_text', 'output_text', 'text')
+                or not isinstance(part.get('text'), str) or set(part) - {'type', 'text', 'annotations', 'logprobs'}
+                or part.get('annotations') or part.get('logprobs')):
+            return None
+        parts.append({'type': 'output_text' if item['role'] == 'assistant' else 'input_text', 'text': part['text']})
+    return {'type': 'message', 'role': item['role'], 'content': parts}
+
+
+def item_fingerprint(item):
+    return hashlib.sha256(json.dumps(item, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+
+
+def portable_history(req):
+    """Replay only completed text exchanges. Opaque reasoning is discarded only
+    after a visible assistant answer; tools, references, attachments and partial
+    turns are deliberately ineligible. Return the retired reasoning IDs/digests.
+    """
+    if req.get('previous_response_id') or req.get('conversation') or req.get('prompt'):
+        return None
+    if req.get('context_management'):
+        return None
+    fields = {'model', 'input', 'instructions', 'tools', 'tool_choice', 'parallel_tool_calls', 'reasoning',
+              'text', 'max_output_tokens', 'stream', 'store', 'include', 'prompt_cache_key',
+              'metadata', 'temperature', 'top_p', 'truncation', 'service_tier', 'previous_response_id',
+              'conversation', 'prompt', 'context_management', 'stream_options', 'safety_identifier'}
+    if set(req) - fields:
+        return None
+    items = req.get('input')
+    if not isinstance(items, list) or not items or not isinstance(items[-1], dict) or items[-1].get('role') != 'user':
+        return None
+    messages, retired = [], {}
+    pending_reasoning = False
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        if item.get('type') == 'reasoning':
+            ident = item.get('id')
+            if not isinstance(ident, str) or not ident or ident in retired:
+                return None
+            retired[ident] = item_fingerprint(item)
+            pending_reasoning = True
+            continue
+        message = portable_message(item)
+        if message is None:
+            return None
+        if pending_reasoning:
+            visible = message['content']
+            visible = visible if isinstance(visible, str) else ''.join(part['text'] for part in visible)
+            if message['role'] != 'assistant' or item.get('phase') == 'commentary' or not visible.strip():
+                return None
+            pending_reasoning = False
+        messages.append(message)
+    if pending_reasoning or not any(m['role'] == 'assistant' for m in messages):
+        return None
+    return dict(req, input=messages), retired
+
+
 def continued(req):
     if req.get('previous_response_id') or req.get('conversation'):
         return True
@@ -165,9 +241,76 @@ class RouteState:
         self.lock = threading.Lock()
         self.active = set()
         self.database = database
+        self.migrated = {}
         if database:
             with contextlib.closing(sqlite3.connect(database)) as conn, conn:
                 conn.execute('CREATE TABLE IF NOT EXISTS affinity (key TEXT PRIMARY KEY, model TEXT NOT NULL)')
+                conn.execute('CREATE TABLE IF NOT EXISTS replays (thread TEXT PRIMARY KEY, retired TEXT NOT NULL)')
+                conn.execute('CREATE TABLE IF NOT EXISTS callbacks (handle TEXT PRIMARY KEY, digest TEXT NOT NULL, summary TEXT NOT NULL, expires REAL NOT NULL, audit TEXT)')
+            self.lock_dir = Path(database).parent / 'route-locks'
+            self.lock_dir.mkdir(mode=0o700, exist_ok=True)
+
+    @contextlib.contextmanager
+    def reserve(self, keys):
+        """Serialize overlapping routes across processes on the same local PVC.
+        Fixed lock shards bound disk usage; a collision returns a retryable 429.
+        """
+        with self.lock:
+            available = not any(key in self.active for key in keys)
+            if available:
+                self.active.update(keys)
+        if not available:
+            yield False
+            return
+        try:
+            with contextlib.ExitStack() as stack:
+                if self.database:
+                    for shard in sorted({self.fingerprint(key)[:3] for key in keys}):
+                        fd = stack.enter_context((self.lock_dir / shard).open('ab'))
+                        try:
+                            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            yield False
+                            return
+                yield True
+        finally:
+            with self.lock:
+                self.active.difference_update(keys)
+
+    @contextlib.contextmanager
+    def callback_connection(self):
+        try:
+            with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+                yield conn
+        except sqlite3.Error as exc:
+            raise OSError('callback storage unavailable') from exc
+
+    def callback_register(self, metadata, result):
+        summary = {'request': metadata['request'], 'phase': metadata['phase'], **(result or {})}
+        with self.callback_connection() as conn:
+            conn.execute('DELETE FROM callbacks WHERE expires < ?', (time.time(),))
+            conn.execute('INSERT INTO callbacks (handle,digest,summary,expires) VALUES (?,?,?,?)',
+                         (metadata['request'], item_fingerprint(metadata), json.dumps(summary), time.time() + 300))
+        return summary
+
+    def callback_consume(self, metadata, audit):
+        with self.callback_connection() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute('SELECT digest,summary FROM callbacks WHERE handle=? AND audit IS NULL AND expires>=?',
+                               (metadata['request'], time.time())).fetchone()
+            if not row or row[0] != item_fingerprint(metadata):
+                raise PermissionError('callback binding mismatch')
+            conn.execute('UPDATE callbacks SET audit=? WHERE handle=?', (audit, metadata['request']))
+            return json.loads(row[1])
+
+    def callback_verified(self, handle, audit, outcome):
+        with self.callback_connection() as conn:
+            row = conn.execute('SELECT audit,summary FROM callbacks WHERE handle=? AND expires>=?', (handle, time.time())).fetchone()
+            return bool(row and row[0] == audit and json.loads(row[1]) == outcome)
+
+    def callback_forget(self, handle):
+        with self.callback_connection() as conn:
+            conn.execute('DELETE FROM callbacks WHERE handle=?', (handle,))
 
     @staticmethod
     def fingerprint(key):
@@ -203,6 +346,70 @@ class RouteState:
         except sqlite3.Error as exc:
             raise OSError('affinity storage unavailable') from exc
 
+    def replay_record(self, thread):
+        if not self.database:
+            return self.migrated.get(thread)
+        try:
+            with contextlib.closing(sqlite3.connect(self.database)) as conn:
+                row = conn.execute('SELECT retired FROM replays WHERE thread = ?', (self.fingerprint(thread),)).fetchone()
+                return json.loads(row[0]) if row else None
+        except (sqlite3.Error, ValueError) as exc:
+            raise OSError('affinity storage unavailable') from exc
+
+    def clean_history(self, req, thread):
+        """Remove only previously retired reasoning; preserve new tool state."""
+        if not thread:
+            return req
+        record = self.replay_record(thread)
+        if record is None or not isinstance(req.get('input'), list):
+            return req
+        items = []
+        for item in req['input']:
+            ident = item.get('id') if isinstance(item, dict) else None
+            digest = record.get(self.fingerprint(ident)) if isinstance(ident, str) else None
+            if digest is not None:
+                if item.get('type') != 'reasoning' or digest != item_fingerprint(item):
+                    raise PermissionError('retired context changed')
+                continue
+            portable = portable_message(item)
+            if portable is not None and 'phase' in item:
+                portable['phase'] = item['phase']
+            items.append(portable or item)
+        return dict(req, input=items)
+
+    def rebind(self, thread, previous, model, retired, response):
+        """Atomically move the thread, retain old response/item ownership, and
+        record only hashes of reasoning that must never reach the new provider.
+        """
+        key = 'thread:' + thread
+        keys = self.response_keys([], response)
+        with self.lock:
+            recorded = self.replay_record(thread) or {}
+            recorded.update({self.fingerprint(ident): digest for ident, digest in retired.items()})
+            if not self.database:
+                if self.pins.get(key) != previous or any(self.pins.get(k, model) != model for k in keys):
+                    raise PermissionError('conflicting route affinity')
+                self.persist([key, *keys], model)
+                self.migrated[thread] = recorded
+                return
+            try:
+                with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    digest = self.fingerprint(key)
+                    row = conn.execute('SELECT model FROM affinity WHERE key = ?', (digest,)).fetchone()
+                    if not row or row[0] != previous:
+                        raise PermissionError('conflicting route affinity')
+                    for item_key in set(keys):
+                        item_digest = self.fingerprint(item_key)
+                        row = conn.execute('SELECT model FROM affinity WHERE key = ?', (item_digest,)).fetchone()
+                        if row and row[0] != model:
+                            raise PermissionError('conflicting route affinity')
+                        conn.execute('INSERT OR IGNORE INTO affinity (key, model) VALUES (?, ?)', (item_digest, model))
+                    conn.execute('UPDATE affinity SET model = ? WHERE key = ?', (model, digest))
+                    conn.execute('INSERT INTO replays (thread, retired) VALUES (?, ?) ON CONFLICT(thread) DO UPDATE SET retired=excluded.retired', (self.fingerprint(thread), json.dumps(recorded)))
+            except sqlite3.Error as exc:
+                raise OSError('affinity storage unavailable') from exc
+
     def plan(self, req, thread, available, classify_fresh=None):
         if req.get('model') != AUTO:
             raise PermissionError('unknown virtual model')
@@ -225,7 +432,8 @@ class RouteState:
         order = (preferred, LUNA if preferred == DEEPSEEK else DEEPSEEK)
         return tuple(model for model in order if model in available), classification, keys
 
-    def remember(self, keys, model, response):
+    @staticmethod
+    def response_keys(keys, response):
         response_id = response.get('id')
         if isinstance(response_id, str):
             keys = [*keys, 'response:' + response_id]
@@ -235,8 +443,11 @@ class RouteState:
                     value = item.get(field)
                     if isinstance(value, str):
                         keys.append('item:' + value)
+        return keys
+
+    def remember(self, keys, model, response):
         with self.lock:
-            self.persist(keys, model)
+            self.persist(self.response_keys(keys, response), model)
 
 
 def normalized(req, model):
@@ -311,16 +522,13 @@ def billing_observation(data, kind, model):
 
 def route_request(req, thread, available, state, execute, classifier=None):
     req = normalize_desktop_delegation(req)
+    # Reserve the thread before loading its current replay record.
     keys = keys_for(req, thread)
-    with state.lock:
-        if any(key in state.active for key in keys):
-            return 429, "application/json", b""
-        state.active.update(keys)
-    try:
+    with state.reserve(keys) as reserved:
+        if not reserved:
+            return 429, 'application/json', b''
+        req = state.clean_history(req, thread)
         return _route_request(req, thread, available, state, execute, classifier)
-    finally:
-        with state.lock:
-            state.active.difference_update(keys)
 
 
 def _route_request(req, thread, available, state, execute, classifier):
@@ -336,18 +544,35 @@ def _route_request(req, thread, available, state, execute, classifier):
     candidates, reason, keys = state.plan(req, thread, available, classify_fresh)
     if not candidates:
         return 503, 'application/json', b''
+    source_model = candidates[0] if reason == 'affinity' else None
+    replay = portable_history(req) if source_model and thread and state.lookup(['thread:' + thread]) == {source_model} else None
+    if replay:
+        alternate = LUNA if source_model == DEEPSEEK else DEEPSEEK
+        if alternate in available:
+            candidates = (*candidates, alternate)
     started = time.monotonic()
+    code, kind, data = 503, 'application/json', b''
     for attempt, candidate in enumerate(candidates, 1):
         if candidate not in available:
+            if replay and attempt == 1:
+                continue
             return 503, 'application/json', b''
-        payload = normalized(req, candidate)
-        details = {'route_id': route_id, 'requested_model': AUTO, 'route_class': reason, 'classifier_source': source, 'attempt': attempt, 'effort': payload['reasoning']['effort']}
+        migration = source_model is not None and candidate != source_model
+        payload = normalized(replay[0] if migration else req, candidate)
+        details = {'route_id': route_id, 'requested_model': AUTO, 'route_class': 'affinity_fallback' if migration else reason, 'classifier_source': source, 'attempt': attempt, 'effort': payload['reasoning']['effort']}
         if thread and 'thread:' + thread in keys:
             details['affinity_hash'] = state.fingerprint('thread:' + thread)
+        if migration:
+            details['fallback_from'] = source_model
+            details['fallback_status'] = code
         code, kind, data = execute(candidate, payload, details)
         if code == 200:
-            state.remember(keys, candidate, response_objects(data, kind))
+            response = response_objects(data, kind)
+            if migration:
+                state.rebind(thread, source_model, candidate, replay[1], response)
+            else:
+                state.remember(keys, candidate, response)
             return code, kind, data
-        if reason == 'affinity' or code not in RETRYABLE or time.monotonic() - started > 45:
+        if (reason == 'affinity' and not replay) or code not in RETRYABLE or time.monotonic() - started > 45:
             return code, kind, data
     return code, kind, data

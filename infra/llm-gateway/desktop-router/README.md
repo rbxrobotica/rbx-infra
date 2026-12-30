@@ -4,7 +4,7 @@ Phase 1 keeps the existing Mint token and Cauê ZITADEL paths, with a single
 advertised `thalamus-auto` Responses alias. The bridge accepts the existing
 explicit `deepseek-flash` alias during migration, while Pro is rejected. The
 policy callback authorizes and audits every actual model attempt, including a
-fallback; opaque continuation context is never sent to a different provider.
+fallback; opaque continuation context is never sent to a different provider. Completed text exchanges may migrate under the P1 rules below.
 
 The two baseline files are the private desktop bridge sources installed on
 29 December 2026 before this change. `render.py` produces the single-file
@@ -27,7 +27,7 @@ model IDs must appear in the dedicated desktop policy. Never put a provider
 key in a desktop TOML/catalog. A quota or explicit upstream availability error
 on a fresh request permits at most one alternate eligible provider attempt,
 with distinct dispatch/release receipts linked by `route_id`. Denials,
-validation errors, unknown continuations and pinned provider contexts cannot
+validation errors, unknown continuations and nonportable pinned provider contexts cannot
 be retried across providers. Late failures are returned without a new attempt.
 The bridge bounds requested output to 32,768 tokens for auto requests.
 
@@ -57,8 +57,7 @@ model before delivery. A restart opens the same SQLite database and uses
 its saved affinity without reclassification. The database contains neither
 conversation content nor credentials. The durable mode does not evict older
 routes at the in-memory cache limit, and fails closed on storage errors or
-conflicting affinity. The Recreate deployment strategy avoids overlapping
-bridge instances. Sessions whose old affinity was already lost must be
+conflicting affinity. Use the Recreate deployment strategy during migration from the legacy callback implementation. Sessions whose old affinity was already lost must be
 recovered from independently verified provenance or started in a new thread.
 The local-path storage available in this cluster survives pod restarts;
 node/disk loss requires backup or replicated storage for recovery. It retains the
@@ -84,3 +83,52 @@ full input and output history, including tool calls. A synthetic request using
 only `previous_response_id` and a tool output returned HTTP 400 upstream,
 as documented by the provider. The working Codex loop performs full replay.
 See https://api-docs.deepseek.com/guides/responses_api/ .
+
+## P1 — resilient transport and same-session fallback
+
+For a continued session, the original provider is attempted first to preserve
+its cache. If it has a retryable availability/quota failure or the credential
+is unavailable, one alternate provider can be attempted when the request
+contains complete, self-contained text exchanges. The dispatch and release
+receipts share a route ID and record the original provider and failure status.
+After a successful release, the new affinity is committed atomically. Old
+provider reasoning is removed only when a visible completed assistant answer
+exists, and only its hash is retained. Requests containing pending tools,
+provider references, attachments, or compaction state remain pinned. The
+alternate receives the full portable text history, so the first migration can
+incur an uncached input charge. The next turn stays on the new provider.
+
+SQLite now coordinates callback authorizations across bridge processes using
+one-use metadata digests and expiring receipts. The initiating bridge holds
+its inference payload locally. File locks serialize overlapping routes sharing
+the same local volume. Use this design only with the existing local filesystem.
+
+Rollout requires explicit production approval. Recommended order:
+
+1. Verify the live selectors, ports, mounts, node source address and policy
+   bindings against the current cluster. Back up both affinity databases and
+   the current ConfigMaps. Render both gateway scripts and run the tests.
+2. Update each bridge in turn, using Recreate and one replica until the old
+   callback implementation is completely replaced. Verify authentication,
+   actual dispatch/release receipts, continued sessions and callback isolation.
+3. Apply `p1-mint-ingress.yml`. Verify from the existing authorized SSH node
+   that the private Service answers `/models` with HTTP 401 and that an
+   authenticated synthetic turn succeeds. Validate the exact ingress policy
+   with the active CNI before enabling the bootstrap transport supervisor.
+4. On Mint, confirm the RWO claim supports concurrent pods on its bound node,
+   add startup/readiness checks on the Responses and callback listeners, then
+   switch to RollingUpdate (maxSurge 1, maxUnavailable 0) with two replicas.
+   Apply `p1-mint-pdb.yml` only after both replicas are healthy. Exercise callback
+   routing across instances and terminate one bridge pod during a synthetic
+   series to verify recovery. All replicas still depend on the same disk/node.
+5. Cauê's Tailscale identity must stay unique. Its gateway cannot be replicated
+   with the current combined Tailscale/gateway pod. Separate private ingress
+   from inference workers before scaling, and provision independent ingress
+   identities if redundant ingress is required. Do not clone the existing
+   Tailscale identity. Policy workers also require independent HA validation.
+
+Full node-failure tolerance requires replicated affinity storage (including
+transactional locking semantics) and redundant authenticated SSH/Tailscale
+entry points. The cluster currently uses local-path RWO storage. A second pod
+on that node protects against pod failure only. Do not scale either bridge
+across nodes with separate affinity databases.

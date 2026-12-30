@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 import tempfile
 from pathlib import Path
@@ -105,6 +106,83 @@ class RouterTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 restored.remember(['thread:thread'], DEEPSEEK, {})
 
+    def test_completed_text_fallback_and_durable_retirement(self):
+        def message(role, text, ident=None):
+            item = {'type': 'message', 'role': role, 'content': text}
+            if ident:
+                item['id'] = ident
+            return item
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / 'affinity.sqlite')
+            origin = RouteState(database)
+            route_request({'model': AUTO, 'input': 'Classifique'}, 'thread', {DEEPSEEK,LUNA}, origin, lambda m,*_: ok(m))
+            reasoning = {'type':'reasoning','id':'reason-old','encrypted_content':'opaque'}
+            origin.remember(['item:reason-old'], LUNA, {})
+            history = [message('user','Classifique'), reasoning, message('assistant','Resposta','msg_'+LUNA), message('user','Continue')]
+            seen = []
+            def execute(model, payload, details):
+                seen.append((model,payload,details))
+                return (429,'application/json',b'') if model == LUNA else ok(model)
+            request = {'model':AUTO,'input':history}
+            self.assertEqual(route_request(request,'thread',{DEEPSEEK,LUNA},origin,execute)[0],200)
+            self.assertEqual([v[0] for v in seen],[LUNA,DEEPSEEK])
+            self.assertEqual(seen[1][2]['route_class'],'affinity_fallback')
+            self.assertEqual(seen[1][2]['fallback_from'],LUNA)
+            self.assertEqual(seen[1][2]['fallback_status'],429)
+            self.assertEqual(seen[0][2]['route_id'],seen[1][2]['route_id'])
+            self.assertNotIn('opaque',json.dumps(seen[1][1]))
+            self.assertNotIn('msg_'+LUNA,json.dumps(seen[1][1]))
+            restarted = RouteState(database)
+            self.assertEqual(restarted.lookup(['thread:thread']),{DEEPSEEK})
+            self.assertEqual(restarted.lookup(['item:reason-old']),{LUNA})
+            new_reason = {'type':'reasoning','id':'reason-new','encrypted_content':'new-provider-state'}
+            restarted.remember(['item:reason-new'],DEEPSEEK,{})
+            continued = dict(request,input=history+[new_reason,message('assistant','Nova resposta','msg_'+DEEPSEEK),message('user','Outra')])
+            seen.clear()
+            self.assertEqual(route_request(continued,'thread',{DEEPSEEK,LUNA},restarted,execute)[0],200)
+            self.assertEqual([v[0] for v in seen],[DEEPSEEK])
+            self.assertIn('new-provider-state',json.dumps(seen[0][1]))
+            self.assertNotIn('reason-old',json.dumps(seen[0][1]))
+            changed = dict(reasoning,encrypted_content='changed')
+            with self.assertRaises(PermissionError):
+                route_request(dict(request,input=[history[0],changed,*history[2:]]),'thread',{DEEPSEEK,LUNA},restarted,execute)
+
+    def test_fallback_refuses_pending_tools_and_foreign_reference(self):
+        state = RouteState()
+        route_request({'model':AUTO,'input':'Classifique'},'thread',{DEEPSEEK,LUNA},state,lambda m,*_:ok(m))
+        user = {'type':'message','role':'user','content':'Continue'}
+        assistant = {'type':'message','role':'assistant','content':'OK'}
+        for req in ({'input':[assistant,{'type':'function_call','call_id':'x'},user]},
+                    {'input':[assistant,user],'previous_response_id':'resp_'+LUNA},
+                    {'input':[assistant,{'type':'reasoning','id':'pending'},user]},
+                    {'input':[assistant,user],'unknown_provider_state':'opaque'}):
+            seen=[]
+            self.assertEqual(route_request(dict(req,model=AUTO),'thread',{DEEPSEEK,LUNA},state,
+                             lambda m,*_:seen.append(m) or (429,'application/json',b''))[0],429)
+            self.assertEqual(seen,[LUNA])
+
+    def test_cross_instance_callback_and_route_reservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory)/'db.sqlite')
+            a,b = RouteState(database),RouteState(database)
+            metadata = {'model': LUNA,'phase':'dispatch','request':'nonce'}
+            expected = a.callback_register(metadata,None)
+            with self.assertRaises(PermissionError):
+                b.callback_consume(dict(metadata,model=DEEPSEEK),'audit')
+            self.assertEqual(b.callback_consume(metadata,'audit'),expected)
+            with self.assertRaises(PermissionError):
+                b.callback_consume(metadata,'second')
+            self.assertFalse(a.callback_verified('nonce','wrong',expected))
+            self.assertTrue(a.callback_verified('nonce','audit',expected))
+            a.callback_forget('nonce')
+            self.assertFalse(b.callback_verified('nonce','audit',expected))
+            with a.reserve(['thread:x']) as reserved:
+                self.assertTrue(reserved)
+                with b.reserve(['thread:x']) as other:
+                    self.assertFalse(other)
+            with b.reserve(['thread:x']) as other:
+                self.assertTrue(other)
+
     def test_classifier_priority_and_fallback(self):
         for failing, expected in ((set(), MISTRAL), ({MISTRAL}, LUNA), ({MISTRAL,LUNA}, 'rules')):
             seen = []
@@ -124,6 +202,29 @@ class RouterTests(unittest.TestCase):
         req = {'model': AUTO, 'input': 'hello'}
         route_request(req, 'thread', {DEEPSEEK,LUNA}, state, lambda m,*_: ok(m), lambda *_: ('general', MISTRAL))
         route_request(req, 'thread', {DEEPSEEK,LUNA}, state, lambda m,*_: ok(m), lambda *_: self.fail('classifier reran'))
+
+    def test_rendered_cross_instance_dispatch_and_release(self):
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                with patch.dict(os.environ, {'THALAMUS_AFFINITY_DB': str(Path(tmp) / 'routes.sqlite')}):
+                    primary, sibling = {'__name__': 'test_gateway'}, {'__name__': 'test_gateway'}
+                    for ns in (primary, sibling):
+                        exec(compile(render(profile), profile, 'exec'), ns)
+                phases = []
+                def policy(call):
+                    metadata = json.loads(call['prompt'])
+                    phases.append(metadata['phase'])
+                    audit = 'audit-' + metadata['phase']
+                    req = {'model': metadata['model'], 'messages': [{'role': 'user', 'content': call['prompt']}]}
+                    result = sibling['backend'](req, audit)
+                    with self.assertRaises(PermissionError):
+                        sibling['backend'](req, audit)
+                    return audit, json.loads(result['choices'][0]['message']['content'])
+                primary['policy_call'] = policy
+                primary['forward'] = lambda path, body: (200, 'application/json',
+                    json.dumps({'id': 'r', 'output': [], 'usage': {'total_tokens': 12}}).encode())
+                self.assertEqual(primary['mediate']('/responses', json.dumps({'model': DEEPSEEK, 'input': 'x'}).encode())[0], 200)
+                self.assertEqual(phases, ['dispatch', 'release'])
 
     def test_rendered_gateways_audit_each_attempt(self):
         for profile in ('mint','caue'):

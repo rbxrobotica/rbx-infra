@@ -51,6 +51,33 @@ def render(profile):
     code = code.replace('DeepSeek: limite de uso. Confira o painel antes de tentar novamente.', 'Thalamus: limite de uso nas rotas elegíveis ou afinidade de sessão.')
     code = code.replace('Chamada interrompida no caminho RBX. Sem rota alternativa.', 'Chamada interrompida no caminho governado RBX.')
     code = code.replace('except PermissionError:\n            self.fail(403)', 'except PermissionError as exc:\n            print("route_denied", str(exc) if str(exc) in ("unknown continuation; start a new task in Thalamus", "conflicting route affinity", "unknown virtual model", "model not permitted") else "policy_or_callback", flush=True)\n            self.fail(403)')
+    # The originating bridge keeps the prompt and provider dispatch closure in
+    # memory. Any sibling on the shared local PVC may consume the one-use
+    # authorization callback; only the origin can execute the provider call.
+    metadata = 'metadata' if profile == 'mint' else 'body'
+    code = replace(code, f'    ticket = {{"binding": ({metadata}, payload, result)}}', f'''    if ROUTER.database:
+        ROUTER.callback_register({metadata}, result)
+        try:
+            audit, outcome = policy_call(call)
+            if not ROUTER.callback_verified(handle, audit, outcome):
+                raise PermissionError("callback receipt mismatch")
+            return audit, partial(forward, *payload) if payload is not None else None
+        finally:
+            ROUTER.callback_forget(handle)
+    ticket = {{"binding": ({metadata}, payload, result)}}''')
+    code = replace(code, '    with LOCK:\n        ticket = PENDING.get(metadata["request"])', '''    if ROUTER.database:
+        if msg["role"] != "user" or req["model"] != metadata["model"]:
+            raise PermissionError("callback binding mismatch")
+        summary = ROUTER.callback_consume(metadata, audit)
+        tokens = summary.get("tokens")
+        return {"model": req["model"], "choices": [{"index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": encode(summary).decode()}}],
+                "usage": {"total_tokens": tokens} if tokens is not None else {}}
+    with LOCK:
+        ticket = PENDING.get(metadata["request"])''')
+    # A disconnected desktop must not trigger a second HTTP write or traceback.
+    code = replace(code, '            self.reply(code, data, kind)\n        except PermissionError', '            self.reply(code, data, kind)\n        except (BrokenPipeError, ConnectionResetError):\n            print("desktop_disconnected", flush=True)\n        except PermissionError')
+    code = replace(code, 'if not is_backend and not SLOTS.acquire(blocking=False):\n            return self.fail(503)', 'if not is_backend and not SLOTS.acquire(blocking=False):\n            return self.fail(429)')
     # Existing explicit DeepSeek requests remain supported during bootstrap migration.
     wrapper = '''\n\nROUTER = RouteState(os.environ.get("THALAMUS_AFFINITY_DB"))\n\ndef mediate(path, body, thread=None):\n    req = json.loads(body, object_pairs_hook=unique_fields)\n    if req.get("model") == DEEPSEEK:\n        return mediate_fixed(path, body)\n    if req.get("model") != AUTO or path != "/responses":\n        raise PermissionError("model not permitted")\n    available = {model for model, key in ((DEEPSEEK, "deepseek"), (LUNA, "openai")) if (KEYS / key).is_file()}\n    def execute(model, payload, details):\n        return mediate_fixed(path, encode(payload), details)\n    classifier_available = available | ({MISTRAL} if (KEYS / "mistral").is_file() else set())\n    def classifier(text, route_id):\n        return semantic_classify(text, classifier_available, lambda model, payload, details: mediate_fixed(CLASSIFIER_PATH, encode(payload), details), route_id)\n    try:\n        return route_request(req, thread, available, ROUTER, execute, classifier)\n    except PermissionError:\n        items = req.get("input")\n        kinds = sorted({(item.get("type") if item.get("type") in ("message", "reasoning", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "item_reference", "compaction") else "other", item.get("role") if item.get("role") in ("user", "assistant", "developer", "system") else "other") for item in items if isinstance(item, dict)}) if isinstance(items, list) else []\n        print("route_rejected", "thread_present", bool(thread), "previous_present", bool(req.get("previous_response_id")), "conversation_present", bool(req.get("conversation")), "item_kinds", kinds, flush=True)\n        raise\n\n'''
     code = replace(code, 'if __name__ == "__main__":', shared + wrapper + 'if __name__ == "__main__":')
