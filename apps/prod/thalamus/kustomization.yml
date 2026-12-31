@@ -11,4 +11,4 @@ resources:
   - network-policy.yml
 images:
   - name: ghcr.io/rbxrobotica/thalamus-core
-    newTag: sha-bc7ca57
+    newTag: sha-4c82e49

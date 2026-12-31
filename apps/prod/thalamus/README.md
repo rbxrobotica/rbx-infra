@@ -45,9 +45,18 @@ Owned exclusively by `thalamus_migrator`. Run `thalamus-migrate` (in the
 image) with `THALAMUS_MIGRATE_DATABASE_URL` using the migrator credentials;
 never grant DDL to `thalamus_app`.
 
+Current migrations through `0010_run_ledger_finops` (0008 idempotency scoping,
+0009 stale execution recovery, 0010 FinOps cost projection) are embedded in the
+image. Apply them with `thalamus-migrate` before starting an image that depends
+on them; see `docs/runbooks/THALAMUS-ROLLOUT-2026-12-31.md` for the staged
+rollout, compatibility and authorization checklist.
+
 ## Rollback
 
-Roll back the image tag; the legacy `/v1/*` surface stays available. Never
-bypass Thalamus to restore service (no LiteLLM key redistribution).
-NetworkPolicy closure of LiteLLM (deny non-Thalamus namespaces) is Gate F —
-only after consumer migration.
+Roll back the image tag; the legacy `/v1/*` surface stays available. Schema
+changes are additive (or replace indexes/views) and safe for the previous image,
+but runs recovered as `outcome_unknown` remain terminal; restore the
+pre-migration backup only under an authorized rollback. Never bypass Thalamus
+to restore service (no LiteLLM key redistribution). NetworkPolicy closure of
+LiteLLM (deny non-Thalamus namespaces) is Gate F — only after consumer
+migration. See `docs/runbooks/THALAMUS-ROLLOUT-2026-12-31.md`.

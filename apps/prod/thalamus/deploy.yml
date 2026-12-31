@@ -8,6 +8,11 @@ metadata:
     app.kubernetes.io/part-of: thalamus
 spec:
   replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: thalamus-server
@@ -24,8 +29,9 @@ spec:
         runAsUser: 10001
       containers:
         - name: thalamus-server
-          # Tag pinned via the kustomize images transformer
-          # (kustomization.yml newTag), per Pattern R.
+          # Pinned exclusively via kustomization.yml newTag (Pattern R: no
+          # hardcoded sha here). Always deploy via ArgoCD or
+          # `kubectl apply -k apps/prod/thalamus`, never raw `kubectl apply -f`.
           image: ghcr.io/rbxrobotica/thalamus-core:latest
           imagePullPolicy: IfNotPresent
           args: ["/etc/thalamus/policy.json"]
@@ -72,18 +78,37 @@ spec:
               value: '{"glm-test": {"basis": "subscription", "currency": "USD"}, "coding.standard": {"basis": "subscription", "currency": "USD"}}'
             - name: THALAMUS_TOKEN_INTROSPECTION_URL
               value: "http://rbx-token-service.rbx-identity.svc.cluster.local:8082/v1/delegation/introspect"
+          # Startup/liveness probe only /healthz (process-local, no DB). Under
+          # host CPU saturation observed on 2026-12-30, 1-2s timeouts can flap;
+          # keep a bounded 5s liveness timeout and a generous startup budget.
+          # Database reachability belongs to /readyz, not liveness.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
-            initialDelaySeconds: 3
+            initialDelaySeconds: 5
             periodSeconds: 10
+            # /readyz probes the external Jaguar PostgreSQL (and token
+            # introspection). A 1s timeout flapped under host load and emitted
+            # kubelet context-deadline events; allow a bounded 5s probe.
+            timeoutSeconds: 5
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             initialDelaySeconds: 3
             periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
           resources:
             requests:
               cpu: 100m

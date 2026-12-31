@@ -61,6 +61,45 @@ spec:
                   UPDATE budgets
                   SET consumed_tokens = 0, updated_at = now()
                   WHERE period = 'day';
+                # A server crash between the atomic run execution claim and
+                # finalize leaves a run `executing`. Live servers renew
+                # execution_claimed_at as a lease heartbeat (default 60 s), so
+                # a healthy long-running call stays fresh and is not swept;
+                # only silent claims older than 15 minutes are recovered as
+                # terminal outcome_unknown (never re-execute: provider outcome
+                # may already be billed). The 15-minute window is canonical for
+                # the default THALAMUS_STALE_RUN_SECONDS=900; if that env is
+                # changed, update this SQL in the same change. Guarded so an
+                # older schema (pre migration 0009) does not fail the job; the
+                # DO block only runs once execution_claimed_at exists.
+                - "-c"
+                - >-
+                  DO $do$
+                  BEGIN
+                    IF EXISTS (
+                      SELECT 1 FROM information_schema.columns
+                      WHERE table_schema = current_schema()
+                        AND table_name = 'runs'
+                        AND column_name = 'execution_claimed_at'
+                    ) THEN
+                      UPDATE runs
+                      SET status = 'failed',
+                          execution_state = 'outcome_unknown',
+                          finished_at = now(),
+                          metadata = metadata || jsonb_build_object(
+                              'backend_error', 'execution_interrupted',
+                              'outcome_unknown', true)
+                      WHERE execution_state = 'executing'
+                        AND execution_claimed_at IS NOT NULL
+                        AND execution_claimed_at
+                            < now() - interval '15 minutes';
+                    -- Legacy NULL claims written by the pre-heartbeat image
+                    -- are recovered by the new server startup/lazy path using
+                    -- COALESCE(execution_claimed_at, started_at), never by
+                    -- this CronJob during the migration window.
+                    END IF;
+                  END
+                  $do$;
               resources:
                 requests:
                   cpu: 10m

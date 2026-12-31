@@ -98,6 +98,12 @@ class PreflightAssessmentTests(unittest.TestCase):
                 self.assertEqual(pending['status'], 'pending-rollout')
                 self.assertEqual(pending['errors'], 0)
                 self.assertFalse(all(pending['live_gateway']['features'].values()))
+                self.assertFalse(all(pending['live_gateway']['p1p2_features'].values()))
+                missing = [c for c in pending['checks']
+                           if c['name'] == 'live_gateway_p1p2']
+                self.assertEqual(len(missing), 1)
+                self.assertFalse(missing[0]['ok'])
+                self.assertEqual(missing[0]['severity'], 'warning')
 
                 rolled_out = assess_snapshot(
                     profile, snapshot(profile, rendered), rendered,
@@ -105,6 +111,7 @@ class PreflightAssessmentTests(unittest.TestCase):
                 )
                 self.assertEqual(rolled_out['status'], 'rolled-out')
                 self.assertEqual(rolled_out['errors'], 0)
+                self.assertTrue(all(rolled_out['live_gateway']['p1p2_features'].values()))
                 self.assertEqual(rolled_out['live_gateway']['sha256'],
                                  rolled_out['rendered_gateway']['sha256'])
 
@@ -183,6 +190,20 @@ class AuditAnalysisTests(unittest.TestCase):
         self.assertEqual(report['unique_dispatch_receipts'], 1)
         self.assertEqual(report['provider_models'], {'deepseek-flash': 1})
         self.assertEqual(report['provider_statuses'], {'200': 1})
+
+    def test_interrupted_delivery_does_not_look_like_unmatched_ingress(self):
+        lines = [
+            'audit_event {"event":"desktop_ingress","correlation_id":"c1"}',
+            'audit_event {"event":"delivery_interrupted","correlation_id":"c1",'
+            '"dispatch_occurred":true}',
+            'audit_event {"event":"desktop_ingress","correlation_id":"c2"}',
+            'audit_event {"event":"admission_rejected","correlation_id":"c2",'
+            '"reason":"local_service_draining","source":"local",'
+            '"dispatch_occurred":false}',
+        ]
+        report = analyze_audit(lines, 'mint')
+        self.assertEqual(report['unmatched_ingress'], [])
+        self.assertEqual(report['violations'], [])
 
     def test_caue_receipt_without_client_and_rejected_admission(self):
         lines = [
