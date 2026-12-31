@@ -1,5 +1,15 @@
 # Runbook: pgBackRest backup for the jaguar cluster (ADR-0012)
 
+> **Status 2026-12-31:** o papel Ansible e este runbook existem, mas o
+> pgBackRest **não está instalado** em `jaguar`; `rbx/backup/pgbackrest-cipher`
+> ainda não existe no pass e o off-site está desabilitado. O único backup atual
+> é o dump lógico validado do banco `thalamus`
+> (`/home/psyctl/merovelis/backups/thalamus-rollout-20261231/thalamus-pre-rollout.dump`),
+> sem WAL/PITR. O plano de execução, testes de restauração R1–R3 e autorizações
+> estão em `docs/runbooks/THALAMUS-POST-ROLLOUT-2026-12-31.md` seção 3; não
+> considerar backup/PITR operacional até R1–R3 passarem e `pgbackrest info`
+> mostrar full + faixa de WAL.
+
 Whole-cluster backup (ZITADEL, PowerDNS, Robson, Langfuse, warehouse,
 commerce) with continuous WAL archiving. Local repo first; off-site
 repo (rsync.net Zurich) is phase 4. The single disruptive step in the
@@ -143,3 +153,18 @@ goes to the audit repository, not here.
   gap; candidate for the observability stack, not for cron hacks).
 - Package upgrades: unhold, upgrade, re-hold, in a PR-documented step.
 - Retention or schedule changes are PRs against the role defaults.
+
+## Restore drill acceptance (R1–R3, 2026-12-31)
+
+- **R1 full restore:** restore latest local full into a disposable PostgreSQL
+  instance (never production); verify `schema_migrations` 0001–0010, counts for
+  `audit_events`, `runs`, `run_ledger`, `sessions`, and one known audit row;
+  record backup ID, RTO and RPO.
+- **R2 PITR:** restore to a timestamp before and after a known marker (create
+  the marker only in the disposable fixture, or use an existing backup/WAL
+  timestamp); verify the state at target and record `pg_controldata`/recovery
+  evidence and observed RPO (archive_timeout is 60 s plus transfer).
+- **R3 off-site restore:** repeat R1 from repo2 with a restore-only key after
+  the rsync.net account exists; compare counts/hash; wipe the target and
+  temporary secrets; retain redacted evidence. Do not declare PITR/HA until all
+  three pass and an alert for failed/overdue backups is active.

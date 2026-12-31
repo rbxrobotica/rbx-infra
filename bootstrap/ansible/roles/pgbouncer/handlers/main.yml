@@ -1,0 +1,6 @@
+---
+- name: Restart pgbouncer
+  systemd:
+    name: pgbouncer
+    state: restarted
+    enabled: true

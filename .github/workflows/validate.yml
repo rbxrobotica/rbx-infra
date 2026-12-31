@@ -135,8 +135,12 @@ jobs:
             -output json \
             "${manifests[@]}"
 
+      - name: Validate desktop-router GitOps copies match render.py
+        run: python3 -B -m unittest discover -s infra/llm-gateway/desktop-router -p 'test_gitops_*.py' -v
+
       - name: Validate rendered production overlays
         run: |
+          kubectl kustomize apps/prod/llm-gateway >/dev/null
           kubectl kustomize apps/prod/lda-prod >/dev/null
           kubectl kustomize apps/prod/rbx-catalog >/dev/null
           kubectl kustomize apps/prod/rbxsystems-ch >/dev/null

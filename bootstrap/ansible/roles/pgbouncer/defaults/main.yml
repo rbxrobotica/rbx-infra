@@ -1,0 +1,41 @@
+---
+# PgBouncer phase 1 for the shared PostgreSQL on jaguar (ADR-0503).
+# Not applied by this change: scoped initially to the Thalamus database so the
+# cluster can validate governed pooling before the shared fleet is migrated.
+pgbouncer_listen_port: 6432
+# Bound to the host's cluster address plus loopback; UFW allows only k3s nodes.
+pgbouncer_listen_addresses: "{{ ansible_host | default('161.97.147.76') }},127.0.0.1"
+pgbouncer_unix_socket_dir: /var/run/postgresql
+pgbouncer_config_path: /etc/pgbouncer/pgbouncer.ini
+pgbouncer_userlist_path: /etc/pgbouncer/userlist.txt
+pgbouncer_logfile: /var/log/postgresql/pgbouncer.log
+pgbouncer_pidfile: /var/run/postgresql/pgbouncer.pid
+pgbouncer_auth_type: scram-sha-256
+pgbouncer_admin_users: pgbouncer
+pgbouncer_stats_users: pgbouncer
+
+# Client budget: three Thalamus pods x r2d2 max_size(5) plus admin/migration
+# sessions = 15 steady connections; 120 client slots absorbs restart storms
+# without multiplying backend connections. Backend budget is capped below the
+# thalamus_app role limit (60) and the old measured 20 idle connections.
+pgbouncer_max_client_conn: 120
+pgbouncer_default_pool_size: 20
+pgbouncer_min_pool_size: 2
+pgbouncer_reserve_pool_size: 5
+pgbouncer_reserve_pool_timeout: 1
+pgbouncer_max_db_connections: 25
+pgbouncer_server_idle_timeout: 60
+pgbouncer_server_lifetime: 3600
+pgbouncer_query_wait_timeout: 5
+pgbouncer_client_idle_timeout: 300
+pgbouncer_ignore_startup_parameters: extra_float_digits
+
+pgbouncer_databases:
+  - name: thalamus
+    conninfo: "host=127.0.0.1 port=5432 dbname=thalamus"
+    pool_mode: transaction
+    pool_size: 20
+
+pgbouncer_users:
+  - name: thalamus_app
+    password_pass_key: rbx/thalamus/db-password

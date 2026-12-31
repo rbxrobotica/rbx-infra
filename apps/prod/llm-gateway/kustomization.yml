@@ -20,6 +20,8 @@ resources:
   - litellm-svc.yml
   # Network policy (deny external ingress)
   - network-policy.yml
+  # Desktop bridges Mint and Cauê (GitOps-owned ConfigMaps/Deployments)
+  - desktop-router
 
 labels:
   - pairs:

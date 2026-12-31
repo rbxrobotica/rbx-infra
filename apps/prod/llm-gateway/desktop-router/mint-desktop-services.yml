@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mint-desktop
+  namespace: llm-gateway
+  labels:
+    app.kubernetes.io/name: mint-deepseek
+    app.kubernetes.io/part-of: llm-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: mint-deepseek
+  ports:
+    - name: responses
+      port: 18192
+      targetPort: 18192
+      protocol: TCP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mint-callback
+  namespace: llm-gateway
+  labels:
+    app.kubernetes.io/name: mint-deepseek
+    app.kubernetes.io/part-of: llm-gateway
+spec:
+  type: ClusterIP
+  selector:
+    app: mint-deepseek
+  ports:
+    - name: http
+      port: 4000
+      targetPort: callback
+      protocol: TCP

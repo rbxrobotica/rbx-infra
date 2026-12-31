@@ -1,0 +1,3 @@
+{% for result in pgbouncer_password_results.results %}
+"{{ result.item.name }}" "{{ result.stdout | trim }}"
+{% endfor %}

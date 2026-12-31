@@ -1,0 +1,13 @@
+---
+# PgBouncer phase 1 for Thalamus (governed pooling on jaguar, ADR-0503).
+# NOT applied by merging this file. It requires explicit operator authorization
+# and a maintenance window; it never restarts PostgreSQL. Prerequisites:
+#   - pass key rbx/thalamus/db-password exists;
+#   - docs/runbooks/PGBOUNCER-GOVERNED-POOLING.md gates verified.
+# After running, route the thalamus-postgres Service Endpoints to jaguar:6432
+# (or a dedicated pooler Service) in a separate authorized manifest change.
+- name: Deploy governed PgBouncer for Thalamus
+  hosts: db_server
+  become: true
+  roles:
+    - pgbouncer
