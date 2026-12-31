@@ -653,7 +653,7 @@ class CircuitBreaker:
 
 
 class RouteState:
-    def __init__(self, database=None):
+    def __init__(self, database=None, coordination=None):
         self.pins = OrderedDict()
         self.lock = threading.Lock()
         self.condition = threading.Condition(self.lock)
@@ -663,6 +663,15 @@ class RouteState:
         self.database = database
         self.circuits = CircuitBreaker(database)
         self.migrated = {}
+        if coordination is not None:
+            self.coordination = coordination
+        elif database:
+            cls = globals().get('SharedCoordination')
+            if cls is None:
+                from coordination import SharedCoordination as cls
+            self.coordination = cls(database)
+        else:
+            self.coordination = None
         if database:
             with contextlib.closing(sqlite3.connect(database)) as conn, conn:
                 conn.execute('CREATE TABLE IF NOT EXISTS affinity (key TEXT PRIMARY KEY, model TEXT NOT NULL)')
@@ -715,11 +724,11 @@ class RouteState:
     @contextlib.contextmanager
     def reserve_scope(self, key, tenant='rbx', timeout=0.0, cancel_check=None,
                       deadline=None, immediate=False):
-        """Coordinate one logical conversation transition with FIFO local waiters
-        and a collision-safe lock file per tenant-scoped conversation.
+        """Coordinate one logical conversation transition with FIFO local waiters,
+        a collision-safe lock file and a shared expiring database lease.
 
         ``deadline`` is an absolute monotonic admission deadline. When supplied,
-        it is validated before a local reservation or file lock is granted; an
+        it is validated before a local reservation or lock is granted; an
         expired deadline is never admitted. ``immediate`` only attempts a
         non-blocking acquisition and reports ``busy`` without enqueueing.
         """
@@ -817,7 +826,34 @@ class RouteState:
                 if reason is not None:
                     yield LockResult(False, reason)
                     return
-                yield LockResult(True)
+                lease_token = None
+                if self.coordination is not None:
+                    while True:
+                        if cancel_check and cancel_check():
+                            reason = 'cancelled'
+                            break
+                        if explicit_deadline and time.monotonic() >= deadline:
+                            reason = 'deadline'
+                            break
+                        lease_token = self.coordination.try_acquire_conversation(scoped)
+                        if lease_token is not None:
+                            break
+                        remaining = deadline - time.monotonic()
+                        if immediate or remaining <= 0:
+                            reason = 'busy'
+                            break
+                        time.sleep(min(0.02, remaining))
+                if reason is not None:
+                    yield LockResult(False, reason)
+                    return
+                try:
+                    yield LockResult(True)
+                finally:
+                    if lease_token is not None:
+                        try:
+                            self.coordination.release_conversation(scoped, lease_token)
+                        except sqlite3.Error:
+                            pass
         finally:
             with self.condition:
                 self.active.discard(scoped)

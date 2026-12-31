@@ -437,7 +437,7 @@ limited to processes on the same node until the P2 storage/HA work. Tests:
 encrypted replay/expiry/corruption, replay across process restart, crash
 before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, and rendered Mint/Cauê gateways with a simulated
-provider; total suite on this branch is 56 tests.
+provider; the P0/P1 subset is 56 tests (65 with `test_p2_failover.py`).
 
 ## P2 — graceful termination and rollout patch
 
@@ -446,8 +446,61 @@ admission and returning HTTP 503 from `/readyz`. A new authenticated inference
 receives HTTP 503 before dispatch. In-flight requests retain their admission
 slot through the response write, and the callback listener remains available
 throughout the drain. After all admitted work completes, both listeners stop.
-The drain has a maximum duration of 600 seconds, after which interruption is
-possible. This deadline is an operational bound and does not authorize replay.
+The drain has a maximum duration of `THALAMUS_DRAIN_SECONDS` (default 600),
+after which interruption is possible. This deadline is an operational bound
+and does not authorize replay.
+
+### Shared coordination, readiness and recovery reporting (implemented offline)
+
+Replicas that mount the same SQLite volume now coordinate through
+`coordination.py` (tables `shared_slots` and `shared_conversations` in the
+affinity database). Every admission reserves an expiring shared execution slot
+scoped by `THALAMUS_MAX_ACTIVE` (default 3), and every conversation reservation
+acquires an expiring shared lease in addition to the local file lock. Leases
+carry an owner token bound to `THALAMUS_INSTANCE_ID` (generated per process
+when unset) and are renewed by a heartbeat while the process is alive. A
+crashed replica's slots and conversation leases therefore become available
+after at most `THALAMUS_LEASE_TTL_SECONDS` (default 30) without any replica
+releasing another replica's token. Shared storage errors reject admission with
+HTTP 503 `local_storage_unavailable` before dispatch and release any local
+capacity. SQLite transaction contention keeps the existing bounded polling
+loop, so a full shared capacity waits until the request deadline or until a
+slot is released.
+
+`/readyz` stays available to loopback probes without authentication (so the
+existing Mint exec probe and kubelet-local checks keep working). External
+callers must authenticate with the profile's normal client credential (Mint
+bearer; Cauê bearer JWT verification); denied readiness requests return the
+usual structured 401/403 error. A ready response reports `instance_id`,
+`storage` (`ok`/`ephemeral`/`unavailable`), `coordination` counters,
+`requests` states, `exposure_micros`, `unresolved_requests` and
+`recovered_requests`. The probe verifies durable write access to the ledger
+(`ledger_probe`) and coordination stats each time; it returns HTTP 503 while
+draining, after storage failure, or if coordination is unreadable. Startup
+recovery (`recover_expired`) runs before serving and is logged and reflected
+in `recovered_requests`; unresolved `outcome_unknown` requests remain counted
+and keep exposure reserved. A drain shutdown logs a summary with remaining
+active requests, unresolved requests and reserved exposure.
+
+The ledger now records a 5xx only as `outcome_unknown` when a provider dispatch
+was actually recorded; pre-dispatch local rejections (storage failure, drain,
+queue limits) are `not_executed` so the idempotency key can be retried after
+recovery. Tests in `test_p2_failover.py` cover expiring slot and conversation
+leases across instances, renewal, takeover after a crash, authenticated
+readiness and storage failure for both profiles, drain shutdown, startup
+recovery reporting, and a simulated crash failover scenario that asserts no
+duplicate dispatch and reports unresolved requests and reserved exposure.
+Run `python3 -B -m unittest test_router test_request_ledger test_p2_failover`
+(65 tests).
+
+Cross-node guarantees remain gated on shared/replicated storage: the cluster
+currently has only `local-path` RWO volumes, so this coordination is limited to
+replicas that can access the same SQLite file (same node/volume). Before
+scaling replicas across nodes, move the coordination and ledger tables to a
+shared transactional database or replicating volume with an equivalent
+transaction/lease contract; the small `SharedCoordination` API is intended to
+allow that replacement without changing admission or reservation logic. No
+manifest is applied to the cluster by this change.
 
 For Mint, install the generated script and apply `p2-mint-drain-patch.yml` as a
 strategic merge patch to `deployment/mint-deepseek` in `llm-gateway`, keeping

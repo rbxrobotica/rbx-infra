@@ -385,6 +385,8 @@ class RequestLedger:
             )''')
             conn.execute('CREATE INDEX IF NOT EXISTS request_attempts_tenant '
                          'ON request_attempts(tenant, settlement_state, reserved_at)')
+            conn.execute('CREATE TABLE IF NOT EXISTS ledger_probe ('
+                         'id INTEGER PRIMARY KEY CHECK (id = 1), checked_at REAL NOT NULL)')
         if limits:
             self.set_limits(limits)
 
@@ -412,6 +414,19 @@ class RequestLedger:
             raise
         finally:
             conn.close()
+
+    def health(self, now=None):
+        """Verify the ledger storage accepts a durable write (readiness probe)."""
+        now = self.clock() if now is None else now
+        with self._transaction() as conn:
+            conn.execute(
+                'INSERT INTO ledger_probe(id,checked_at) VALUES (1,?) '
+                'ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at',
+                (now,))
+            row = conn.execute('SELECT checked_at FROM ledger_probe WHERE id=1').fetchone()
+        if not row or float(row[0]) != float(now):
+            raise sqlite3.OperationalError('ledger probe did not persist')
+        return True
 
     def set_limits(self, limits):
         now = self.clock()
@@ -902,13 +917,18 @@ class RequestLedger:
                 state = 'outcome_unknown' if ambiguous else 'not_executed'
                 _log('ledger_dispatch_anomaly', request_id=request_id,
                      status=status, reason='success_without_recorded_dispatch')
-            elif ambiguous or status in UNKNOWN_STATUSES:
-                state = 'outcome_unknown'
             else:
                 any_dispatched = conn.execute(
                     'SELECT 1 FROM request_attempts WHERE request_id=? '
                     'AND dispatch_started=1 LIMIT 1', (request_id,)).fetchone()
-                state = 'rejected' if any_dispatched else 'not_executed'
+                # A 5xx only implies an unknown provider outcome once a dispatch
+                # was actually recorded. Local pre-dispatch rejections (storage
+                # unavailable, drain, admission) never consumed provider budget
+                # and must not poison the idempotency key.
+                if ambiguous or (status in UNKNOWN_STATUSES and any_dispatched):
+                    state = 'outcome_unknown'
+                else:
+                    state = 'rejected' if any_dispatched else 'not_executed'
             conn.execute(
                 'UPDATE request_ledger SET state=?, owner=NULL, lease_expires=NULL, '
                 'final_status=?, final_reason=?, final_provider_status=?, '

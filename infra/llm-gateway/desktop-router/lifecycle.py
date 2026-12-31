@@ -2,6 +2,7 @@
 from collections import Counter, deque
 import json
 import signal
+import sqlite3
 import threading
 import time
 
@@ -20,6 +21,7 @@ _REJECTION_META = {
     'local_admission_deadline_exceeded': (429, 'capacity', True, 'deadline', False),
     'session_reservation_conflict': (429, 'session_conflict', True, 'reservation_conflict', False),
     'client_cancelled': (499, 'cancelled', False, 'canceled', True),
+    'local_storage_unavailable': (503, 'gateway', True, 'storage_unavailable', False),
 }
 
 
@@ -46,15 +48,17 @@ class AdmissionOutcome:
 
 
 class AdmissionTicket:
-    __slots__ = ('drain', 'released', 'tenant', 'user', 'correlation_id', 'wait_ms')
+    __slots__ = ('drain', 'released', 'tenant', 'user', 'correlation_id', 'wait_ms',
+                 'slot_token')
 
-    def __init__(self, drain, tenant, user, correlation_id, wait_ms):
+    def __init__(self, drain, tenant, user, correlation_id, wait_ms, slot_token=None):
         self.drain = drain
         self.released = False
         self.tenant = tenant
         self.user = user
         self.correlation_id = correlation_id
         self.wait_ms = wait_ms
+        self.slot_token = slot_token
 
     def release(self):
         if not self.released:
@@ -117,8 +121,9 @@ class GracefulDrain:
     """
 
     def __init__(self, capacity, max_queue=32, admission_deadline=30.0,
-                 max_per_tenant=8, max_per_user=4, clock=time.monotonic):
+                 max_per_tenant=8, max_per_user=4, clock=time.monotonic, shared=None):
         self.capacity = capacity
+        self.shared = shared
         self.max_queue = max(0, max_queue)
         self.admission_deadline = admission_deadline
         self.max_per_tenant = max_per_tenant
@@ -141,6 +146,7 @@ class GracefulDrain:
             'reservation_conflict': 0,
             'canceled': 0,
             'draining': 0,
+            'storage_unavailable': 0,
             'wait_ms_total': 0.0,
             'wait_ms_max': 0.0,
             'max_active': 0,
@@ -236,7 +242,7 @@ class GracefulDrain:
                 return waiter
         return None
 
-    def _promote_locked(self, waiter):
+    def _promote_locked(self, waiter, slot_token=None):
         self._remove_locked(waiter)
         self.active += 1
         self.stats['admitted'] += 1
@@ -245,7 +251,7 @@ class GracefulDrain:
         self.stats['wait_ms_total'] += wait_ms
         self.stats['wait_ms_max'] = max(self.stats['wait_ms_max'], wait_ms)
         ticket = AdmissionTicket(self, waiter.tenant, waiter.user,
-                                 waiter.correlation_id, wait_ms)
+                                 waiter.correlation_id, wait_ms, slot_token=slot_token)
         return AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms, phase='admission')
 
     def _log_admitted(self, outcome, tenant, user, path, correlation_id, phase, immediate):
@@ -358,7 +364,34 @@ class GracefulDrain:
                         break
                     if (waiter.state == 'slot' and self._first_slot_locked() is waiter
                             and self.active < self.capacity):
-                        outcome = self._promote_locked(waiter)
+                        slot_token = None
+                        if self.shared is not None:
+                            try:
+                                slot_token = self.shared.acquire_slot(
+                                    waiter.tenant, waiter.user, self.capacity)
+                            except sqlite3.Error:
+                                self._remove_locked(waiter)
+                                wait_ms = max(0.0, (self.clock() - waiter.started) * 1000)
+                                outcome = self._record_failure_locked(
+                                    'local_storage_unavailable', wait_ms, phase=phase)
+                                self.condition.notify_all()
+                                break
+                            if slot_token is None:
+                                # Another replica holds the shared capacity; poll
+                                # until it releases or this request's deadline ends.
+                                remaining = deadline - self.clock()
+                                if remaining <= 0:
+                                    self._remove_locked(waiter)
+                                    wait_ms = max(0.0,
+                                                  (self.clock() - waiter.started) * 1000)
+                                    outcome = self._record_failure_locked(
+                                        'local_admission_deadline_exceeded',
+                                        wait_ms, phase=phase)
+                                    self.condition.notify_all()
+                                    break
+                                self.condition.wait(max(0.0, min(remaining, 0.05)))
+                                continue
+                        outcome = self._promote_locked(waiter, slot_token=slot_token)
                         self.condition.notify_all()
                         break
                     remaining = deadline - self.clock()
@@ -369,7 +402,7 @@ class GracefulDrain:
                             'local_admission_deadline_exceeded', wait_ms, phase=phase)
                         self.condition.notify_all()
                         break
-                    timeout = min(remaining, 0.05) if cancel_check else remaining
+                    timeout = min(remaining, 0.05) if (cancel_check or self.shared) else remaining
                     self.condition.wait(max(0.0, timeout))
             except BaseException:
                 if self._remove_locked(waiter):
@@ -440,13 +473,33 @@ class GracefulDrain:
                 depth = len(self.waiters)
             elif self.active < self.capacity and self._first_slot_locked() is None:
                 wait_ms = max(0.0, (self.clock() - start) * 1000)
-                self.active += 1
-                self.stats['admitted'] += 1
-                self.stats['max_active'] = max(self.stats['max_active'], self.active)
-                ticket = AdmissionTicket(self, tenant, user, correlation_id, wait_ms)
-                outcome = AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms,
-                                           phase='admission')
-                depth = len(self.waiters)
+                slot_token = None
+                if self.shared is not None:
+                    try:
+                        slot_token = self.shared.acquire_slot(tenant, user, self.capacity)
+                    except sqlite3.Error:
+                        outcome = self._record_failure_locked(
+                            'local_storage_unavailable', wait_ms, phase='admission')
+                        depth = len(self.waiters)
+                    else:
+                        if slot_token is None:
+                            return None
+                        self.active += 1
+                        self.stats['admitted'] += 1
+                        self.stats['max_active'] = max(self.stats['max_active'], self.active)
+                        ticket = AdmissionTicket(self, tenant, user, correlation_id, wait_ms,
+                                                 slot_token=slot_token)
+                        outcome = AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms,
+                                                   phase='admission')
+                        depth = len(self.waiters)
+                else:
+                    self.active += 1
+                    self.stats['admitted'] += 1
+                    self.stats['max_active'] = max(self.stats['max_active'], self.active)
+                    ticket = AdmissionTicket(self, tenant, user, correlation_id, wait_ms)
+                    outcome = AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms,
+                                               phase='admission')
+                    depth = len(self.waiters)
             else:
                 return None
         if outcome.admitted:
@@ -485,6 +538,14 @@ class GracefulDrain:
                                  cancel_check=cancel_check)
 
     def release(self, ticket=None):
+        slot_token = getattr(ticket, 'slot_token', None)
+        if slot_token is not None and self.shared is not None:
+            try:
+                self.shared.release_slot(slot_token)
+            except sqlite3.Error:
+                # The lease expires after its TTL; local capacity is still
+                # released so this process can continue serving.
+                pass
         with self.condition:
             if self.active > 0:
                 self.active -= 1
@@ -501,7 +562,7 @@ class GracefulDrain:
             return self.condition.wait_for(lambda: self.active == 0, timeout)
 
 
-def run_servers(front, back, drain, timeout=600):
+def run_servers(front, back, drain, timeout=600, summary=None):
     def stop(signum, frame):
         drain.begin()
 
@@ -511,9 +572,26 @@ def run_servers(front, back, drain, timeout=600):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     while drain.ready():
         time.sleep(0.1)
-    print("desktop_drain_started", flush=True)
+    snapshot = drain.snapshot()
+    log_event("desktop_drain_started", active=snapshot.get("active"),
+              queued=snapshot.get("queued"), timeout_seconds=timeout)
     completed = drain.wait(timeout)
-    print("desktop_drain_finished", "completed" if completed else "deadline_elapsed", flush=True)
+    report = {}
+    if summary is not None:
+        try:
+            value = summary()
+            if isinstance(value, dict):
+                report = value
+        except Exception as exc:
+            report = {"summary_error": type(exc).__name__}
+    log_event("desktop_drain_finished",
+              outcome="completed" if completed else "deadline_elapsed",
+              active=drain.snapshot().get("active"),
+              unresolved_requests=sum(
+                  int((report.get("requests") or {}).get(state, 0))
+                  for state in ("active", "outcome_unknown", "reconciled_unavailable")),
+              exposure_micros=report.get("exposure_micros"),
+              requests=report.get("requests"))
     for server in (front, back):
         server.shutdown()
         server.server_close()

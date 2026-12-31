@@ -140,6 +140,7 @@ def render(profile):
     code = (ROOT / f'{profile}-baseline.py').read_text()
     shared = ((ROOT / 'router.py').read_text() + '\n'
               + (ROOT / 'request_ledger.py').read_text() + '\n'
+              + (ROOT / 'coordination.py').read_text() + '\n'
               + (ROOT / 'lifecycle.py').read_text())
     if profile == 'mint':
         code = replace(
@@ -449,10 +450,18 @@ def render(profile):
         '''    def do_GET(self):
         self.correlation_id = request_correlation(self.headers)
         if not self.server.backend and self.path.split("?")[0] == "/readyz":
-            return self.reply(200 if DRAIN.ready() else 503, b"{}")
+            allowed, denied = readyz_authorized(self)
+            if not allowed:
+                return self.fail(*denied)
+            ready, payload = readiness_state()
+            return self.reply(200 if ready else 503, encode(payload))
 ''',
     )
-    code = replace(code, '    threading.Thread(target=back.serve_forever, daemon=True).start()\n    front.serve_forever()', '    run_servers(front, back, DRAIN)')
+    code = replace(
+        code,
+        '    threading.Thread(target=back.serve_forever, daemon=True).start()\n    front.serve_forever()',
+        '    run_servers(front, back, DRAIN, float(os.environ.get(\"THALAMUS_DRAIN_SECONDS\", \"600\")), summary=lambda: IDEMPOTENCY.snapshot())',
+    )
     # Preserve transport metadata for circuit accounting after the release receipt.
     code = replace(code, '    return code, kind, data if code == 200 else b""', '    return ProviderResponse(code, kind, data if code == 200 else b"", retry_after, provider_status if provider_status is not None else code, billing=billing)')
     # Existing explicit DeepSeek requests remain supported during bootstrap migration.
@@ -477,17 +486,40 @@ def render(profile):
         tenant = TENANT
     return tenant, "caue:" + subject
 '''
-    wrapper = f'''\n\nDRAIN = GracefulDrain(
-    3,
+    if profile == 'mint':
+        readiness_auth = '''def readyz_authorized(handler):
+    peer = handler.client_address[0] if handler.client_address else ""
+    if peer in ("127.0.0.1", "::1"):
+        return True, None
+    if handler.authorized():
+        return True, None
+    return False, (401, "readyz_auth")
+'''
+    else:
+        readiness_auth = '''def readyz_authorized(handler):
+    peer = handler.client_address[0] if handler.client_address else ""
+    if peer in ("127.0.0.1", "::1"):
+        return True, None
+    status, reason = verify_bearer(handler.headers.get("Authorization", ""))
+    if status == 200:
+        return True, None
+    return False, (status, "readyz:" + reason)
+'''
+    wrapper = f'''\n\nINSTANCE_ID = os.environ.get("THALAMUS_INSTANCE_ID") or (socket.gethostname() + "-" + str(os.getpid()) + "-" + secrets.token_hex(4))
+STARTED_AT = time.time()
+TENANT = "rbx"
+CLIENT = "{profile}"
+USER = "{user}"
+COORDINATION = SharedCoordination(os.environ.get("THALAMUS_AFFINITY_DB"))
+DRAIN = GracefulDrain(
+    int(os.environ.get("THALAMUS_MAX_ACTIVE", "3")),
     max_queue=int(os.environ.get("THALAMUS_MAX_QUEUE", "32")),
     admission_deadline=float(os.environ.get("THALAMUS_ADMISSION_DEADLINE_SECONDS", "30")),
     max_per_tenant=int(os.environ.get("THALAMUS_MAX_QUEUED_PER_TENANT", "8")),
     max_per_user=int(os.environ.get("THALAMUS_MAX_QUEUED_PER_USER", "4")),
+    shared=COORDINATION,
 )
-ROUTER = RouteState(os.environ.get("THALAMUS_AFFINITY_DB"))
-TENANT = "rbx"
-CLIENT = "{profile}"
-USER = "{user}"
+ROUTER = RouteState(os.environ.get("THALAMUS_AFFINITY_DB"), coordination=COORDINATION)
 
 def _ledger_cap(name):
     raw = os.environ.get(name)
@@ -514,8 +546,57 @@ IDEMPOTENCY = RequestLedger(
     lease_seconds=float(os.environ.get("THALAMUS_REQUEST_LEASE_SECONDS", "600")),
     limits=_LEDGER_LIMITS or None,
 )
-IDEMPOTENCY.recover_expired()
+try:
+    RECOVERY = IDEMPOTENCY.recover_expired()
+except Exception as _recovery_exc:
+    RECOVERY = []
+    log_event("request_recovery_failed", instance_id=INSTANCE_ID, profile=CLIENT,
+              error=type(_recovery_exc).__name__)
+RECOVERY_STATES = {{}}
+for _request_id, _state in RECOVERY:
+    RECOVERY_STATES[_state] = RECOVERY_STATES.get(_state, 0) + 1
+if RECOVERY:
+    log_event("request_recovery", instance_id=INSTANCE_ID, profile=CLIENT,
+              recovered=len(RECOVERY), states=RECOVERY_STATES)
 
+def readiness_state():
+    payload = {{
+        "ready": False,
+        "draining": not DRAIN.ready(),
+        "profile": CLIENT,
+        "instance_id": INSTANCE_ID,
+        "started_at": STARTED_AT,
+        "storage": "ephemeral" if not ROUTER.database else "checking",
+    }}
+    if not DRAIN.ready():
+        payload["reason"] = "draining"
+        return False, payload
+    try:
+        IDEMPOTENCY.health()
+    except Exception as exc:
+        payload["storage"] = "unavailable"
+        payload["reason"] = "storage_unavailable"
+        payload["storage_error"] = type(exc).__name__
+        return False, payload
+    try:
+        summary = IDEMPOTENCY.snapshot()
+        coordination = COORDINATION.stats()
+    except Exception as exc:
+        payload["reason"] = "coordination_unavailable"
+        payload["storage_error"] = type(exc).__name__
+        return False, payload
+    payload["storage"] = "ok" if ROUTER.database else "ephemeral"
+    payload["coordination"] = coordination
+    payload["requests"] = summary.get("requests", {{}})
+    payload["exposure_micros"] = summary.get("exposure_micros", 0)
+    payload["unresolved_requests"] = sum(
+        int(summary.get("requests", {{}}).get(name, 0))
+        for name in ("active", "outcome_unknown", "reconciled_unavailable"))
+    payload["recovered_requests"] = RECOVERY_STATES
+    payload["ready"] = True
+    return True, payload
+
+{readiness_auth}
 {identity_snippet}
 def _BASELINE_FAIL(request, code, reason=""):
     reason_map = {{
