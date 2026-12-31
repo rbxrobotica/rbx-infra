@@ -57,13 +57,14 @@ def request_correlation(headers):
 class GatewayDenied(PermissionError):
     """Permission failure carrying a stable machine-readable reason."""
     def __init__(self, reason_code='policy_denied', message=None, *, status=403,
-                 source='local', phase='policy', retryable=False):
+                 source='local', phase='policy', retryable=False, category=None):
         super().__init__(message or reason_code)
         self.reason_code = reason_code
         self.status = status
         self.source = source
         self.phase = phase
         self.retryable = retryable
+        self.category = category
 
 
 def denied_code(exc):
@@ -134,6 +135,10 @@ class RouteResult(tuple):
         value.correlation_id = meta.get('correlation_id')
         value.provider_status = meta.get('provider_status')
         value.queue_wait_ms = meta.get('queue_wait_ms')
+        value.billing = meta.get('billing')
+        value.idempotency_request_id = meta.get('idempotency_request_id')
+        value.idempotency_replayed = bool(meta.get('idempotency_replayed', False))
+        value.idempotency_source = meta.get('idempotency_source')
         return value
 
 
@@ -257,6 +262,17 @@ ERROR_MESSAGES = {
     'not_found': 'Requested path was not found.',
     'request_too_large': 'Request body exceeds the gateway limit.',
     'provider_error': 'Provider request failed.',
+    'invalid_idempotency_key': 'Idempotency-Key must be 8-200 safe characters.',
+    'idempotency_key_conflict': 'Idempotency key is bound to a different request payload.',
+    'idempotency_request_in_progress': 'An identical request is still in progress.',
+    'idempotency_outcome_unknown': 'The original request outcome is unknown; no automatic retry was dispatched.',
+    'idempotency_request_rejected': 'The original request was rejected; no automatic retry was dispatched.',
+    'idempotency_response_unavailable': 'The original request completed but its response is not available for replay.',
+    'idempotency_request_not_executed': 'The original request was reconciled as not executed; use a new idempotency key.',
+    'idempotency_request_lost': 'The request no longer owns its durable idempotency lease.',
+    'idempotency_lease_expired': 'The durable idempotency lease expired before dispatch.',
+    'exposure_budget_denied': 'Conservative exposure reservation exceeds the configured budget cap.',
+    'exposure_pricing_unavailable': 'Conservative exposure cannot be priced for a capped account.',
 }
 
 
@@ -547,10 +563,11 @@ class LockResult:
 
 class ProviderResponse(tuple):
     """HTTP result with transport metadata kept out of the provider payload."""
-    def __new__(cls, status, kind, data, retry_after=None, provider_status=None):
+    def __new__(cls, status, kind, data, retry_after=None, provider_status=None, billing=None):
         value = super().__new__(cls, (status, kind, data))
         value.retry_after = retry_after
         value.provider_status = status if provider_status is None else provider_status
+        value.billing = billing
         return value
 
 
@@ -1185,10 +1202,12 @@ def _annotate_execution(result, correlation_id=None, queue_wait_ms=None):
         return RouteResult(code, kind, data, reason='ok', source='provider', phase='completed',
                            retryable=False, dispatch_occurred=True,
                            correlation_id=correlation_id, queue_wait_ms=queue_wait_ms,
-                           provider_status=getattr(result, 'provider_status', code))
+                           provider_status=getattr(result, 'provider_status', code),
+                           billing=getattr(result, 'billing', None))
     meta = provider_metadata(code, result)
     return RouteResult(code, kind, data, correlation_id=correlation_id,
-                       queue_wait_ms=queue_wait_ms, **meta)
+                       queue_wait_ms=queue_wait_ms,
+                       billing=getattr(result, 'billing', None), **meta)
 
 
 def route_request(req, thread, available, state, execute, classifier=None, *,

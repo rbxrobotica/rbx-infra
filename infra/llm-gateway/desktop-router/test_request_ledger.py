@@ -1,0 +1,584 @@
+import http.client
+import http.server
+import json
+import os
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from render import render
+from request_ledger import (
+    LedgerDenied, RequestLedger, ResponseVault, estimate_exposure,
+    identify_request, request_fingerprint,
+)
+from router import RouteResult
+
+
+class FakeClock:
+    def __init__(self, value=1000.0):
+        self.value = value
+
+    def __call__(self):
+        return self.value
+
+    def advance(self, seconds):
+        self.value += seconds
+
+
+def body(model='deepseek-flash', text='hello', **extra):
+    return json.dumps({'model': model, 'input': text, **extra}).encode()
+
+
+def codex_headers(thread='thread-1', turn='turn-1', request_kind='turn'):
+    metadata = {
+        'installation_id': 'install-1', 'session_id': thread, 'thread_id': thread,
+        'turn_id': turn, 'root_turn_id': turn, 'request_kind': request_kind,
+    }
+    return {'x-codex-turn-metadata': json.dumps(metadata), 'x-client-request-id': thread}
+
+
+class RequestIdentityTests(unittest.TestCase):
+    def test_explicit_key_validation_and_fingerprint_binding(self):
+        first = identify_request({'Idempotency-Key': 'request-0001'}, '/responses',
+                                 body(text='a'))
+        second = identify_request({'idempotency-key': 'request-0001'}, '/responses',
+                                  body(text='b'))
+        self.assertEqual(first['source'], 'header')
+        self.assertEqual(first['key'], second['key'])
+        self.assertNotEqual(first['fingerprint'], second['fingerprint'])
+        for invalid in ('short', 'bad space value', 'x' * 201):
+            with self.assertRaises(LedgerDenied) as caught:
+                identify_request({'Idempotency-Key': invalid}, '/responses', body())
+            self.assertEqual(caught.exception.reason_code, 'invalid_idempotency_key')
+            self.assertEqual(caught.exception.status, 400)
+
+    def test_codex_retry_is_stable_but_tool_calls_are_distinct(self):
+        headers = codex_headers()
+        first = identify_request(headers, '/responses', body(text='run tool'))
+        retry = identify_request(headers, '/responses', body(text='run tool'))
+        tool_result = identify_request(headers, '/responses', body(text='tool output'))
+        next_turn = identify_request(codex_headers(turn='turn-2'), '/responses',
+                                     body(text='run tool'))
+        self.assertEqual(first['source'], 'codex_turn_metadata')
+        self.assertEqual(first['key'], retry['key'])
+        self.assertNotEqual(first['key'], tool_result['key'])
+        self.assertNotEqual(first['key'], next_turn['key'])
+        self.assertEqual(first['fingerprint'], retry['fingerprint'])
+        self.assertIsNone(identify_request({}, '/responses', body()))
+
+    def test_response_vault_authenticates_ciphertext_and_request_id(self):
+        vault = ResponseVault('ab' * 32)
+        blob = vault.encrypt(b'secret response', 'request-a')
+        self.assertNotIn(b'secret response', blob)
+        self.assertEqual(vault.decrypt(blob, 'request-a'), b'secret response')
+        with self.assertRaises(ValueError):
+            vault.decrypt(blob, 'request-b')
+        tampered = bytearray(blob)
+        tampered[-1] ^= 1
+        with self.assertRaises(ValueError):
+            vault.decrypt(bytes(tampered), 'request-a')
+
+
+class RequestLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = str(Path(self.tmp.name) / 'ledger.sqlite')
+        self.clock = FakeClock()
+        self.fp = lambda text='hello': request_fingerprint(
+            '/responses', json.loads(body(text=text)))
+
+    def ledger(self, **kwargs):
+        defaults = dict(clock=self.clock)
+        defaults.update(kwargs)
+        return RequestLedger(self.db, **defaults)
+
+    def admit(self, ledger, key='request-0001', text='hello', fingerprint=None):
+        return ledger.begin('rbx', 'mint', 'explicit:' + key,
+                            fingerprint or self.fp(text), key_source='header')
+
+    def test_conflict_in_progress_encrypted_replay_and_expiry(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
+                             response_retention_seconds=60)
+        first = self.admit(ledger)
+        self.assertEqual(first.outcome, 'new')
+        self.assertEqual(self.admit(ledger).outcome, 'in_progress')
+        with self.assertRaises(LedgerDenied) as caught:
+            self.admit(ledger, text='different')
+        self.assertEqual(caught.exception.reason_code, 'idempotency_key_conflict')
+        self.assertEqual(caught.exception.status, 409)
+        ledger.reserve_attempt(first.request_id, first.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(first.request_id, 'attempt-1', first.owner)
+        ledger.settle_attempt(first.request_id, 'attempt-1', first.owner, 200,
+                              {'monitored_cost_micros': 321, 'cost_basis': 'test'},
+                              provider_status=200)
+        response = b'{"id":"resp_1","output":[{"type":"message"}]}'
+        state = ledger.finish_result(first.request_id, first.owner,
+                                     RouteResult(200, 'application/json', response))
+        self.assertEqual(state, 'completed')
+        raw = Path(self.db).read_bytes()
+        self.assertNotIn(b'resp_1', raw)
+        replay = self.admit(ledger)
+        self.assertEqual(replay.outcome, 'replay')
+        self.assertEqual(replay.response_body, response)
+        self.assertEqual(replay.response_kind, 'application/json')
+        self.assertEqual(replay.request_id, first.request_id)
+        # Another authenticated tenant/client has an independent key scope.
+        self.assertEqual(ledger.begin('other', 'mint', 'explicit:request-0001',
+                                      self.fp(), key_source='header').outcome, 'new')
+        self.clock.advance(61)
+        expired = self.admit(ledger)
+        self.assertEqual(expired.outcome, 'replay_unavailable')
+        self.assertEqual(expired.state, 'completed_no_replay')
+        self.assertEqual(ledger.lookup(first.request_id)['response_stored'], 0)
+
+    def test_replay_requires_enabled_ledger_and_survives_process_restart(self):
+        writer = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        admission = self.admit(writer)
+        writer.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        writer.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        writer.settle_attempt(admission.request_id, 'attempt-1', admission.owner, 200,
+                              {'monitored_cost_micros': 7}, provider_status=200)
+        response = b'{"id":"resp_restart"}'
+        writer.finish_result(admission.request_id, admission.owner,
+                             RouteResult(200, 'application/json', response))
+        restarted = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        replay = self.admit(restarted)
+        self.assertEqual(replay.outcome, 'replay')
+        self.assertEqual(replay.response_body, response)
+        disabled = self.ledger(response_key='ab' * 32, replay_enabled=False)
+        self.assertEqual(self.admit(disabled).outcome, 'replay_unavailable')
+
+    def test_corrupted_encrypted_response_is_never_delivered(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        ledger.settle_attempt(admission.request_id, 'attempt-1', admission.owner, 200,
+                              {'monitored_cost_micros': 7}, provider_status=200)
+        ledger.finish_result(admission.request_id, admission.owner,
+                             RouteResult(200, 'application/json', b'{"id":"resp_1"}'))
+        with sqlite3.connect(self.db) as conn:
+            blob = conn.execute('SELECT response_enc FROM request_ledger WHERE request_id=?',
+                                (admission.request_id,)).fetchone()[0]
+            corrupted = bytearray(blob)
+            corrupted[-1] ^= 0xFF
+            conn.execute('UPDATE request_ledger SET response_enc=? WHERE request_id=?',
+                         (bytes(corrupted), admission.request_id))
+        replay = self.admit(ledger)
+        self.assertEqual(replay.outcome, 'replay_unavailable')
+        self.assertEqual(replay.state, 'completed_no_replay')
+        self.assertIsNone(replay.response_body)
+        self.assertEqual(ledger.lookup(admission.request_id)['response_stored'], 0)
+
+    def test_dispatch_is_refused_after_lease_loss(self):
+        ledger = self.ledger(lease_seconds=10)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        self.clock.advance(11)
+        with self.assertRaises(OSError):
+            ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        recovered = ledger.recover_expired()
+        self.assertEqual(recovered, [(admission.request_id, 'not_executed')])
+        self.assertEqual(ledger.snapshot()['exposure_micros'], 0)
+
+    def test_completed_without_replay_key_never_redispatches(self):
+        ledger = self.ledger()
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        ledger.settle_attempt(admission.request_id, 'attempt-1', admission.owner, 200,
+                              {'monitored_cost_micros': 10}, provider_status=200)
+        self.assertEqual(ledger.finish_result(
+            admission.request_id, admission.owner,
+            RouteResult(200, 'application/json', b'{}')), 'completed_no_replay')
+        duplicate = self.admit(ledger)
+        self.assertEqual(duplicate.outcome, 'replay_unavailable')
+        self.assertEqual(duplicate.state, 'completed_no_replay')
+
+    def test_crash_before_dispatch_is_recovered_as_safe_retry(self):
+        ledger = self.ledger(lease_seconds=10)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        self.clock.advance(11)
+        retried = self.admit(ledger)
+        self.assertEqual(retried.outcome, 'new')
+        self.assertTrue(retried.recovered)
+        self.assertNotEqual(retried.owner, admission.owner)
+        attempts = ledger.lookup(retried.request_id)['attempts']
+        self.assertEqual(attempts[0]['state'], 'not_dispatched')
+        self.assertEqual(attempts[0]['settlement_state'], 'released')
+        self.assertEqual(ledger.snapshot()['exposure_micros'], 0)
+
+    def test_crash_after_dispatch_is_unknown_and_blocks_redispatch(self):
+        ledger = self.ledger()
+        admission = self.admit(ledger)
+        reservation = ledger.reserve_attempt(
+            admission.request_id, admission.owner, 'rbx', 'attempt-1',
+            'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        self.clock.advance(601)
+        duplicate = self.admit(ledger)
+        self.assertEqual(duplicate.outcome, 'outcome_unknown')
+        self.assertEqual(duplicate.state, 'outcome_unknown')
+        attempts = ledger.lookup(admission.request_id)['attempts']
+        self.assertEqual(attempts[0]['state'], 'outcome_unknown')
+        self.assertEqual(attempts[0]['settlement_state'], 'unknown')
+        snapshot = ledger.snapshot()
+        self.assertEqual(snapshot['requests'].get('outcome_unknown'), 1)
+        self.assertEqual(snapshot['exposure_micros'], reservation['reserved_micros'])
+        self.assertEqual(self.admit(ledger).outcome, 'outcome_unknown')
+
+    def test_reconciliation_releases_or_records_billed_exposure(self):
+        ledger = self.ledger()
+        admission = self.admit(ledger, key='request-0001')
+        reservation = ledger.reserve_attempt(
+            admission.request_id, admission.owner, 'rbx', 'attempt-1',
+            'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        self.clock.advance(601)
+        self.assertEqual(self.admit(ledger, key='request-0001').outcome, 'outcome_unknown')
+        self.assertEqual(ledger.reconcile(admission.request_id, 'not_executed',
+                                          reason='provider log confirms no request'), 'reconciled_not_executed')
+        self.assertEqual(ledger.snapshot()['exposure_micros'], 0)
+        self.assertEqual(self.admit(ledger, key='request-0001').outcome, 'not_executed')
+
+        second = self.admit(ledger, key='request-0002', text='second')
+        ledger.reserve_attempt(second.request_id, second.owner, 'rbx', 'attempt-2',
+                               'deepseek-flash', body(text='second'), 'route-2')
+        ledger.mark_dispatch_started(second.request_id, 'attempt-2', second.owner)
+        self.clock.advance(601)
+        self.assertEqual(self.admit(ledger, key='request-0002',
+                                    text='second').outcome, 'outcome_unknown')
+        self.assertEqual(ledger.reconcile(second.request_id, 'billed',
+                                          billed_micros=777), 'reconciled_unavailable')
+        self.assertEqual(ledger.snapshot()['exposure_micros'], 777)
+        self.assertEqual(self.admit(ledger, key='request-0002',
+                                    text='second').outcome, 'reconciled_unavailable')
+
+    def test_unknown_outcomes_and_known_rejections_have_distinct_accounting(self):
+        for status in (408, 500, 502, 503, 504, 598):
+            with self.subTest(status=status):
+                ledger = RequestLedger(clock=self.clock)
+                admission = ledger.begin('rbx', 'mint', 'k-' + str(status), self.fp(),
+                                         key_source='test')
+                ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                                       'attempt-1', 'deepseek-flash', body(), 'route')
+                ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+                ledger.settle_attempt(admission.request_id, 'attempt-1', admission.owner,
+                                      status, provider_status=status)
+                state = ledger.finish_result(
+                    admission.request_id, admission.owner,
+                    RouteResult(status, 'application/json', b'', reason='provider_outcome_unknown',
+                                provider_status=status))
+                self.assertEqual(state, 'outcome_unknown')
+                self.assertGreater(ledger.snapshot()['exposure_micros'], 0)
+                self.assertEqual(ledger.begin('rbx', 'mint', 'k-' + str(status), self.fp(),
+                                              key_source='test').outcome, 'outcome_unknown')
+        ledger = RequestLedger(clock=self.clock)
+        admission = ledger.begin('rbx', 'mint', 'rejected-1', self.fp(), key_source='test')
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        ledger.settle_attempt(admission.request_id, 'attempt-1', admission.owner, 429,
+                              provider_status=429)
+        self.assertEqual(ledger.finish_result(
+            admission.request_id, admission.owner,
+            RouteResult(429, 'application/json', b'', reason='provider_rate_limited',
+                        provider_status=429)), 'rejected')
+        self.assertEqual(ledger.snapshot()['exposure_micros'], 0)
+        self.assertEqual(ledger.begin('rbx', 'mint', 'rejected-1', self.fp(),
+                                      key_source='test').outcome, 'rejected')
+
+    def test_exposure_cap_is_shared_atomic_and_updated_on_settlement(self):
+        sample = body()
+        estimate = estimate_exposure('deepseek-flash', sample)['reserved_micros']
+        cap = estimate + 100
+        first_ledger = self.ledger(limits={'*': {'limit_micros': cap, 'period': 'total'}})
+        second_ledger = self.ledger()
+        first = self.admit(first_ledger, key='request-0001')
+        second = self.admit(second_ledger, key='request-0002', text='second')
+        reservation = first_ledger.reserve_attempt(
+            first.request_id, first.owner, 'rbx', 'attempt-1', 'deepseek-flash', sample, 'r1')
+        with self.assertRaises(LedgerDenied) as caught:
+            second_ledger.reserve_attempt(
+                second.request_id, second.owner, 'rbx', 'attempt-2', 'deepseek-flash',
+                body(text='second'), 'r2')
+        self.assertEqual(caught.exception.reason_code, 'exposure_budget_denied')
+        self.assertEqual(caught.exception.status, 403)
+        first_ledger.mark_dispatch_started(first.request_id, 'attempt-1', first.owner)
+        first_ledger.settle_attempt(first.request_id, 'attempt-1', first.owner, 200,
+                                    {'monitored_cost_micros': 50}, provider_status=200)
+        accepted = second_ledger.reserve_attempt(
+            second.request_id, second.owner, 'rbx', 'attempt-2', 'deepseek-flash',
+            body(text='second'), 'r2')
+        self.assertEqual(accepted['reserved_micros'], estimate)
+        self.assertEqual(reservation['reserved_micros'], estimate)
+
+        # An unpriced classifier cannot pass a hard cap.
+        unpriced = self.admit(first_ledger, key='request-0003', text='third')
+        with self.assertRaises(LedgerDenied) as caught:
+            first_ledger.reserve_attempt(
+                unpriced.request_id, unpriced.owner, 'rbx', 'attempt-3', 'mistral-5-nano',
+                json.dumps({'model': 'mistral-5-nano', 'messages': []}).encode(), 'r3')
+        self.assertEqual(caught.exception.reason_code, 'exposure_pricing_unavailable')
+
+    def test_concurrent_reservations_cannot_overcommit_cap(self):
+        sample = body()
+        estimate = estimate_exposure('deepseek-flash', sample)['reserved_micros']
+        cap = estimate + max(1, estimate // 10)
+        setup = self.ledger(limits={'*': {'limit_micros': cap, 'period': 'total'}})
+        admissions = [setup.begin('rbx', 'mint', f'concurrent-{index}', self.fp(),
+                                  key_source='test') for index in range(2)]
+        barrier = threading.Barrier(2)
+        results = []
+        lock = threading.Lock()
+
+        def worker(index):
+            ledger = self.ledger()
+            barrier.wait(3)
+            try:
+                ledger.reserve_attempt(admissions[index].request_id,
+                                       admissions[index].owner, 'rbx', f'attempt-{index}',
+                                       'deepseek-flash', sample, f'route-{index}')
+                result = 'ok'
+            except LedgerDenied as exc:
+                result = exc.reason_code
+            with lock:
+                results.append(result)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(sorted(results), ['exposure_budget_denied', 'ok'])
+        self.assertEqual(setup.snapshot()['exposure_micros'], estimate)
+
+
+class RenderedP1Tests(unittest.TestCase):
+    def _gateway(self, profile, **extra_env):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        keys = Path(tmp.name) / 'keys'
+        keys.mkdir()
+        for name, value in (('deepseek', 'sk-test'), ('openai', 'sk-test'),
+                            ('mistral', 'test')):
+            (keys / name).write_text(value)
+        env = {
+            'THALAMUS_AFFINITY_DB': str(Path(tmp.name) / 'routes.sqlite'),
+            'THALAMUS_RESPONSE_KEY': 'cd' * 32,
+            'THALAMUS_RESPONSE_REPLAY': '1',
+            'THALAMUS_RESPONSE_RETENTION_SECONDS': '120',
+        }
+        env.update(extra_env)
+        namespace = {'__name__': 'test_gateway'}
+        with patch.dict(os.environ, env, clear=False):
+            exec(compile(render(profile), profile, 'exec'), namespace)
+        namespace['KEYS'] = keys
+        if profile == 'caue':
+            namespace['verify_bearer'] = lambda _auth: (200, '')
+
+        calls = []
+        state = {'count': 0, 'mode': 'ok'}
+        lock = threading.Lock()
+
+        def provider(path, request_body):
+            with lock:
+                calls.append({'path': path, 'body': json.loads(request_body)})
+                state['count'] += 1
+                mode = state['mode']
+                number = state['count']
+            if mode == 'loss':
+                raise OSError('simulated transport loss')
+            if mode == 'rate_limit':
+                return 429, 'application/json', b'{"error":{"message":"rate limited"}}'
+            payload = {
+                'id': f'resp_{number}',
+                'output': [{'type': 'message', 'id': f'msg_{number}', 'role': 'assistant',
+                            'content': [{'type': 'output_text', 'text': 'ok'}]}],
+                'usage': {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15,
+                          'input_tokens_details': {'cached_tokens': 0, 'cache_write_tokens': 0}},
+            }
+            return 200, 'application/json', json.dumps(payload).encode()
+
+        def policy(call):
+            metadata = json.loads(call['prompt'])
+            audit = 'audit-' + metadata['request']
+            request = {'model': metadata['model'],
+                       'messages': [{'role': 'user', 'content': call['prompt']}]}
+            response = namespace['backend'](request, audit)
+            return audit, json.loads(response['choices'][0]['message']['content'])
+
+        namespace['forward'] = provider
+        namespace['policy_call'] = policy
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), namespace['Request'])
+        server.backend = False
+        server.client_token = b'test'
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return namespace, server, calls, state
+
+    def _post(self, server, payload, headers):
+        connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+        try:
+            values = {'Authorization': 'Bearer test', 'Content-Type': 'application/json'}
+            values.update(headers)
+            connection.request('POST', '/responses', json.dumps(payload), values)
+            response = connection.getresponse()
+            raw = response.read()
+            return response.status, {k.lower(): v for k, v in response.getheaders()}, raw
+        finally:
+            connection.close()
+
+    def test_rendered_duplicate_codex_and_unknown_never_redispatch(self):
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                namespace, server, calls, state = self._gateway(profile)
+                payload = {'model': 'deepseek-flash', 'input': 'hello'}
+                headers = {'Idempotency-Key': 'request-0001',
+                           'x-session-id': 'session-explicit-1'}
+                status, response_headers, first_body = self._post(server, payload, headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(response_headers.get('x-idempotency-replayed'), 'false')
+                request_id = response_headers.get('x-idempotency-request-id')
+                self.assertTrue(request_id)
+                self.assertEqual(len(calls), 1)
+                status, response_headers, replay_body = self._post(server, payload, headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(replay_body, first_body)
+                self.assertEqual(response_headers.get('x-idempotency-replayed'), 'true')
+                self.assertEqual(response_headers.get('x-idempotency-request-id'), request_id)
+                self.assertEqual(len(calls), 1)
+
+                conflict = {'model': 'deepseek-flash', 'input': 'different'}
+                status, _, raw = self._post(server, conflict, headers)
+                self.assertEqual(status, 409)
+                error = json.loads(raw)['error']
+                self.assertEqual(error['reason'], 'idempotency_key_conflict')
+                self.assertFalse(error['dispatch_occurred'])
+                self.assertEqual(len(calls), 1)
+
+                codex = codex_headers(thread='thread-codex-1', turn='turn-codex-1')
+                codex['x-session-id'] = 'thread-codex-1'
+                turn_payload = {'model': 'deepseek-flash', 'input': 'run tool'}
+                status, _, _ = self._post(server, turn_payload, codex)
+                self.assertEqual(status, 200)
+                self.assertEqual(len(calls), 2)
+                status, codex_headers_replay, _ = self._post(server, turn_payload, codex)
+                self.assertEqual(status, 200)
+                self.assertEqual(codex_headers_replay.get('x-idempotency-replayed'), 'true')
+                self.assertEqual(len(calls), 2)
+                tool_payload = {'model': 'deepseek-flash', 'input': 'tool output'}
+                status, tool_headers, _ = self._post(server, tool_payload, codex)
+                self.assertEqual(status, 200)
+                self.assertEqual(tool_headers.get('x-idempotency-replayed'), 'false')
+                self.assertEqual(len(calls), 3)
+
+                state['mode'] = 'loss'
+                unknown_key = {'Idempotency-Key': 'request-unknown-1',
+                               'x-session-id': 'session-unknown-1'}
+                unknown_payload = {'model': 'deepseek-flash', 'input': 'ambiguous'}
+                status, _, raw = self._post(server, unknown_payload, unknown_key)
+                self.assertEqual(status, 502)
+                self.assertEqual(json.loads(raw)['error']['reason'], 'provider_outcome_unknown')
+                self.assertEqual(len(calls), 4)
+                status, _, raw = self._post(server, unknown_payload, unknown_key)
+                self.assertEqual(status, 502)
+                error = json.loads(raw)['error']
+                self.assertEqual(error['reason'], 'idempotency_outcome_unknown')
+                self.assertFalse(error['dispatch_occurred'])
+                self.assertEqual(len(calls), 4)
+                snapshot = namespace['IDEMPOTENCY'].snapshot()
+                self.assertEqual(snapshot['requests'].get('outcome_unknown'), 1)
+                self.assertEqual(snapshot['requests'].get('completed'), 3)
+
+    def test_rendered_denial_and_rejection_release_or_block_without_dispatch(self):
+        namespace, server, calls, state = self._gateway('mint')
+        original_policy = namespace['policy_call']
+        denials = {'remaining': 1}
+
+        def deny_once(call):
+            if json.loads(call['prompt']).get('phase') == 'dispatch' and denials['remaining']:
+                denials['remaining'] -= 1
+                raise PermissionError('simulated policy denial')
+            return original_policy(call)
+
+        namespace['policy_call'] = deny_once
+        payload = {'model': 'deepseek-flash', 'input': 'policy test'}
+        headers = {'Idempotency-Key': 'request-policy-1', 'x-session-id': 'policy-session'}
+        status, _, raw = self._post(server, payload, headers)
+        self.assertEqual(status, 403)
+        self.assertEqual(len(calls), 0)
+        self.assertEqual(namespace['IDEMPOTENCY'].snapshot()['requests'].get('not_executed'), 1)
+        self.assertEqual(namespace['IDEMPOTENCY'].snapshot()['exposure_micros'], 0)
+
+        # A policy denial before dispatch is safe to retry with the same key.
+        status, response_headers, _ = self._post(server, payload, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(response_headers.get('x-idempotency-replayed'), 'false')
+
+        # A known provider rejection is recorded and never redispatched.
+        state['mode'] = 'rate_limit'
+        rejected_payload = {'model': 'deepseek-flash', 'input': 'rejected'}
+        rejected_headers = {'Idempotency-Key': 'request-reject-1',
+                            'x-session-id': 'reject-session'}
+        status, _, raw = self._post(server, rejected_payload, rejected_headers)
+        self.assertEqual(status, 429)
+        self.assertEqual(len(calls), 2)
+        status, _, raw = self._post(server, rejected_payload, rejected_headers)
+        self.assertEqual(status, 409)
+        error = json.loads(raw)['error']
+        self.assertEqual(error['reason'], 'idempotency_request_rejected')
+        self.assertFalse(error['dispatch_occurred'])
+        self.assertEqual(len(calls), 2)
+
+    def test_rendered_ephemeral_request_without_identity_is_not_ledgered(self):
+        namespace, server, calls, _ = self._gateway('caue')
+        status, response_headers, _ = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'ephemeral'},
+            {'x-session-id': 'ephemeral-session'})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn('x-idempotency-request-id', response_headers)
+        snapshot = namespace['IDEMPOTENCY'].snapshot()
+        self.assertEqual(snapshot['requests'], {})
+        self.assertEqual(snapshot['exposure_micros'], 0)
+
+    def test_rendered_exposure_cap_denies_before_dispatch(self):
+        namespace, server, calls, _ = self._gateway(
+            'mint', THALAMUS_EXPOSURE_CAP_MICROS='1',
+            THALAMUS_EXPOSURE_CAP_PERIOD='total')
+        status, _, raw = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'expensive'},
+            {'Idempotency-Key': 'request-cap-0001', 'x-session-id': 'cap-session'})
+        self.assertEqual(status, 403)
+        error = json.loads(raw)['error']
+        self.assertEqual(error['reason'], 'exposure_budget_denied')
+        self.assertEqual(error['category'], 'quota')
+        self.assertFalse(error['dispatch_occurred'])
+        self.assertEqual(len(calls), 0)
+        self.assertEqual(namespace['IDEMPOTENCY'].snapshot()['requests'].get('not_executed'), 1)
+        # Local pre-dispatch budget failure did not dispatch; the key is free to retry.
+        status, _, raw = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'expensive'},
+            {'Idempotency-Key': 'request-cap-0001', 'x-session-id': 'cap-session'})
+        self.assertEqual(status, 403)
+        self.assertEqual(len(calls), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

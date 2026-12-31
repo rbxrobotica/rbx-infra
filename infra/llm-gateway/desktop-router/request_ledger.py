@@ -1,0 +1,1034 @@
+"""Durable request identity, exposure ledger and bounded response replay.
+
+Standard-library only because this module is embedded into the generated Mint
+and Cauê bridges. It never logs request or response content, never stores
+provider credentials and never decides routing policy by itself.
+"""
+import base64
+import contextlib
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import weakref
+
+IDEMPOTENCY_KEY_RE = re.compile(r'[A-Za-z0-9_.:/=+-]{8,200}')
+MAX_RESPONSE_BYTES = 12 * 1024 * 1024
+UNKNOWN_STATUSES = frozenset((408, 500, 502, 503, 504, 598))
+TERMINAL_REQUEST_STATES = frozenset((
+    'completed', 'completed_no_replay', 'rejected', 'outcome_unknown',
+    'reconciled_not_executed', 'reconciled_unavailable',
+))
+ACTIVE_ATTEMPT_STATES = frozenset(('reserved', 'dispatched'))
+UNSETTLED_EXPOSURE_STATES = frozenset(('reserved', 'unknown'))
+DEFAULT_LEASE_SECONDS = 600.0
+DEFAULT_RESPONSE_RETENTION_SECONDS = 900.0
+PRICE_BOOK_VERSION = 'thalamus-conservative-2026-12-30-v1'
+TARIFFS = {
+    # rates are micros per million tokens: input, cached_input, cache_write, output
+    'deepseek-flash': ((300000, 6000, 300000, 1200000), 32768, 'deepseek-peak-ceiling-2026-12-29'),
+    'gpt-6-luna': (
+        (250000, 20000, 250000, 750000), 32768, 'openai-long-context-ceiling-2026-12-29'),
+}
+OUTPUT_TOKEN_DEFAULT = 32768
+
+
+class LedgerDenied(Exception):
+    """Stable machine-readable idempotency or exposure denial."""
+    def __init__(self, reason_code, message=None, *, status=409, source='local',
+                 phase='idempotency', retryable=False, category=None):
+        super().__init__(message or reason_code)
+        self.reason_code = reason_code
+        self.status = status
+        self.source = source
+        self.phase = phase
+        self.retryable = retryable
+        self.category = category
+
+
+def _log(event, **fields):
+    payload = {'event': event}
+    payload.update({key: value for key, value in fields.items() if value is not None})
+    print('audit_event', json.dumps(payload, sort_keys=True, separators=(',', ':')),
+          flush=True)
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+                      allow_nan=False).encode('utf-8')
+
+
+def _header(headers, name):
+    if not headers:
+        return None
+    value = headers.get(name)
+    if value is not None:
+        return value
+    target = name.lower()
+    for key, item in headers.items():
+        if key.lower() == target:
+            return item
+    return None
+
+
+def request_fingerprint(path, req):
+    """Bind an idempotency key to the canonical desktop request."""
+    material = _canonical({'path': path, 'request': req})
+    return hashlib.sha256(material).hexdigest()
+
+
+def _codex_key(headers, path, fingerprint):
+    raw = _header(headers, 'x-codex-turn-metadata')
+    if not isinstance(raw, str) or len(raw) > 8192:
+        return None
+    try:
+        metadata = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(metadata, dict):
+        return None
+    thread_id = metadata.get('thread_id')
+    turn_id = metadata.get('turn_id')
+    request_kind = metadata.get('request_kind')
+    installation_id = metadata.get('installation_id')
+    if not all(isinstance(value, str) and 0 < len(value) <= 200
+               for value in (thread_id, turn_id, request_kind)):
+        return None
+    if installation_id is not None and (not isinstance(installation_id, str)
+                                        or len(installation_id) > 200):
+        return None
+    # Codex 0.177.1 reuses thread_id and turn_id across tool-loop model calls;
+    # only the canonical payload distinguishes one logical request from the
+    # next. The same retry reuses both the identifiers and the payload.
+    material = _canonical({
+        'client': 'codex', 'installation_id': installation_id,
+        'thread_id': thread_id, 'turn_id': turn_id,
+        'request_kind': request_kind, 'path': path, 'fingerprint': fingerprint,
+    })
+    return 'codex-' + hashlib.sha256(material).hexdigest()
+
+
+def identify_request(headers, path, body):
+    """Return a stable logical request identity, or None for ephemeral calls.
+
+    Explicit Idempotency-Key / X-Idempotency-Key headers are authoritative and
+    compared against the payload fingerprint by the ledger. Codex clients use
+    a derived per-request identity because their wire retry headers identify
+    the thread/conversation, not the individual model call.
+    """
+    explicit = _header(headers, 'idempotency-key')
+    if explicit is None:
+        explicit = _header(headers, 'x-idempotency-key')
+    if explicit is not None:
+        if not isinstance(explicit, str) or not IDEMPOTENCY_KEY_RE.fullmatch(explicit):
+            raise LedgerDenied('invalid_idempotency_key',
+                               'Idempotency-Key must be 8-200 safe characters',
+                               status=400, phase='validation', category='validation')
+        req = json.loads(body, object_pairs_hook=_unique_fields)
+        if not isinstance(req, dict):
+            raise LedgerDenied('invalid_request', 'Request body must be a JSON object',
+                               status=400, phase='validation', category='validation')
+        return {'key': 'explicit:' + explicit, 'source': 'header',
+                'fingerprint': request_fingerprint(path, req)}
+    try:
+        req = json.loads(body, object_pairs_hook=_unique_fields)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(req, dict):
+        return None
+    fingerprint = request_fingerprint(path, req)
+    derived = _codex_key(headers, path, fingerprint)
+    if derived:
+        return {'key': derived, 'source': 'codex_turn_metadata',
+                'fingerprint': fingerprint}
+    return None
+
+
+def request_idempotency_key(headers, path, body):
+    """Compatibility alias used by generated gateways."""
+    return identify_request(headers, path, body)
+
+
+def _unique_fields(items):
+    obj = dict(items)
+    if len(items) != len(obj):
+        raise ValueError('duplicate JSON field')
+    return obj
+
+
+def response_vault_key(value):
+    if value is None or value == '':
+        return None
+    if isinstance(value, bytes):
+        raw = value
+    else:
+        text = str(value).strip()
+        try:
+            if len(text) == 64 and re.fullmatch(r'[0-9a-fA-F]{64}', text):
+                raw = bytes.fromhex(text)
+            else:
+                raw = base64.b64decode(text, validate=True)
+        except (ValueError, TypeError):
+            raw = text.encode('utf-8')
+    if len(raw) < 16:
+        raise ValueError('response vault key must be at least 16 bytes')
+    return hashlib.sha256(raw).digest()
+
+
+class ResponseVault:
+    """Authenticated encryption for bounded response storage.
+
+    Uses HMAC-SHA256 as a PRF in counter mode for confidentiality and a
+    separate HMAC-SHA256 tag over the associated request ID and ciphertext.
+    Only the Python standard library is available inside the bridge image.
+    """
+    VERSION = b'v1'
+
+    def __init__(self, key):
+        self.key = response_vault_key(key)
+        if self.key is None:
+            raise ValueError('response vault key required')
+        self.enc_key = hmac.new(self.key, b'thalamus-response-enc', hashlib.sha256).digest()
+        self.mac_key = hmac.new(self.key, b'thalamus-response-mac', hashlib.sha256).digest()
+
+    def _stream(self, nonce, length):
+        output = bytearray()
+        counter = 0
+        while len(output) < length:
+            block = hmac.new(self.enc_key, nonce + counter.to_bytes(8, 'big'),
+                             hashlib.sha256).digest()
+            output.extend(block)
+            counter += 1
+        return bytes(output[:length])
+
+    def encrypt(self, plaintext, associated):
+        nonce = os.urandom(16)
+        stream = self._stream(nonce, len(plaintext))
+        ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
+        aad = associated.encode('utf-8')
+        tag = hmac.new(self.mac_key,
+                       self.VERSION + nonce + len(aad).to_bytes(4, 'big') + aad + ciphertext,
+                       hashlib.sha256).digest()
+        return self.VERSION + nonce + tag + ciphertext
+
+    def decrypt(self, blob, associated):
+        if not isinstance(blob, (bytes, bytearray)) or len(blob) < 2 + 16 + 32:
+            raise ValueError('invalid encrypted response')
+        blob = bytes(blob)
+        if blob[:2] != self.VERSION:
+            raise ValueError('unsupported encrypted response version')
+        nonce = blob[2:18]
+        tag = blob[18:50]
+        ciphertext = blob[50:]
+        aad = associated.encode('utf-8')
+        expected = hmac.new(self.mac_key,
+                            self.VERSION + nonce + len(aad).to_bytes(4, 'big') + aad + ciphertext,
+                            hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expected):
+            raise ValueError('encrypted response authentication failed')
+        stream = self._stream(nonce, len(ciphertext))
+        return bytes(a ^ b for a, b in zip(ciphertext, stream))
+
+
+def _period_start(period, now):
+    if period == 'total':
+        return 0.0
+    if period == 'day':
+        return now - (now % 86400)
+    if period == 'month':
+        import datetime
+        current = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc)
+        start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return start.timestamp()
+    raise ValueError('unsupported exposure cap period')
+
+
+def estimate_exposure(model, body):
+    """Conservative maximum provider exposure before dispatch.
+
+    Input token count is bounded by request UTF-8 byte length; output count is
+    bounded by max_output_tokens/max_tokens capped at the gateway output limit.
+    Cache discounts are ignored for the reservation ceiling.
+    """
+    tariff = TARIFFS.get(model)
+    if tariff is None:
+        return {'reserved_micros': None, 'currency': 'USD',
+                'pricing_basis': 'unpriced', 'model': model}
+    rates, model_output_cap, price_basis = tariff
+    try:
+        doc = json.loads(body)
+        if not isinstance(doc, dict):
+            doc = {}
+    except (ValueError, TypeError):
+        doc = {}
+    output_cap = doc.get('max_output_tokens', doc.get('max_tokens', OUTPUT_TOKEN_DEFAULT))
+    if type(output_cap) is not int or output_cap <= 0:
+        output_cap = OUTPUT_TOKEN_DEFAULT
+    output_cap = min(output_cap, model_output_cap if model != 'deepseek-flash' else OUTPUT_TOKEN_DEFAULT)
+    input_ceiling = len(body) if isinstance(body, (bytes, bytearray)) else len(body.encode('utf-8'))
+    max_input_rate = max(rates[0], rates[1], rates[2])
+    output_rate = rates[3]
+    micros = (input_ceiling * max_input_rate + output_cap * output_rate + 999999) // 1000000
+    return {'reserved_micros': max(0, micros), 'currency': 'USD',
+            'pricing_basis': price_basis, 'model': model,
+            'input_tokens_ceiling': input_ceiling,
+            'output_tokens_ceiling': output_cap}
+
+
+class RequestAdmission:
+    __slots__ = ('outcome', 'request_id', 'owner', 'fingerprint', 'state',
+                 'response_status', 'response_kind', 'response_body',
+                 'request_key_source', 'recovered')
+
+    def __init__(self, outcome, *, request_id=None, owner=None, fingerprint=None,
+                 state=None, response_status=None, response_kind=None,
+                 response_body=None, request_key_source=None, recovered=False):
+        self.outcome = outcome
+        self.request_id = request_id
+        self.owner = owner
+        self.fingerprint = fingerprint
+        self.state = state
+        self.response_status = response_status
+        self.response_kind = response_kind
+        self.response_body = response_body
+        self.request_key_source = request_key_source
+        self.recovered = recovered
+
+
+class RequestLedger:
+    """SQLite request ledger shared by processes mounting the affinity volume."""
+
+    def __init__(self, database=None, *, response_key=None, replay_enabled=False,
+                 response_retention_seconds=DEFAULT_RESPONSE_RETENTION_SECONDS,
+                 lease_seconds=DEFAULT_LEASE_SECONDS, limits=None, clock=time.time):
+        self.database = database or None
+        self.clock = clock
+        self.lease_seconds = float(lease_seconds)
+        self.retention_seconds = max(1.0, float(response_retention_seconds))
+        self.replay_enabled = bool(replay_enabled)
+        self.vault = ResponseVault(response_key) if response_key else None
+        if self.replay_enabled and self.vault is None:
+            raise ValueError('response replay requires a response vault key')
+        self._lock = threading.RLock()
+        self._memory = None
+        if self.database is None:
+            self._memory = sqlite3.connect(':memory:', check_same_thread=False)
+            weakref.finalize(self, self._memory.close)
+        else:
+            # WAL keeps readers on other bridge processes from blocking short
+            # ledger writes on the shared affinity volume. Best effort: an
+            # existing rollback-journal database remains valid if WAL cannot
+            # be enabled while another process holds a lock.
+            try:
+                with contextlib.closing(sqlite3.connect(self.database, timeout=5.0)) as conn:
+                    conn.execute('PRAGMA journal_mode=WAL')
+            except sqlite3.Error:
+                pass
+        with self._transaction() as conn:
+            conn.execute('''CREATE TABLE IF NOT EXISTS request_ledger (
+                request_id TEXT PRIMARY KEY,
+                tenant TEXT NOT NULL,
+                client TEXT NOT NULL,
+                key_source TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                state TEXT NOT NULL,
+                owner TEXT,
+                lease_expires REAL,
+                route_id TEXT,
+                final_status INTEGER,
+                final_reason TEXT,
+                final_provider_status INTEGER,
+                response_status INTEGER,
+                response_kind TEXT,
+                response_enc BLOB,
+                response_expires REAL,
+                response_stored INTEGER NOT NULL DEFAULT 0,
+                dispatch_started INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                completed_at REAL
+            )''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS request_attempts (
+                request_id TEXT NOT NULL,
+                attempt_id TEXT NOT NULL,
+                tenant TEXT NOT NULL,
+                model TEXT,
+                route_id TEXT,
+                state TEXT NOT NULL,
+                dispatch_started INTEGER NOT NULL DEFAULT 0,
+                dispatch_at REAL,
+                released_at REAL,
+                provider_status INTEGER,
+                outcome TEXT,
+                reserved_micros INTEGER,
+                currency TEXT NOT NULL DEFAULT 'USD',
+                pricing_basis TEXT,
+                reserved_at REAL NOT NULL,
+                settlement_state TEXT NOT NULL,
+                actual_micros INTEGER,
+                settlement_basis TEXT,
+                cost_json TEXT,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (request_id, attempt_id)
+            )''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS exposure_limits (
+                scope TEXT PRIMARY KEY,
+                limit_micros INTEGER NOT NULL,
+                currency TEXT NOT NULL DEFAULT 'USD',
+                period TEXT NOT NULL DEFAULT 'month'
+            )''')
+            conn.execute('CREATE INDEX IF NOT EXISTS request_attempts_tenant '
+                         'ON request_attempts(tenant, settlement_state, reserved_at)')
+        if limits:
+            self.set_limits(limits)
+
+    @contextlib.contextmanager
+    def _transaction(self):
+        if self._memory is not None:
+            with self._lock:
+                conn = self._memory
+                try:
+                    conn.execute('BEGIN IMMEDIATE')
+                    yield conn
+                    conn.commit()
+                except BaseException:
+                    conn.rollback()
+                    raise
+            return
+        conn = sqlite3.connect(self.database, timeout=5.0)
+        try:
+            conn.execute('PRAGMA busy_timeout=5000')
+            conn.execute('BEGIN IMMEDIATE')
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def set_limits(self, limits):
+        now = self.clock()
+        with self._transaction() as conn:
+            for scope, value in limits.items():
+                if isinstance(value, dict):
+                    micros = value.get('limit_micros')
+                    period = value.get('period', 'month')
+                    currency = value.get('currency', 'USD')
+                else:
+                    micros, period, currency = value, 'month', 'USD'
+                if type(micros) is not int or micros < 0:
+                    raise ValueError('limit_micros must be a non-negative integer')
+                _period_start(period, now)
+                conn.execute(
+                    'INSERT INTO exposure_limits(scope,limit_micros,currency,period) '
+                    'VALUES (?,?,?,?) ON CONFLICT(scope) DO UPDATE SET '
+                    'limit_micros=excluded.limit_micros,currency=excluded.currency,period=excluded.period',
+                    (str(scope), micros, currency, period))
+
+    def _purge_locked(self, conn, now):
+        conn.execute(
+            "UPDATE request_ledger SET response_enc=NULL, response_stored=0, "
+            "response_expires=NULL, state=CASE WHEN state='completed' "
+            "THEN 'completed_no_replay' ELSE state END "
+            'WHERE response_expires IS NOT NULL AND response_expires <= ?',
+            (now,))
+
+    def _attempts(self, conn, request_id):
+        rows = conn.execute(
+            'SELECT attempt_id,state,dispatch_started,settlement_state,reserved_micros,'
+            'actual_micros,provider_status,outcome FROM request_attempts '
+            'WHERE request_id=? ORDER BY reserved_at, attempt_id', (request_id,)).fetchall()
+        return rows
+
+    def _recover_row_locked(self, conn, row, now):
+        request_id, state, owner, lease, dispatch_started = row
+        if state != 'active' or (owner and lease and lease > now):
+            return state
+        attempts = self._attempts(conn, request_id)
+        ambiguous = []
+        changed = False
+        for attempt in attempts:
+            attempt_id, attempt_state, dispatched, settlement, reserved, actual, pstatus, outcome = attempt
+            if dispatched and attempt_state in ACTIVE_ATTEMPT_STATES:
+                ambiguous.append(attempt_id)
+                conn.execute(
+                    "UPDATE request_attempts SET state='outcome_unknown', outcome='unknown', "
+                    "settlement_state='unknown', released_at=?, updated_at=? "
+                    'WHERE request_id=? AND attempt_id=?',
+                    (now, now, request_id, attempt_id))
+                changed = True
+            elif not dispatched and attempt_state in ACTIVE_ATTEMPT_STATES:
+                conn.execute(
+                    "UPDATE request_attempts SET state='not_dispatched', outcome='not_executed', "
+                    "settlement_state='released', actual_micros=0, "
+                    "settlement_basis='process_recovery_not_dispatched', released_at=?, updated_at=? "
+                    'WHERE request_id=? AND attempt_id=?',
+                    (now, now, request_id, attempt_id))
+                changed = True
+        after = self._attempts(conn, request_id)
+        # If any attempt cannot be proven not dispatched, never redispatch.
+        # A request-level dispatch marker without a matching attempt row is
+        # also treated as ambiguous rather than trusting an incomplete write.
+        inconsistent = bool(dispatch_started) and not any(a[2] for a in after)
+        if inconsistent or any(a[2] and a[1] in ('outcome_unknown', 'dispatched', 'reserved')
+                               for a in after):
+            target = ('outcome_unknown', 'process_crash_outcome_unknown')
+        elif any(a[1] == 'completed' for a in after):
+            # The provider call completed; only the response was lost in the crash.
+            target = ('completed_no_replay', 'process_crash_response_unavailable')
+        elif any(a[1] == 'rejected' for a in after):
+            target = ('rejected', 'process_crash_after_rejection')
+        else:
+            target = ('not_executed', 'process_crash_before_dispatch')
+        conn.execute(
+            'UPDATE request_ledger SET state=?, owner=NULL, lease_expires=NULL, '
+            'final_reason=?, updated_at=?, completed_at=? WHERE request_id=?',
+            (target[0], target[1], now, now if target[0] != 'not_executed' else None,
+             request_id))
+        return target[0]
+
+    def recover_expired(self, now=None):
+        now = self.clock() if now is None else now
+        recovered = []
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT request_id,state,owner,lease_expires,dispatch_started "
+                "FROM request_ledger WHERE state='active' AND lease_expires IS NOT NULL "
+                'AND lease_expires <= ?', (now,)).fetchall()
+            for row in rows:
+                state = self._recover_row_locked(conn, row, now)
+                recovered.append((row[0], state))
+        for request_id, state in recovered:
+            _log('request_recovered', request_id=request_id, state=state)
+        return recovered
+
+    def begin(self, tenant, client, key, fingerprint, *, key_source='unknown', now=None):
+        if not all(isinstance(value, str) and value for value in (tenant, client, key)):
+            raise LedgerDenied('invalid_idempotency_key', 'Invalid idempotency scope',
+                               status=400, phase='validation')
+        if not isinstance(fingerprint, str) or len(fingerprint) != 64:
+            raise LedgerDenied('invalid_request', 'Invalid request fingerprint',
+                               status=400, phase='validation')
+        now = self.clock() if now is None else now
+        request_id = hashlib.sha256(f'{tenant}\0{client}\0{key}'.encode('utf-8')).hexdigest()
+        owner = secrets.token_hex(16)
+        with self._transaction() as conn:
+            self._purge_locked(conn, now)
+            row = conn.execute(
+                'SELECT request_id,fingerprint,state,owner,lease_expires,response_status,'
+                'response_kind,response_enc,response_expires,response_stored,dispatch_started '
+                'FROM request_ledger WHERE request_id=?', (request_id,)).fetchone()
+            if row is None:
+                conn.execute(
+                    'INSERT INTO request_ledger(request_id,tenant,client,key_source,fingerprint,'
+                    'state,owner,lease_expires,created_at,updated_at) '
+                    "VALUES (?,?,?,?,?,'active',?,?,?,?)",
+                    (request_id, tenant, client, key_source, fingerprint, owner,
+                     now + self.lease_seconds, now, now))
+                return RequestAdmission('new', request_id=request_id, owner=owner,
+                                        fingerprint=fingerprint, state='active',
+                                        request_key_source=key_source)
+            (_, stored_fp, state, current_owner, lease, response_status, response_kind,
+             response_enc, response_expires, response_stored, stored_dispatch) = row
+            if stored_fp != fingerprint:
+                raise LedgerDenied('idempotency_key_conflict',
+                                   'Idempotency key is bound to a different request payload',
+                                   status=409, phase='idempotency', category='conflict')
+            if state == 'active':
+                if current_owner and lease and lease > now:
+                    return RequestAdmission('in_progress', request_id=request_id,
+                                            fingerprint=fingerprint, state=state,
+                                            request_key_source=key_source)
+                state = self._recover_row_locked(
+                    conn, (request_id, state, current_owner, lease, stored_dispatch), now)
+            if state == 'not_executed':
+                conn.execute(
+                    "UPDATE request_ledger SET state='active', owner=?, lease_expires=?, "
+                    'dispatch_started=0, final_status=NULL, final_reason=NULL, '
+                    'final_provider_status=NULL, response_status=NULL, response_kind=NULL, '
+                    'response_enc=NULL, response_expires=NULL, response_stored=0, '
+                    'completed_at=NULL, updated_at=? WHERE request_id=?',
+                    (owner, now + self.lease_seconds, now, request_id))
+                return RequestAdmission('new', request_id=request_id, owner=owner,
+                                        fingerprint=fingerprint, state='active',
+                                        request_key_source=key_source, recovered=True)
+            if state in ('completed', 'completed_no_replay'):
+                if (state == 'completed' and response_stored and response_enc
+                        and self.replay_enabled):
+                    if response_expires and response_expires > now and self.vault:
+                        try:
+                            plain = self.vault.decrypt(bytes(response_enc), request_id)
+                            return RequestAdmission(
+                                'replay', request_id=request_id, fingerprint=fingerprint,
+                                state=state, response_status=response_status or 200,
+                                response_kind=response_kind or 'application/json',
+                                response_body=plain, request_key_source=key_source)
+                        except (ValueError, TypeError):
+                            conn.execute(
+                                "UPDATE request_ledger SET state='completed_no_replay', "
+                                'response_enc=NULL, response_stored=0, updated_at=? '
+                                'WHERE request_id=?', (now, request_id))
+                            _log('response_replay_failed', request_id=request_id)
+                            return RequestAdmission('replay_unavailable', request_id=request_id,
+                                                    fingerprint=fingerprint,
+                                                    state='completed_no_replay',
+                                                    request_key_source=key_source)
+                return RequestAdmission('replay_unavailable', request_id=request_id,
+                                        fingerprint=fingerprint, state=state,
+                                        request_key_source=key_source)
+            if state in ('outcome_unknown', 'rejected', 'reconciled_not_executed',
+                         'reconciled_unavailable'):
+                outcome = state if state != 'reconciled_not_executed' else 'not_executed'
+                return RequestAdmission(outcome, request_id=request_id,
+                                        fingerprint=fingerprint, state=state,
+                                        request_key_source=key_source)
+            return RequestAdmission(state, request_id=request_id, fingerprint=fingerprint,
+                                    state=state, request_key_source=key_source)
+
+    def _exposure_used_locked(self, conn, scope, now):
+        limit = conn.execute(
+            'SELECT limit_micros,period FROM exposure_limits WHERE scope=?', (scope,)).fetchone()
+        if not limit:
+            return None
+        limit_micros, period = limit
+        window_start = _period_start(period, now)
+        params = [window_start]
+        tenant_clause = ''
+        if scope != '*':
+            tenant_clause = ' AND tenant=?'
+            params.append(scope)
+        # Unsettled reservations stay visible across window boundaries.
+        row = conn.execute(
+            'SELECT COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
+            'THEN COALESCE(actual_micros,0) '
+            'WHEN settlement_state IN (\'reserved\',\'unknown\') '
+            'THEN COALESCE(reserved_micros,0) ELSE 0 END),0) '
+            'FROM request_attempts WHERE ((settlement_state IN (\'reserved\',\'unknown\')) '
+            'OR reserved_at >= ?)' + tenant_clause, params).fetchone()
+        return {'scope': scope, 'limit_micros': limit_micros, 'period': period,
+                'window_start': window_start, 'used_micros': int(row[0] or 0)}
+
+    def reserve_attempt(self, request_id, owner, tenant, attempt_id, model, body,
+                        route_id=None, *, now=None):
+        now = self.clock() if now is None else now
+        estimate = estimate_exposure(model, body)
+        reserved_micros = estimate['reserved_micros']
+        pricing_basis = estimate['pricing_basis']
+        currency = estimate['currency']
+        with self._transaction() as conn:
+            request = conn.execute(
+                'SELECT owner,state,lease_expires FROM request_ledger WHERE request_id=?',
+                (request_id,)).fetchone()
+            if not request or request[1] != 'active' or request[0] != owner:
+                raise LedgerDenied('idempotency_request_lost',
+                                   'Request no longer owns its ledger lease',
+                                   status=409, phase='idempotency', retryable=False)
+            if request[2] is not None and request[2] <= now:
+                raise LedgerDenied('idempotency_lease_expired',
+                                   'Request ledger lease expired before dispatch',
+                                   status=409, phase='idempotency')
+            existing = conn.execute(
+                'SELECT 1 FROM request_attempts WHERE request_id=? AND attempt_id=?',
+                (request_id, attempt_id)).fetchone()
+            if existing:
+                raise RuntimeError('duplicate attempt identifier')
+            limits = []
+            for scope in ('*', tenant):
+                info = self._exposure_used_locked(conn, scope, now)
+                if info:
+                    limits.append(info)
+            if reserved_micros is None and limits:
+                _log('exposure_pricing_unavailable', request_id=request_id,
+                     tenant=tenant, model=model, attempt_id=attempt_id)
+                raise LedgerDenied(
+                    'exposure_pricing_unavailable',
+                    'Conservative exposure cannot be priced for a capped account',
+                    status=403, phase='pre_dispatch', category='quota')
+            if reserved_micros is not None:
+                for info in limits:
+                    projected = info['used_micros'] + reserved_micros
+                    if projected > info['limit_micros']:
+                        _log('exposure_budget_denied', request_id=request_id,
+                             tenant=tenant, model=model, attempt_id=attempt_id,
+                             scope=info['scope'], used_micros=info['used_micros'],
+                             reserved_micros=reserved_micros,
+                             limit_micros=info['limit_micros'], period=info['period'],
+                             currency=currency)
+                        raise LedgerDenied(
+                            'exposure_budget_denied',
+                            'Conservative exposure reservation exceeds the configured cap',
+                            status=403, phase='pre_dispatch', category='quota')
+            conn.execute(
+                'INSERT INTO request_attempts(request_id,attempt_id,tenant,model,route_id,state,'
+                'reserved_micros,currency,pricing_basis,reserved_at,settlement_state,updated_at) '
+                "VALUES (?,?,?,?,?,'reserved',?,?,?,?,'reserved',?)",
+                (request_id, attempt_id, tenant, model, route_id, reserved_micros,
+                 currency, pricing_basis, now, now))
+            conn.execute(
+                'UPDATE request_ledger SET lease_expires=?, updated_at=? WHERE request_id=?',
+                (max(request[2] or 0, now + self.lease_seconds), now, request_id))
+        _log('exposure_reserved', request_id=request_id, attempt_id=attempt_id,
+             tenant=tenant, model=model, reserved_micros=reserved_micros,
+             pricing_basis=pricing_basis, currency=currency)
+        return {'attempt_id': attempt_id, 'reserved_micros': reserved_micros,
+                'currency': currency, 'pricing_basis': pricing_basis}
+
+    def mark_dispatch_started(self, request_id, attempt_id, owner, *, now=None):
+        now = self.clock() if now is None else now
+        with self._transaction() as conn:
+            request = conn.execute(
+                'SELECT owner,state,lease_expires,route_id FROM request_ledger '
+                'WHERE request_id=?', (request_id,)).fetchone()
+            if not request or request[1] != 'active' or request[0] != owner:
+                raise OSError('request ledger ownership lost before provider dispatch')
+            if request[2] is not None and request[2] <= now:
+                raise OSError('request ledger lease expired before provider dispatch')
+            attempt = conn.execute(
+                'SELECT state,dispatch_started,model,route_id FROM request_attempts '
+                'WHERE request_id=? AND attempt_id=?', (request_id, attempt_id)).fetchone()
+            if not attempt or attempt[0] != 'reserved' or attempt[1]:
+                raise OSError('request ledger attempt missing or already dispatched')
+            conn.execute(
+                "UPDATE request_attempts SET state='dispatched', dispatch_started=1, "
+                'dispatch_at=?, updated_at=? WHERE request_id=? AND attempt_id=?',
+                (now, now, request_id, attempt_id))
+            conn.execute(
+                'UPDATE request_ledger SET dispatch_started=1, lease_expires=?, updated_at=? '
+                'WHERE request_id=?',
+                (max(request[2] or 0, now + self.lease_seconds), now, request_id))
+            model = attempt[2]
+            route_id = attempt[3] or request[3]
+        _log('provider_dispatch_recorded', request_id=request_id, attempt_id=attempt_id,
+             route_id=route_id, model=model)
+        return True
+
+    def settle_attempt(self, request_id, attempt_id, owner, status, billing=None,
+                       provider_status=None, error=False, *, now=None):
+        now = self.clock() if now is None else now
+        with self._transaction() as conn:
+            attempt = conn.execute(
+                'SELECT state,dispatch_started,settlement_state,model,reserved_micros '
+                'FROM request_attempts WHERE request_id=? AND attempt_id=?',
+                (request_id, attempt_id)).fetchone()
+            if not attempt:
+                return None
+            attempt_state, dispatched, settlement, model, reserved = attempt
+            if settlement != 'reserved':
+                return {'settlement_state': settlement}
+            if not dispatched:
+                conn.execute(
+                    "UPDATE request_attempts SET state='not_dispatched', outcome='not_executed', "
+                    "settlement_state='released', actual_micros=0, "
+                    'settlement_basis=?, released_at=?, updated_at=? '
+                    'WHERE request_id=? AND attempt_id=?',
+                    ('dispatch_anomaly' if status == 200 else 'not_dispatched',
+                     now, now, request_id, attempt_id))
+                if status == 200:
+                    _log('ledger_dispatch_anomaly', request_id=request_id,
+                         attempt_id=attempt_id, status=status, error=bool(error))
+                return {'settlement_state': 'released', 'actual_micros': 0}
+            provider_status = provider_status if provider_status is not None else status
+            cost_json = None
+            if isinstance(billing, dict):
+                safe_fields = {
+                    key: billing.get(key) for key in (
+                        'cost_basis', 'monitored_cost_micros', 'monitored_cost_currency',
+                        'monitored_cost_tariff', 'input_tokens', 'cached_input_tokens',
+                        'cache_write_tokens', 'output_tokens', 'attempt_outcome')
+                    if key in billing
+                }
+                cost_json = json.dumps(safe_fields, sort_keys=True, separators=(',', ':'))
+            if error or status in UNKNOWN_STATUSES:
+                conn.execute(
+                    "UPDATE request_attempts SET state='outcome_unknown', outcome='unknown', "
+                    "settlement_state='unknown', provider_status=?, cost_json=?, "
+                    'released_at=?, updated_at=? WHERE request_id=? AND attempt_id=?',
+                    (provider_status, cost_json, now, now, request_id, attempt_id))
+                result = {'settlement_state': 'unknown', 'actual_micros': None}
+            elif status == 200:
+                actual = billing.get('monitored_cost_micros') if isinstance(billing, dict) else None
+                if type(actual) is int and actual >= 0:
+                    settlement_state = 'settled'
+                    settlement_basis = (billing.get('monitored_cost_tariff')
+                                        or billing.get('cost_basis') or 'usage_observation')
+                    actual_value = actual
+                else:
+                    settlement_state = 'unknown'
+                    settlement_basis = ((billing.get('cost_basis') if isinstance(billing, dict)
+                                         else None) or 'usage_unavailable')
+                    actual_value = None
+                conn.execute(
+                    "UPDATE request_attempts SET state='completed', outcome='completed', "
+                    'settlement_state=?, actual_micros=?, settlement_basis=?, provider_status=?, '
+                    'cost_json=?, released_at=?, updated_at=? '
+                    'WHERE request_id=? AND attempt_id=?',
+                    (settlement_state, actual_value, settlement_basis, provider_status,
+                     cost_json, now, now, request_id, attempt_id))
+                result = {'settlement_state': settlement_state,
+                          'actual_micros': actual_value}
+            else:
+                conn.execute(
+                    "UPDATE request_attempts SET state='rejected', outcome='rejected', "
+                    "settlement_state='released', actual_micros=0, "
+                    "settlement_basis='provider_rejected', provider_status=?, cost_json=?, "
+                    'released_at=?, updated_at=? WHERE request_id=? AND attempt_id=?',
+                    (provider_status, cost_json, now, now, request_id, attempt_id))
+                result = {'settlement_state': 'released', 'actual_micros': 0}
+        _log('attempt_settled', request_id=request_id, attempt_id=attempt_id,
+             model=model, status=provider_status, state=result['settlement_state'],
+             reserved_micros=reserved, actual_micros=result.get('actual_micros'))
+        return result
+
+    def release_attempt(self, request_id, attempt_id, owner, reason, *, now=None):
+        now = self.clock() if now is None else now
+        with self._transaction() as conn:
+            attempt = conn.execute(
+                'SELECT state,dispatch_started,settlement_state FROM request_attempts '
+                'WHERE request_id=? AND attempt_id=?', (request_id, attempt_id)).fetchone()
+            if not attempt or attempt[2] != 'reserved':
+                return False
+            if attempt[1]:
+                conn.execute(
+                    "UPDATE request_attempts SET state='outcome_unknown', outcome='unknown', "
+                    "settlement_state='unknown', settlement_basis=?, released_at=?, updated_at=? "
+                    'WHERE request_id=? AND attempt_id=?',
+                    (reason, now, now, request_id, attempt_id))
+            else:
+                conn.execute(
+                    "UPDATE request_attempts SET state='not_dispatched', outcome='not_executed', "
+                    "settlement_state='released', actual_micros=0, settlement_basis=?, "
+                    'released_at=?, updated_at=? WHERE request_id=? AND attempt_id=?',
+                    (reason, now, now, request_id, attempt_id))
+        return True
+
+    def _resolve_unsettled_locked(self, conn, request_id, owner, now):
+        rows = conn.execute(
+            'SELECT attempt_id,state,dispatch_started,settlement_state FROM request_attempts '
+            'WHERE request_id=?', (request_id,)).fetchall()
+        ambiguous = False
+        for attempt_id, state, dispatched, settlement in rows:
+            if settlement != 'reserved' and state in ('dispatched', 'reserved'):
+                # settle_attempt may have failed after dispatch was recorded
+                conn.execute(
+                    "UPDATE request_attempts SET state='outcome_unknown', outcome='unknown', "
+                    "settlement_state='unknown', released_at=?, updated_at=? "
+                    'WHERE request_id=? AND attempt_id=?',
+                    (now, now, request_id, attempt_id))
+                ambiguous = True
+            elif settlement == 'reserved':
+                if dispatched:
+                    conn.execute(
+                        "UPDATE request_attempts SET state='outcome_unknown', outcome='unknown', "
+                        "settlement_state='unknown', released_at=?, updated_at=? "
+                        'WHERE request_id=? AND attempt_id=?',
+                        (now, now, request_id, attempt_id))
+                    ambiguous = True
+                else:
+                    conn.execute(
+                        "UPDATE request_attempts SET state='not_dispatched', outcome='not_executed', "
+                        "settlement_state='released', actual_micros=0, "
+                        "settlement_basis='request_ended_before_dispatch', released_at=?, updated_at=? "
+                        'WHERE request_id=? AND attempt_id=?',
+                        (now, now, request_id, attempt_id))
+            elif state == 'outcome_unknown' or settlement == 'unknown':
+                if state == 'outcome_unknown':
+                    ambiguous = True
+        return ambiguous
+
+    def finish_exception(self, request_id, owner, exc, *, now=None):
+        now = self.clock() if now is None else now
+        reason = getattr(exc, 'reason_code', None) or type(exc).__name__
+        with self._transaction() as conn:
+            row = conn.execute(
+                'SELECT state,owner,lease_expires FROM request_ledger WHERE request_id=?',
+                (request_id,)).fetchone()
+            if not row or row[0] != 'active' or row[1] != owner:
+                return None
+            ambiguous = self._resolve_unsettled_locked(conn, request_id, owner, now)
+            if ambiguous:
+                state = 'outcome_unknown'
+                final_reason = 'request_failed_after_dispatch'
+            else:
+                state = 'not_executed'
+                final_reason = str(reason)[:120]
+            conn.execute(
+                'UPDATE request_ledger SET state=?, owner=NULL, lease_expires=NULL, '
+                'final_reason=?, updated_at=?, completed_at=? WHERE request_id=?',
+                (state, final_reason, now, now if state != 'not_executed' else None, request_id))
+        _log('request_finished', request_id=request_id, state=state,
+             reason=final_reason, exception=True)
+        return state
+
+    def finish_result(self, request_id, owner, result, *, now=None):
+        now = self.clock() if now is None else now
+        status = int(result[0])
+        kind = result[1]
+        data = result[2]
+        reason = getattr(result, 'reason', None)
+        provider_status = getattr(result, 'provider_status', None)
+        with self._transaction() as conn:
+            row = conn.execute(
+                'SELECT state,owner,lease_expires FROM request_ledger WHERE request_id=?',
+                (request_id,)).fetchone()
+            if not row or row[0] != 'active' or row[1] != owner:
+                return None
+            ambiguous = self._resolve_unsettled_locked(conn, request_id, owner, now)
+            completed_attempt = conn.execute(
+                "SELECT 1 FROM request_attempts WHERE request_id=? AND state='completed' "
+                'AND dispatch_started=1 LIMIT 1', (request_id,)).fetchone()
+            response_enc = None
+            response_stored = 0
+            response_expires = None
+            if status == 200 and completed_attempt and not ambiguous:
+                state = 'completed_no_replay'
+                if (self.replay_enabled and self.vault is not None
+                        and isinstance(data, (bytes, bytearray)) and len(data) <= MAX_RESPONSE_BYTES):
+                    try:
+                        response_enc = self.vault.encrypt(bytes(data), request_id)
+                        response_stored = 1
+                        response_expires = now + self.retention_seconds
+                        state = 'completed'
+                    except (ValueError, TypeError):
+                        state = 'completed_no_replay'
+            elif status == 200:
+                # Never record a completed paid receipt without a dispatch marker.
+                state = 'outcome_unknown' if ambiguous else 'not_executed'
+                _log('ledger_dispatch_anomaly', request_id=request_id,
+                     status=status, reason='success_without_recorded_dispatch')
+            elif ambiguous or status in UNKNOWN_STATUSES:
+                state = 'outcome_unknown'
+            else:
+                any_dispatched = conn.execute(
+                    'SELECT 1 FROM request_attempts WHERE request_id=? '
+                    'AND dispatch_started=1 LIMIT 1', (request_id,)).fetchone()
+                state = 'rejected' if any_dispatched else 'not_executed'
+            conn.execute(
+                'UPDATE request_ledger SET state=?, owner=NULL, lease_expires=NULL, '
+                'final_status=?, final_reason=?, final_provider_status=?, '
+                'response_status=?, response_kind=?, response_enc=?, response_expires=?, '
+                'response_stored=?, updated_at=?, completed_at=? WHERE request_id=?',
+                (state, status, (reason or ('ok' if status == 200 else 'failed'))[:120],
+                 provider_status if provider_status is not None else status,
+                 status if response_stored else None, kind if response_stored else None,
+                 response_enc, response_expires, response_stored, now,
+                 now if state != 'not_executed' else None, request_id))
+        _log('request_finished', request_id=request_id, state=state, status=status,
+             final_reason=reason, response_stored=bool(response_stored))
+        return state
+
+    def reconcile(self, request_id, decision, *, billed_micros=None, reason=None, now=None):
+        if decision not in ('not_executed', 'billed', 'unavailable'):
+            raise ValueError('unsupported reconciliation decision')
+        if decision == 'billed' and (type(billed_micros) is not int or billed_micros < 0):
+            raise ValueError('billed_micros must be a non-negative integer')
+        now = self.clock() if now is None else now
+        with self._transaction() as conn:
+            row = conn.execute(
+                'SELECT state,owner,lease_expires,dispatch_started FROM request_ledger '
+                'WHERE request_id=?', (request_id,)).fetchone()
+            if not row:
+                raise LedgerDenied('idempotency_request_missing', 'Request ledger entry not found',
+                                   status=404, phase='reconciliation')
+            state, owner, lease, dispatch_started = row
+            if state == 'active':
+                if owner and lease and lease > now:
+                    raise LedgerDenied('idempotency_request_in_progress',
+                                       'Request is still active; cannot reconcile yet',
+                                       status=409, phase='reconciliation')
+                state = self._recover_row_locked(
+                    conn, (request_id, state, owner, lease, dispatch_started), now)
+            if state not in ('outcome_unknown', 'not_executed', 'rejected'):
+                raise LedgerDenied('idempotency_reconciliation_conflict',
+                                   f'Request in state {state} cannot be reconciled',
+                                   status=409, phase='reconciliation')
+            rows = conn.execute(
+                'SELECT attempt_id,dispatch_started,settlement_state FROM request_attempts '
+                'WHERE request_id=?', (request_id,)).fetchall()
+            allocated = False
+            target_state = ('reconciled_not_executed' if decision == 'not_executed'
+                            else 'reconciled_unavailable')
+            for attempt_id, dispatched, settlement in rows:
+                if not dispatched:
+                    continue
+                if decision == 'not_executed':
+                    conn.execute(
+                        "UPDATE request_attempts SET state='reconciled_not_executed', "
+                        "outcome='reconciled_not_executed', settlement_state='released', "
+                        "actual_micros=0, settlement_basis='reconciliation_not_executed', "
+                        'updated_at=? WHERE request_id=? AND attempt_id=?',
+                        (now, request_id, attempt_id))
+                    target_state = 'reconciled_not_executed'
+                else:
+                    amount = billed_micros if (decision == 'billed' and not allocated) else 0
+                    if decision == 'billed':
+                        allocated = True
+                        settlement = 'settled'
+                        basis = 'provider_billing_evidence'
+                        attempt_state = 'reconciled_billed'
+                    else:
+                        settlement = 'unknown'
+                        amount = None
+                        basis = 'reconciliation_unavailable'
+                        attempt_state = 'reconciled_unavailable'
+                    conn.execute(
+                        'UPDATE request_attempts SET state=?, outcome=?, settlement_state=?, '
+                        'actual_micros=?, settlement_basis=?, updated_at=? '
+                        'WHERE request_id=? AND attempt_id=?',
+                        (attempt_state, attempt_state, settlement, amount, basis, now,
+                         request_id, attempt_id))
+                    target_state = 'reconciled_unavailable'
+            conn.execute(
+                'UPDATE request_ledger SET state=?, owner=NULL, lease_expires=NULL, '
+                'final_reason=?, updated_at=?, completed_at=? WHERE request_id=?',
+                (target_state, (reason or decision)[:120], now, now, request_id))
+        _log('request_reconciled', request_id=request_id, decision=decision,
+             state=target_state, billed_micros=billed_micros)
+        return target_state
+
+    def lookup(self, request_id):
+        with self._transaction() as conn:
+            row = conn.execute(
+                'SELECT tenant,client,key_source,fingerprint,state,owner,lease_expires,'
+                'final_status,final_reason,response_stored,response_expires,dispatch_started,'
+                'created_at,updated_at,completed_at FROM request_ledger WHERE request_id=?',
+                (request_id,)).fetchone()
+            if not row:
+                return None
+            attempts = conn.execute(
+                'SELECT attempt_id,model,state,dispatch_started,settlement_state,'
+                'reserved_micros,actual_micros,provider_status,outcome,pricing_basis,'
+                'settlement_basis FROM request_attempts WHERE request_id=? '
+                'ORDER BY reserved_at, attempt_id', (request_id,)).fetchall()
+        keys = ('tenant', 'client', 'key_source', 'fingerprint', 'state', 'owner',
+                'lease_expires', 'final_status', 'final_reason', 'response_stored',
+                'response_expires', 'dispatch_started', 'created_at', 'updated_at',
+                'completed_at')
+        value = dict(zip(keys, row))
+        value['attempts'] = [dict(zip((
+            'attempt_id', 'model', 'state', 'dispatch_started', 'settlement_state',
+            'reserved_micros', 'actual_micros', 'provider_status', 'outcome',
+            'pricing_basis', 'settlement_basis'), attempt)) for attempt in attempts]
+        return value
+
+    def snapshot(self):
+        with self._transaction() as conn:
+            states = dict(conn.execute(
+                'SELECT state,COUNT(*) FROM request_ledger GROUP BY state').fetchall())
+            attempts = dict(conn.execute(
+                'SELECT settlement_state,COUNT(*) FROM request_attempts '
+                'GROUP BY settlement_state').fetchall())
+            exposure = conn.execute(
+                'SELECT COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
+                'THEN COALESCE(actual_micros,0) '
+                'WHEN settlement_state IN (\'reserved\',\'unknown\') '
+                'THEN COALESCE(reserved_micros,0) ELSE 0 END),0) '
+                'FROM request_attempts').fetchone()[0]
+        return {'requests': states, 'attempts': attempts,
+                'exposure_micros': int(exposure or 0)}

@@ -83,20 +83,24 @@ def inject_error_helpers(code, profile):
             source = getattr(exc, "source", "local")
             phase = getattr(exc, "phase", "policy")
             retryable = bool(getattr(exc, "retryable", False))
+            category = getattr(exc, "category", None)
         elif isinstance(exc, PermissionError):
             reason, status = denied_code(exc), denied_status(exc)
             source = "local"
             phase = ("isolation" if reason == "cross_tenant_access_denied"
                      else "validation" if reason == "invalid_request" else "policy")
             retryable = False
+            category = None
         elif isinstance(exc, ValueError):
             reason, status, source, phase, retryable = (
                 "invalid_request", 400, "local", "validation", False)
+            category = "validation"
         else:
             reason, status, source, phase, retryable = (
                 "gateway_unavailable", 503, "local", "gateway", True)
+            category = "gateway"
         self.emit_error(
-            status, reason, source=source, phase=phase,
+            status, reason, source=source, phase=phase, category=category,
             retryable=retryable, dispatch_occurred=False,
         )
         return status
@@ -134,7 +138,9 @@ def inject_error_helpers(code, profile):
 
 def render(profile):
     code = (ROOT / f'{profile}-baseline.py').read_text()
-    shared = (ROOT / 'router.py').read_text() + '\n' + (ROOT / 'lifecycle.py').read_text()
+    shared = ((ROOT / 'router.py').read_text() + '\n'
+              + (ROOT / 'request_ledger.py').read_text() + '\n'
+              + (ROOT / 'lifecycle.py').read_text())
     if profile == 'mint':
         code = replace(
             code,
@@ -301,7 +307,15 @@ def render(profile):
         code = replace(code, 'if effort is not None and effort not in EFFORTS:', 'if effort is not None and effort not in (EFFORTS if model == DEEPSEEK else ("low", "medium", "high")):')
     # Preserve provider-reported usage in the release receipt without exposing content.
     code = replace(code, 'result={"provider_status": code, "tokens": tokens},', 'result={"provider_status": provider_status, "tokens": tokens, **billing},')
-    code = replace(code, '    tokens = None\n    try:', '    tokens = None\n    billing = {"cost_basis": "unknown", "cost_micros_estimate": None, "monitored_cost_micros": None, "monitored_cost_currency": "USD"}\n    provider_status = None\n    retry_after = None\n    try:')
+    code = replace(code, '    tokens = None\n    try:', '''    if routing and routing.get("ledger_request_id"):
+        IDEMPOTENCY.mark_dispatch_started(routing["ledger_request_id"],
+                                          routing["attempt_id"],
+                                          routing["ledger_owner"])
+    tokens = None
+    billing = {"cost_basis": "unknown", "cost_micros_estimate": None, "monitored_cost_micros": None, "monitored_cost_currency": "USD"}
+    provider_status = None
+    retry_after = None
+    try:''')
     code = replace(code, '        code, kind, data = dispatch()', '        upstream = dispatch()\n        code, kind, data = upstream\n        provider_status = getattr(upstream, "provider_status", code)\n        retry_after = getattr(upstream, "retry_after", None)')
     code = replace(code, '        code, kind, data = 502, "application/json", b""', '        code, kind, data = UNKNOWN_OUTCOME, "application/json", b""')
     code = replace(code, '    finish, _ = check_phase(', '    billing["attempt_outcome"] = "unknown" if code == UNKNOWN_OUTCOME or code == 408 or code >= 500 else "completed" if code == 200 else "rejected"\n    finish, _ = check_phase(')
@@ -361,19 +375,29 @@ def render(profile):
     )
     inference_result = '''            tenant, user = request_identity(self)
             self.tenant, self.user = tenant, user
+            idempotency = identify_request(self.headers, path, body)
             result = mediate(path, body, desktop_thread(self.headers),
                              correlation_id=self.correlation_id, tenant=tenant,
-                             user=user, cancel_check=self.client_departed)
+                             user=user, cancel_check=self.client_departed,
+                             idempotency=idempotency)
             code, kind, data = result
             if code != 200:
                 self.fail_result(result)
                 return
-            self.reply(code, data, kind)
+            replay = bool(getattr(result, "idempotency_replayed", False))
+            extra_headers = {}
+            if getattr(result, "idempotency_request_id", None):
+                extra_headers["X-Idempotency-Request-Id"] = result.idempotency_request_id
+                extra_headers["X-Idempotency-Replayed"] = "true" if replay else "false"
+            self.reply(code, data, kind, extra_headers=extra_headers)
             if not is_backend:
                 log_event("inference_response", correlation_id=self.correlation_id,
                           tenant=tenant, user=user, path=path, status=code,
-                          reason="ok", source="provider", phase="completed",
-                          retryable=False, dispatch_occurred=True,
+                          reason="idempotency_replay" if replay else "ok",
+                          source="idempotency" if replay else "provider",
+                          phase="replay" if replay else "completed",
+                          retryable=False,
+                          dispatch_occurred=False if replay else bool(getattr(result, "dispatch_occurred", True)),
                           queue_wait_ms=getattr(result, "queue_wait_ms", None))
 '''
     mint_tail = '''            code, kind, data = mediate(path, body)
@@ -430,7 +454,7 @@ def render(profile):
     )
     code = replace(code, '    threading.Thread(target=back.serve_forever, daemon=True).start()\n    front.serve_forever()', '    run_servers(front, back, DRAIN)')
     # Preserve transport metadata for circuit accounting after the release receipt.
-    code = replace(code, '    return code, kind, data if code == 200 else b""', '    return ProviderResponse(code, kind, data if code == 200 else b"", retry_after, provider_status if provider_status is not None else code)')
+    code = replace(code, '    return code, kind, data if code == 200 else b""', '    return ProviderResponse(code, kind, data if code == 200 else b"", retry_after, provider_status if provider_status is not None else code, billing=billing)')
     # Existing explicit DeepSeek requests remain supported during bootstrap migration.
     user = 'mint-desktop' if profile == 'mint' else 'caue'
     if profile == 'mint':
@@ -465,6 +489,33 @@ TENANT = "rbx"
 CLIENT = "{profile}"
 USER = "{user}"
 
+def _ledger_cap(name):
+    raw = os.environ.get(name)
+    if not raw:
+        return None
+    value = int(raw)
+    if value < 0:
+        raise ValueError(name + " must be non-negative")
+    return value
+
+_LEDGER_LIMITS = {{}}
+_ledger_cap_micros = _ledger_cap("THALAMUS_EXPOSURE_CAP_MICROS")
+if _ledger_cap_micros is not None:
+    _LEDGER_LIMITS["*"] = {{
+        "limit_micros": _ledger_cap_micros,
+        "period": os.environ.get("THALAMUS_EXPOSURE_CAP_PERIOD", "month"),
+    }}
+IDEMPOTENCY = RequestLedger(
+    ROUTER.database,
+    response_key=os.environ.get("THALAMUS_RESPONSE_KEY"),
+    replay_enabled=os.environ.get("THALAMUS_RESPONSE_REPLAY", "0") == "1",
+    response_retention_seconds=float(
+        os.environ.get("THALAMUS_RESPONSE_RETENTION_SECONDS", "900")),
+    lease_seconds=float(os.environ.get("THALAMUS_REQUEST_LEASE_SECONDS", "600")),
+    limits=_LEDGER_LIMITS or None,
+)
+IDEMPOTENCY.recover_expired()
+
 {identity_snippet}
 def _BASELINE_FAIL(request, code, reason=""):
     reason_map = {{
@@ -485,8 +536,23 @@ def _BASELINE_FAIL(request, code, reason=""):
 def governed_attempt(path, body, details=None):
     model = json.loads(body)["model"]
     details = dict(details or {{"route_id": secrets.token_hex(16), "attempt_id": secrets.token_hex(16), "requested_model": model, "route_class": "explicit", "attempt": 1}})
+    ledger_request = details.get("ledger_request_id")
+    ledger_attempt = details.get("attempt_id")
+    ledger_owner = details.get("ledger_owner")
+    if ledger_request:
+        try:
+            IDEMPOTENCY.reserve_attempt(
+                ledger_request, ledger_owner, details.get("ledger_tenant", TENANT),
+                ledger_attempt, model, body, details.get("route_id"))
+        except LedgerDenied as exc:
+            raise GatewayDenied(exc.reason_code, str(exc), status=exc.status,
+                                source=exc.source, phase=exc.phase,
+                                retryable=exc.retryable, category=exc.category)
     generation = ROUTER.circuits.acquire(model)
     if generation is None:
+        if ledger_request:
+            IDEMPOTENCY.release_attempt(ledger_request, ledger_attempt, ledger_owner,
+                                        "circuit_open")
         wait_after, next_at = ROUTER.circuits.wait_info(model)
         print("circuit_skip", model, "route_id", details.get("route_id"), "attempt_id", details.get("attempt_id"), flush=True)
         log_event("provider_skipped", correlation_id=details.get("correlation_id"), model=model,
@@ -502,14 +568,25 @@ def governed_attempt(path, body, details=None):
         result = mediate_fixed(path, body, details)
     except PermissionError:
         ROUTER.circuits.finish(model, generation, 403)
+        if ledger_request:
+            IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner,
+                                       UNKNOWN_OUTCOME, error=True)
         raise
     except Exception:
         ROUTER.circuits.finish(model, generation, UNKNOWN_OUTCOME)
+        if ledger_request:
+            IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner,
+                                       UNKNOWN_OUTCOME, error=True)
         raise
     ROUTER.circuits.finish(model, generation, result[0], getattr(result, "retry_after", None))
+    if ledger_request:
+        IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner, result[0],
+                                   getattr(result, "billing", None),
+                                   getattr(result, "provider_status", None))
     return result
 
-def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER, cancel_check=None):
+def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
+                  cancel_check=None, ledger_request=None, ledger_owner=None):
     correlation_id = correlation_id or secrets.token_hex(16)
     req = json.loads(body, object_pairs_hook=unique_fields)
     if req.get("model") == DEEPSEEK:
@@ -611,7 +688,9 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
             if req.get("model") == DEEPSEEK:
                 details = {{"route_id": secrets.token_hex(16), "attempt_id": secrets.token_hex(16),
                            "requested_model": DEEPSEEK, "route_class": "explicit", "attempt": 1,
-                           "correlation_id": correlation_id, "queue_wait_ms": wait_ms}}
+                           "correlation_id": correlation_id, "queue_wait_ms": wait_ms,
+                           "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
+                           "ledger_tenant": tenant}}
                 try:
                     result = governed_attempt(path, body, details)
                 except PermissionError as exc:
@@ -622,13 +701,17 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
             available = {{model for model, key in ((DEEPSEEK, "deepseek"), (LUNA, "openai")) if (KEYS / key).is_file()}}
             def execute(model, payload, details):
                 merged = dict(details)
-                merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms}})
+                merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
+                                "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
+                                "ledger_tenant": tenant}})
                 return governed_attempt(path, encode(payload), merged)
             classifier_available = available | ({{MISTRAL}} if (KEYS / "mistral").is_file() else set())
             def classifier(text, route_id):
                 def classify_call(model, payload, details):
                     merged = dict(details)
-                    merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms}})
+                    merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
+                                    "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
+                                    "ledger_tenant": tenant}})
                     return governed_attempt(CLASSIFIER_PATH, encode(payload), merged)
                 return semantic_classify(text, classifier_available, classify_call, route_id)
             try:
@@ -642,6 +725,74 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
             return ensure_route_result(result, correlation_id)
         finally:
             ticket.release()
+
+def _idempotency_failure_result(admission, correlation_id):
+    mapping = {{
+        "conflict": (409, "idempotency_key_conflict", "conflict", False),
+        "in_progress": (409, "idempotency_request_in_progress", "idempotency", True),
+        "outcome_unknown": (502, "idempotency_outcome_unknown", "idempotency", False),
+        "rejected": (409, "idempotency_request_rejected", "idempotency", False),
+        "replay_unavailable": (409, "idempotency_response_unavailable", "idempotency", False),
+        "reconciled_unavailable": (409, "idempotency_response_unavailable", "idempotency", False),
+        "not_executed": (409, "idempotency_request_not_executed", "idempotency", False),
+    }}
+    status, reason, category, retryable = mapping.get(
+        admission.outcome, (409, "idempotency_request_rejected", "idempotency", False))
+    return RouteResult(status, "application/json", b"", reason=reason, source="ledger",
+                       phase="idempotency", category=category, retryable=retryable,
+                       dispatch_occurred=False, correlation_id=correlation_id,
+                       idempotency_request_id=admission.request_id,
+                       idempotency_replayed=False,
+                       idempotency_source=admission.request_key_source)
+
+def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
+            cancel_check=None, idempotency=None):
+    correlation_id = correlation_id or secrets.token_hex(16)
+    if idempotency is None:
+        return _mediate_core(path, body, thread, correlation_id, tenant, user, cancel_check)
+    fingerprint = idempotency.get("fingerprint") if isinstance(idempotency, dict) else None
+    if not fingerprint:
+        if not isinstance(idempotency, dict) or not idempotency.get("key"):
+            raise LedgerDenied("invalid_idempotency_key", "Invalid idempotency identity",
+                               status=400, phase="validation")
+        req = json.loads(body, object_pairs_hook=unique_fields)
+        idempotency = dict(idempotency, fingerprint=request_fingerprint(path, req))
+        fingerprint = idempotency["fingerprint"]
+    admission = IDEMPOTENCY.begin(tenant, CLIENT, idempotency["key"], fingerprint,
+                                  key_source=idempotency.get("source", "unknown"))
+    if admission.outcome == "replay":
+        return RouteResult(200, admission.response_kind or "application/json",
+                           admission.response_body or b"", reason="ok",
+                           source="idempotency", phase="replay", retryable=False,
+                           dispatch_occurred=False, correlation_id=correlation_id,
+                           idempotency_request_id=admission.request_id,
+                           idempotency_replayed=True,
+                           idempotency_source=admission.request_key_source)
+    if admission.outcome != "new":
+        return _idempotency_failure_result(admission, correlation_id)
+    log_event("idempotency_admitted", correlation_id=correlation_id,
+              request_id=admission.request_id,
+              source=admission.request_key_source, recovered=admission.recovered)
+    try:
+        result = _mediate_core(path, body, thread, correlation_id, tenant, user,
+                               cancel_check, ledger_request=admission.request_id,
+                               ledger_owner=admission.owner)
+    except BaseException as exc:
+        try:
+            IDEMPOTENCY.finish_exception(admission.request_id, admission.owner, exc)
+        except Exception:
+            log_event("request_ledger_error", correlation_id=correlation_id,
+                      request_id=admission.request_id, phase="finish_exception")
+        raise
+    try:
+        IDEMPOTENCY.finish_result(admission.request_id, admission.owner, result)
+    except Exception:
+        log_event("request_ledger_error", correlation_id=correlation_id,
+                  request_id=admission.request_id, phase="finish_result")
+    result.idempotency_request_id = admission.request_id
+    result.idempotency_replayed = False
+    result.idempotency_source = admission.request_key_source
+    return result
 '''
     code = replace(code, 'if __name__ == "__main__":', shared + wrapper + 'if __name__ == "__main__":')
     compile(code, f'{profile}-gateway.py', 'exec')
