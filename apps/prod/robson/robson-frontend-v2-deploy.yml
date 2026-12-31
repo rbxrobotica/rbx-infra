@@ -23,7 +23,7 @@ spec:
     spec:
       containers:
       - name: nginx
-        image: ghcr.io/ldamasio/robson-frontend-v2:sha-a9ae347
+        image: ghcr.io/ldamasio/robson-frontend-v2:sha-be532c1
         imagePullPolicy: Always
         ports:
         - containerPort: 8080
