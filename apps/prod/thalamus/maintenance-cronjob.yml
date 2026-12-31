@@ -67,9 +67,11 @@ spec:
                 # a healthy long-running call stays fresh and is not swept;
                 # only silent claims older than 15 minutes are recovered as
                 # terminal outcome_unknown (never re-execute: provider outcome
-                # may already be billed). Guarded so an older schema (pre
-                # migration 0009) does not fail the maintenance job; the DO
-                # block only runs once execution_claimed_at exists.
+                # may already be billed). The 15-minute window is canonical for
+                # the default THALAMUS_STALE_RUN_SECONDS=900; if that env is
+                # changed, update this SQL in the same change. Guarded so an
+                # older schema (pre migration 0009) does not fail the job; the
+                # DO block only runs once execution_claimed_at exists.
                 - "-c"
                 - >-
                   DO $do$

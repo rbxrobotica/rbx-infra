@@ -25,15 +25,21 @@ PostgreSQL em `jaguar`. A cadeia observada é:
    provedor.
 2. Após cada reboot, os pods reiniciados (incluindo `mint-policy` em `tiger` e
    `thalamus-server` em `altaica`) tentaram reconectar ao PostgreSQL
-   compartilhado em `jaguar`. O servidor PostgreSQL atingiu o limite de
-   conexões: **`max_connections = 200`** na configuração Ansible
+   compartilhado em `jaguar`. A configuração Ansible fixa
+   **`max_connections = 200`**
    (`bootstrap/ansible/roles/paradedb/files/rbx-postgresql-tuning.conf`), sem
    PgBouncer nem limite por role/serviço.
-3. O limite esgotado é comprovado por erros de outros serviços no mesmo
-   intervalo (`SQLSTATE 53300`):
+3. O esgotamento de slots é comprovado diretamente por erros `SQLSTATE 53300`
+   de outros serviços na janela de 13:39–13:44 (e não por restart do host
+   `jaguar`, cujo boot foi apenas às 00:29:37):
    - `rbx-identity` (`zitadel`): **13:39:58–13:40:05**;
    - `langfuse`: **13:39:59** e **13:44:35**;
    - `rbx-cms`: **13:41:03** e **13:43:46**.
+   Para `thalamus-server`/`mint-policy`, os logs atuais não mostram o texto
+   PostgreSQL bruto (o wrapper `r2d2` o substitui por timeout), então a
+   atribuição a `53300` nesses dois pods é inferência sustentada pelo timing e
+   pelo mecanismo compartilhado; o probe direto do PR #28 passará a expor o
+   erro real e os logs do PostgreSQL devem confirmar o histórico.
 4. `thalamus-server` e `mint-policy` usam o mesmo binário com pool `r2d2`
    `max_size(5)` e `connection_timeout(5s)`. Quando o `pool.get()` falha, o
    binário registra apenas `connection pool error: timed out waiting for
@@ -107,10 +113,14 @@ PostgreSQL em `jaguar`. A cadeia observada é:
 
 ## 3. Causa raiz e contribuintes
 
-**Causa direta:** reinícios de pods causados por reboots de host + esgotamento
-de conexões do PostgreSQL compartilhado (`max_connections=200`) durante a
-reconexão em massa; o `thalamus-core` falha rápido (exit 1) e o erro real do
-PostgreSQL é mascarado pelo timeout genérico do `r2d2`.
+**Causa direta:** reinícios de pods causados por reboots de host +
+esgotamento de conexões do PostgreSQL compartilhado (`max_connections=200`)
+durante a reconexão em massa, com esgotamento comprovado por `53300` em
+múltiplos serviços em 13:39–13:44 e correlação temporal forte para os ciclos de
+`mint-policy`/`thalamus-server`; o `thalamus-core` falha rápido (exit 1) e o
+erro real do PostgreSQL é mascarado pelo timeout genérico do `r2d2`. A
+confirmação do erro exato nesses dois pods depende dos logs do PostgreSQL e do
+probe direto do PR #28.
 
 **Contribuintes:**
 
