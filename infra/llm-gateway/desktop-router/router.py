@@ -1217,10 +1217,14 @@ def cost_observation(data, kind, model):
     except (ValueError, KeyError, TypeError, AttributeError):
         return {'cost_basis': 'unknown', 'cost_micros_estimate': None, 'monitored_cost_micros': None, 'monitored_cost_currency': 'USD'}
     if model == MISTRAL:
-        # Mistral chat completions reports prompt/completion tokens; optional
-        # cached tokens may be nested under prompt_tokens_details.
-        inp, out = usage.get('prompt_tokens'), usage.get('completion_tokens')
-        prompt_details = usage.get('prompt_tokens_details') or {}
+        # Mistral Chat Completions reports prompt/completion tokens; accept
+        # Responses-style input/output keys too so a runtime change cannot
+        # silently erase monitored cost. Cached tokens may be nested under
+        # prompt_tokens_details (or input_tokens_details).
+        inp = usage.get('prompt_tokens') if 'prompt_tokens' in usage else usage.get('input_tokens')
+        out = usage.get('completion_tokens') if 'completion_tokens' in usage else usage.get('output_tokens')
+        prompt_details = (usage.get('prompt_tokens_details')
+                          or usage.get('input_tokens_details') or {})
         if not isinstance(prompt_details, dict):
             prompt_details = {}
         cached = prompt_details.get('cached_tokens', 0)

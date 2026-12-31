@@ -120,6 +120,9 @@ def export(db_path, *, now=None):
             "session_outcome": outcome,
             "client_reported_cost_micros": client_cost,
             "client_reported_cost_currency": "USD" if client_cost is not None else None,
+            "client_reported_cost_currency_basis": (
+                "assumed_opencode_usd_cost_contract_no_currency_column"
+                if client_cost is not None else None),
             "client_reported_cost_source": "opencode.session_v2.cost",
             "observed_usage": usage,
             "monitored_cost_micros": None,
@@ -142,6 +145,7 @@ def export(db_path, *, now=None):
             "database_table": "opencode.session_v2",
             "read_only": True,
             "privacy": "no prompts, messages, titles, paths or tool contents exported",
+            "currency_assumption": "opencode.session_v2.cost has no currency column; USD is assumed from the OpenCode cost contract and must be confirmed before reconciliation",
         },
         "measures": {
             "client_reported_cost_micros": "cost reported by the OpenCode client; not provider invoicing",

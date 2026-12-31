@@ -74,6 +74,17 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(observed['cost_basis'], 'mistral-standard-2026-12-31')
         self.assertEqual(observed['monitored_cost_micros'], 116500)
         self.assertEqual(observed['monitored_cost_tariff'], 'mistral-standard-2026-12-31')
+        responses_data = json.dumps({
+            'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'general'}]}],
+            'usage': {'input_tokens': 1000, 'output_tokens': 200,
+                      'input_tokens_details': {'cached_tokens': 100}},
+        }).encode()
+        responses_observed = cost_observation(
+            responses_data, 'application/json', MISTRAL)
+        self.assertEqual(responses_observed['input_tokens'], 1000)
+        self.assertEqual(responses_observed['cached_input_tokens'], 100)
+        self.assertEqual(responses_observed['output_tokens'], 200)
+        self.assertEqual(responses_observed['monitored_cost_micros'], 156)
 
     def test_automatic_effort_for_complex_tasks(self):
         from router import normalized

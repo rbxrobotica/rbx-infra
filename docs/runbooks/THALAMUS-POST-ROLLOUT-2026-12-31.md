@@ -149,7 +149,8 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   ainda aberto), dono de risco/rollback nomeados e gate de capacidade
   separado; mesmo com o taint removido, um pool de 3 nós (12 CPU/24 GiB) teria
   N-1 de 8 CPU/16 GiB e folga de apenas ~0,04 CPU/0,76 GiB após os requests
-  atuais/pods de sistema — insuficiente para os componentes HA planejados.
+  atuais mais os pods de sistema do bengal (~30m/96Mi: 7,96 CPU/15,24 GiB) —
+  insuficiente para os componentes HA planejados.
 
 ### Dimensionamento N-1 efetivo (gate 0, ADR-0503)
 
@@ -379,9 +380,12 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
 - Plano de budget atualizado em
   `verentir/openspec/changes/desktop-model-routing-evaluation/budget.md`:
   teto proposto `budget_limit = 5,000,000 micros USD (USD 5.00)`, executável
-  em USD 4,40 até aprovação explícita do snapshot Mistral, sub-limites por
-  fase/modelo, reservas conservadoras, sem retry automático de
-  `outcome_unknown`, e nenhuma inferência paga até autorização explícita.
+  em **USD 3,60** até aprovação explícita do snapshot Mistral (apenas execução
+  DeepSeek 1,8M + Luna 1,8M; a cota de classificação 800k depende da cadeia
+  Mistral-primary e não pode ser rotulada como Luna-only; os 1,4M restantes
+  ficam bloqueados), sub-limites por fase/modelo, reservas conservadoras, sem
+  retry automático de `outcome_unknown`, e nenhuma inferência paga até
+  autorização explícita.
 - **Validação com provedores simulados:** rodados `test_router`,
   `test_request_ledger`, `test_p2_failover`, `test_rollout_check` e
   `test_gitops_render_sync` no desktop-router (85 testes OK; incluem exposure
@@ -441,6 +445,8 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
    snapshot tarifário oficial `mistral-standard-2026-12-31` já implementado
    (global standard; sem regional +10%); congelar casos/rubricas/thresholds;
    autorizar a simulação no endpoint governado e só depois a campanha real,
-   mantendo o teto executável de USD 4,40 até a aprovação explícita do snapshot
-   Mistral. A conciliação de custo do OpenCode direto permanece separada
+   mantendo o teto executável de **USD 3,60** (apenas execução DeepSeek/Luna)
+   até a aprovação explícita do snapshot Mistral (que libera classificação +
+   execução Mistral, USD 5,00). A conciliação de custo do OpenCode direto
+   permanece separada
    (`client_reported_cost`/`observed_usage`) de `billed_cost`/`reconciled_cost`.

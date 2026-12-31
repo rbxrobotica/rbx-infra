@@ -28,8 +28,11 @@ python3 -B scripts/export-opencode-client-cost.py \
 - Não exporta prompts, mensagens, títulos, caminhos ou conteúdo de
   ferramentas; apenas IDs de sessão/pai, provider/modelo/variante, tempos,
   outcome, custo reportado e contadores de tokens.
-- `session_v2.cost` é convertido para `client_reported_cost_micros` (USD,
-  arredondamento half-up por sessão) e mantém
+- `session_v2.cost` é convertido para `client_reported_cost_micros` (USD
+  assumido; `session_v2` não possui coluna de moeda — o campo
+  `client_reported_cost_currency_basis` e `source.currency_assumption` tornam a
+  premissa explícita e ela deve ser confirmada antes de conciliar),
+  arredondamento half-up por sessão, e mantém
   `client_reported_cost_source = opencode.session_v2.cost`.
 - `observed_usage` mantém `source_kind = client_reported_not_proxy_observed`.
 

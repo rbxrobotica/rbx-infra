@@ -47,6 +47,10 @@ class OpenCodeClientCostExportTests(unittest.TestCase):
         self.assertEqual(doc["summary"]["reconciled_cost_total_micros"], None)
         first = doc["records"][0]
         self.assertEqual(first["client_reported_cost_micros"], 1218280)
+        self.assertEqual(first["client_reported_cost_currency"], "USD")
+        self.assertEqual(first["client_reported_cost_currency_basis"],
+                         "assumed_opencode_usd_cost_contract_no_currency_column")
+        self.assertIn("currency_assumption", doc["source"])
         self.assertEqual(first["observed_usage"]["input_tokens"], 100)
         self.assertIsNone(first["monitored_cost_micros"])
         self.assertIsNone(first["billed_cost_micros"])
