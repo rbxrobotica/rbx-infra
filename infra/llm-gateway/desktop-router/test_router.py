@@ -1775,9 +1775,9 @@ class P0Tests(unittest.TestCase):
                 self.assertEqual(sorted(calls),
                                  [f'disconnect-hold-{i}' for i in range(3)])
             sock.close()
+            self._assert_scope_released(ns, 'thread:disconnect-wait-thread')
             self.assertTrue(self._wait_until(
                 lambda: ns['DRAIN'].snapshot()['capacity_queued'] == 0))
-            self._assert_scope_released(ns, 'thread:disconnect-wait-thread')
             with guard:
                 self.assertEqual(sorted(calls),
                                  [f'disconnect-hold-{i}' for i in range(3)])
