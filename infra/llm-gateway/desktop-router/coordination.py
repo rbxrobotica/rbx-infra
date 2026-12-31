@@ -38,7 +38,10 @@ class SharedCoordination:
         if not configured:
             configured = f'{socket.gethostname()}-{os.getpid()}-{secrets.token_hex(4)}'
         self.instance_id = re.sub(r'[^A-Za-z0-9_.:-]', '_', str(configured))[:128]
-        self._prefix = self.instance_id + ':'
+        # Even if an operator gives two replicas the same instance label, each
+        # process owns only its own nonce-scoped leases: heartbeat renewal and
+        # release must never touch another live process's tokens.
+        self._prefix = f'{self.instance_id}:{secrets.token_hex(8)}:'
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread = None

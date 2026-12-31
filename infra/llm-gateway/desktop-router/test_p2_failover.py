@@ -105,6 +105,22 @@ class CoordinationTests(unittest.TestCase):
         # The crashed owner's expired token is no longer valid after takeover.
         self.assertFalse(second.release_conversation(scope, replacement))
 
+    def test_duplicate_instance_label_does_not_share_lease_ownership(self):
+        with patch.dict(os.environ, {'THALAMUS_INSTANCE_ID': 'same-label'}):
+            first = self.coordinator()
+            second = self.coordinator()
+        self.assertEqual(first.instance_id, second.instance_id)
+        token = first.acquire_slot('rbx', 'mint-desktop', 1)
+        self.assertTrue(token)
+        self.assertEqual(second.renew(), 0)
+        self.assertFalse(second.release_slot(token))
+        conversation = first.try_acquire_conversation('rbx\0thread:dup-label')
+        self.assertTrue(conversation)
+        self.assertFalse(second.release_conversation('rbx\0thread:dup-label', conversation))
+        self.assertTrue(first.owns_conversation('rbx\0thread:dup-label', conversation))
+        self.assertTrue(first.release_conversation('rbx\0thread:dup-label', conversation))
+        self.assertTrue(first.release_slot(token))
+
     def test_expired_lease_is_not_renewed_and_fencing_check_rejects_old_token(self):
         first = self.coordinator()
         second = self.coordinator()

@@ -440,7 +440,7 @@ encrypted replay/expiry/corruption, replay across process restart, crash
 before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish, and
 rendered Mint/Cauê gateways with a simulated provider; the P0/P1 subset is
-56 tests (70 with `test_p2_failover.py`).
+56 tests (71 with `test_p2_failover.py`).
 
 ## P2 — graceful termination and rollout patch
 
@@ -460,8 +460,10 @@ Replicas that mount the same SQLite volume now coordinate through
 affinity database). Every admission reserves an expiring shared execution slot
 scoped by `THALAMUS_MAX_ACTIVE` (default 3), and every conversation reservation
 acquires an expiring shared lease in addition to the local file lock. Leases
-carry an owner token bound to `THALAMUS_INSTANCE_ID` (generated per process
-when unset) and are renewed by a heartbeat while the process is alive. A
+carry an owner token scoped by a per-process nonce (with `THALAMUS_INSTANCE_ID`
+as label, generated when unset) so even duplicate instance labels never share
+renewal/release ownership, and are renewed by a heartbeat while the process is
+alive. A
 crashed replica's slots and conversation leases therefore become available
 after at most `THALAMUS_LEASE_TTL_SECONDS` (default 30) without any replica
 releasing another replica's token. Shared storage errors reject admission with
@@ -507,7 +509,7 @@ request-lease loss during a provider call without redispatch, and a simulated
 crash failover scenario that asserts no duplicate dispatch and reports
 unresolved requests and reserved exposure.
 Run `python3 -B -m unittest test_router test_request_ledger test_p2_failover`
-(70 tests).
+(71 tests).
 
 Cross-node guarantees remain gated on shared/replicated storage: the cluster
 currently has only `local-path` RWO volumes, so this coordination is limited to
