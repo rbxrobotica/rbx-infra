@@ -152,14 +152,18 @@ código 1. A tempestade de reconexão de todo o cluster também esgotou
 - `/etc/postgresql/16/main/conf.d/rbx-postgresql-tuning.conf` atualizado e
   recarregado: `tcp_keepalives_idle=60`, `tcp_keepalives_interval=10`,
   `tcp_keepalives_count=3` (detecção de peers mortos em ~90 s em vez de ~2h).
-- Mesmo arquivo atualizado para `max_connections=300`; **requer restart
-  controlado do PostgreSQL** para sair de 200 e está pendente de janela
-  controlada (host tem memória folgada; medir conexões/reconexões antes/depois).
+- Mesmo arquivo atualizado para `max_connections=300` e PostgreSQL reiniciado
+  de forma controlada em 2026-12-31 ~19:34 UTC: `SHOW max_connections = 300`
+  ativo, `tcp_keepalives 60/10/3` confirmados em sessão TCP, conexões ~62
+  logo após o restart (sem esgotamento); `thalamus-server` e gateways
+  permaneceram prontos/reconectaram.
 - Dump lógico pré-rollout do banco `thalamus` com restore verificado em
   PostgreSQL descartável; backups de manifests e SQLite dos gateways em
   `/home/psyctl/merovelis/backups/thalamus-rollout-20261231`.
-- Migrações `0008`–`0010` e rollout Thalamus/Mint/Cauê seguem o runbook
-  `THALAMUS-ROLLOUT-2026-12-31.md`.
+- Migrações `0008`–`0010` aplicadas com `thalamus_migrator` em 2026-12-31
+  (20:22–20:23 CET); rollout Thalamus Core/policies/Mint/Cauê executado
+  conforme `THALAMUS-ROLLOUT-2026-12-31.md` (detalhes na seção de execução do
+  runbook).
 
 ## 5. Ações recomendadas remanescentes
 
