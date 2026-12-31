@@ -396,9 +396,11 @@ different tenants or profiles never collide.
   are stored only when `THALAMUS_RESPONSE_REPLAY=1` and
   `THALAMUS_RESPONSE_KEY` is set (at least 16 bytes; 64 hex characters or
   base64 accepted). The response is encrypted and authenticated with
-  stdlib HMAC-SHA256 (`ResponseVault`, nonce per response, associated data
-  bound to the ledger request ID) and retained for
-  `THALAMUS_RESPONSE_RETENTION_SECONDS` (default 900). Expired or corrupted
+  standardized AES-256-GCM via OpenSSL EVP (`ResponseVault` v2, 96-bit random
+  nonce, 128-bit tag, associated data bound to the ledger request ID; the
+  OpenSSL `libcrypto` already shipped with Python's ssl runtime is required,
+  and replay fails closed if unavailable — no bespoke cipher fallback) and
+  retained for `THALAMUS_RESPONSE_RETENTION_SECONDS` (default 900). Expired or corrupted
   ciphertext is purged, never delivered, and the request becomes
   `completed_no_replay`; reuse returns 409 `idempotency_response_unavailable`
   rather than dispatching again. Replayed responses avoid admission and
@@ -436,8 +438,9 @@ limited to processes on the same node until the P2 storage/HA work. Tests:
 `test_request_ledger.py` covers explicit and Codex identity, payload conflict,
 encrypted replay/expiry/corruption, replay across process restart, crash
 before/after dispatch, lease loss, transport ambiguity, reconciliation,
-concurrent cap atomicity, and rendered Mint/Cauê gateways with a simulated
-provider; the P0/P1 subset is 56 tests (65 with `test_p2_failover.py`).
+concurrent cap atomicity, stale-owner fencing on settle/release/finish, and
+rendered Mint/Cauê gateways with a simulated provider; the P0/P1 subset is
+56 tests (70 with `test_p2_failover.py`).
 
 ## P2 — graceful termination and rollout patch
 
@@ -485,13 +488,26 @@ active requests, unresolved requests and reserved exposure.
 The ledger now records a 5xx only as `outcome_unknown` when a provider dispatch
 was actually recorded; pre-dispatch local rejections (storage failure, drain,
 queue limits) are `not_executed` so the idempotency key can be retried after
-recovery. Tests in `test_p2_failover.py` cover expiring slot and conversation
-leases across instances, renewal, takeover after a crash, authenticated
-readiness and storage failure for both profiles, drain shutdown, startup
-recovery reporting, and a simulated crash failover scenario that asserts no
-duplicate dispatch and reports unresolved requests and reserved exposure.
+recovery. Fencing is enforced before dispatch and on persistent transitions:
+the generated bridge verifies the shared conversation lease is still owned
+(`LockResult.still_owned`) before attempt reservation and again immediately
+before `mark_dispatch_started`; the request ledger verifies owner and
+unexpired lease on reserve, dispatch, settle, release, finish and reconcile.
+An expired lease is never resurrected by heartbeat renewal, and a stale
+instance that pauses or loses storage/partition after dispatch cannot settle
+or finish as completed — recovery preserves `outcome_unknown` and the
+reserved exposure. Requests rejected pre-dispatch due to a lost lease become
+`not_executed` and are safely retryable with the same key once ownership is
+valid again. Tests in `test_p2_failover.py` cover expiring slot and
+conversation leases across instances, non-resurrection of expired leases,
+ownership fencing checks (including storage failure), takeover after a crash,
+authenticated readiness and storage failure for both profiles, drain
+shutdown, startup recovery reporting, coordination-lease loss before dispatch,
+request-lease loss during a provider call without redispatch, and a simulated
+crash failover scenario that asserts no duplicate dispatch and reports
+unresolved requests and reserved exposure.
 Run `python3 -B -m unittest test_router test_request_ledger test_p2_failover`
-(65 tests).
+(70 tests).
 
 Cross-node guarantees remain gated on shared/replicated storage: the cluster
 currently has only `local-path` RWO volumes, so this coordination is limited to

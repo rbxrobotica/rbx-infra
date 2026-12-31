@@ -105,6 +105,29 @@ class CoordinationTests(unittest.TestCase):
         # The crashed owner's expired token is no longer valid after takeover.
         self.assertFalse(second.release_conversation(scope, replacement))
 
+    def test_expired_lease_is_not_renewed_and_fencing_check_rejects_old_token(self):
+        first = self.coordinator()
+        second = self.coordinator()
+        scope = 'rbx\0conversation:fence'
+        token = first.try_acquire_conversation(scope)
+        self.assertTrue(token)
+        self.assertTrue(first.owns_conversation(scope, token))
+        self.clock.advance(20)
+        self.assertEqual(first.renew(), 1)
+        self.assertTrue(first.owns_conversation(scope, token))
+        # A pause longer than the TTL lapses the lease; renewal must not
+        # resurrect it, and a successor's token is the only valid one.
+        self.clock.advance(31)
+        self.assertEqual(first.renew(), 0)
+        self.assertFalse(first.owns_conversation(scope, token))
+        replacement = second.try_acquire_conversation(scope)
+        self.assertTrue(replacement)
+        self.assertFalse(first.owns_conversation(scope, token))
+        self.assertTrue(second.owns_conversation(scope, replacement))
+        first.database = str(Path(self.database).parent / 'missing' / 'routes.sqlite')
+        first._memory = None
+        self.assertFalse(first.owns_conversation(scope, replacement))
+
     def test_ledger_health_probe_reports_storage_failure(self):
         ledger = RequestLedger(self.database, clock=self.clock)
         self.assertTrue(ledger.health())
@@ -393,6 +416,89 @@ class RenderedP2Tests(unittest.TestCase):
                     {'x-session-id': 'drain-thread'})
                 self.assertEqual(status, 503)
                 self.assertEqual(len(calls), 1)
+
+    def test_coordination_lease_loss_before_dispatch_blocks_provider_call(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        tmp = directory.name
+        namespace, server, calls, _, _ = self._gateway(
+            'mint', tmp, 'lease-loss-replica', max_active='1')
+        original_reserve = namespace['IDEMPOTENCY'].reserve_attempt
+        original_owns = namespace['COORDINATION'].owns_conversation
+        flags = {'lost': False}
+
+        def reserve_then_lose(*args, **kwargs):
+            result = original_reserve(*args, **kwargs)
+            flags['lost'] = True
+            return result
+
+        def owns(scope, token, now=None):
+            if flags['lost']:
+                return False
+            return original_owns(scope, token, now)
+
+        namespace['IDEMPOTENCY'].reserve_attempt = reserve_then_lose
+        namespace['COORDINATION'].owns_conversation = owns
+        payload = {'model': 'deepseek-flash', 'input': 'lease-fenced'}
+        headers = {'x-session-id': 'lease-fenced-thread',
+                   'Idempotency-Key': 'lease-fenced-0001'}
+        status, _, raw = self._post(server, payload, headers)
+        self.assertEqual(status, 409, raw)
+        error = json.loads(raw)['error']
+        self.assertEqual(error['reason'], 'coordination_lease_lost')
+        self.assertEqual(error['phase'], 'pre_dispatch')
+        self.assertFalse(error['dispatch_occurred'])
+        self.assertEqual(calls, [])
+        snapshot = namespace['IDEMPOTENCY'].snapshot()
+        self.assertEqual(snapshot['requests'].get('not_executed'), 1)
+        self.assertEqual(snapshot['exposure_micros'], 0)
+
+        # Once the same instance owns a live lease again, the pre-dispatch
+        # failure with the same key is safely retryable and dispatches once.
+        namespace['IDEMPOTENCY'].reserve_attempt = original_reserve
+        namespace['COORDINATION'].owns_conversation = original_owns
+        status, response_headers, raw = self._post(server, payload, headers)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(response_headers.get('x-idempotency-replayed'), 'false')
+        self.assertEqual(calls, ['lease-fenced'])
+
+    def test_request_lease_loss_during_provider_call_is_not_settled_completed(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        tmp = directory.name
+        namespace, server, calls, entered, release = self._gateway(
+            'mint', tmp, 'lease-during-call', block_text='slow-call', max_active='1')
+        namespace['IDEMPOTENCY'].lease_seconds = 0.05
+        outcome = {}
+
+        def hold():
+            outcome['first'] = self._post(
+                server, {'model': 'deepseek-flash', 'input': 'slow-call'},
+                {'x-session-id': 'slow-call-thread',
+                 'Idempotency-Key': 'slow-call-0001'})
+
+        thread = threading.Thread(target=hold)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            time.sleep(0.12)
+        finally:
+            release.set()
+            thread.join(5)
+        self.assertEqual(outcome['first'][0], 200)
+        self.assertEqual(calls, ['slow-call'])
+        # The stale owner could not settle/finish after lease expiry; the
+        # ledger releases into outcome_unknown without redispatch.
+        status, _, raw = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'slow-call'},
+            {'x-session-id': 'slow-call-thread',
+             'Idempotency-Key': 'slow-call-0001'})
+        self.assertEqual(status, 502, raw)
+        self.assertEqual(json.loads(raw)['error']['reason'], 'idempotency_outcome_unknown')
+        self.assertEqual(calls, ['slow-call'])
+        snapshot = namespace['IDEMPOTENCY'].snapshot()
+        self.assertEqual(snapshot['requests'].get('outcome_unknown'), 1)
+        self.assertGreater(snapshot['exposure_micros'], 0)
 
     def test_startup_recovery_is_visible_in_readiness(self):
         directory = tempfile.TemporaryDirectory()

@@ -258,6 +258,7 @@ ERROR_MESSAGES = {
     'invalid_request': 'Invalid request.',
     'gateway_unavailable': 'Thalamus gateway is temporarily unavailable.',
     'request_rejected': 'Request rejected by Thalamus gateway.',
+    'coordination_lease_lost': 'Conversation coordination lease was lost before dispatch; retry shortly.',
     'access_denied': 'Request was not authorized for this gateway.',
     'not_found': 'Requested path was not found.',
     'request_too_large': 'Request body exceeds the gateway limit.',
@@ -551,14 +552,26 @@ def conversation_scope(req, thread):
 
 
 class LockResult:
-    __slots__ = ('acquired', 'reason')
+    __slots__ = ('acquired', 'reason', '_lease_check')
 
-    def __init__(self, acquired, reason=None):
+    def __init__(self, acquired, reason=None, lease_check=None):
         self.acquired = acquired
         self.reason = reason
+        self._lease_check = lease_check
 
     def __bool__(self):
         return self.acquired
+
+    def still_owned(self):
+        """Fencing: verify the shared conversation lease is still ours."""
+        if not self.acquired:
+            return False
+        if self._lease_check is None:
+            return True
+        try:
+            return bool(self._lease_check())
+        except Exception:
+            return False
 
 
 class ProviderResponse(tuple):
@@ -846,8 +859,12 @@ class RouteState:
                 if reason is not None:
                     yield LockResult(False, reason)
                     return
+                lease_check = None
+                if lease_token is not None:
+                    lease_check = (
+                        lambda: self.coordination.owns_conversation(scoped, lease_token))
                 try:
-                    yield LockResult(True)
+                    yield LockResult(True, lease_check=lease_check)
                 finally:
                     if lease_token is not None:
                         try:

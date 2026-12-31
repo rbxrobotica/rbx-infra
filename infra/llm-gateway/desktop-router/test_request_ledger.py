@@ -81,6 +81,11 @@ class RequestIdentityTests(unittest.TestCase):
         tampered[-1] ^= 1
         with self.assertRaises(ValueError):
             vault.decrypt(bytes(tampered), 'request-a')
+        self.assertTrue(blob.startswith(b'v2'))
+        self.assertEqual(len(blob), 2 + 12 + 16 + len(b'secret response'))
+        self.assertEqual(vault.decrypt(vault.encrypt(b'', 'empty'), 'empty'), b'')
+        self.assertNotEqual(vault.encrypt(b'x', 'a')[:14],
+                            vault.encrypt(b'x', 'a')[:14])
 
 
 class RequestLedgerTests(unittest.TestCase):
@@ -188,6 +193,64 @@ class RequestLedgerTests(unittest.TestCase):
             ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
         recovered = ledger.recover_expired()
         self.assertEqual(recovered, [(admission.request_id, 'not_executed')])
+        self.assertEqual(ledger.snapshot()['exposure_micros'], 0)
+
+    def test_lease_loss_fences_settle_release_and_finish_from_stale_owner(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
+                             lease_seconds=10)
+        admission = self.admit(ledger)
+        self.assertEqual(admission.outcome, 'new')
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        # Wrong owner is refused even while the lease is live.
+        self.assertIsNone(ledger.settle_attempt(
+            admission.request_id, 'attempt-1', 'other-owner', 200,
+            {'monitored_cost_micros': 5}, provider_status=200))
+        self.assertFalse(ledger.release_attempt(
+            admission.request_id, 'attempt-1', 'other-owner', 'wrong-owner'))
+        self.assertIsNone(ledger.finish_result(
+            admission.request_id, 'other-owner',
+            RouteResult(200, 'application/json', b'{"id":"stale"}')))
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        self.clock.advance(11)
+        # After lease expiry the stale instance cannot settle, release or
+        # finish; recovery keeps the dispatched outcome unknown.
+        self.assertIsNone(ledger.settle_attempt(
+            admission.request_id, 'attempt-1', admission.owner, 200,
+            {'monitored_cost_micros': 5}, provider_status=200))
+        self.assertFalse(ledger.release_attempt(
+            admission.request_id, 'attempt-1', admission.owner, 'stale-release'))
+        self.assertIsNone(ledger.finish_result(
+            admission.request_id, admission.owner,
+            RouteResult(200, 'application/json', b'{"id":"late"}')))
+        self.assertEqual(ledger.lookup(admission.request_id)['state'], 'active')
+        self.assertEqual(ledger.recover_expired(),
+                         [(admission.request_id, 'outcome_unknown')])
+        self.assertIsNone(ledger.settle_attempt(
+            admission.request_id, 'attempt-1', admission.owner, 200,
+            {'monitored_cost_micros': 5}, provider_status=200))
+        self.assertIsNone(ledger.finish_exception(
+            admission.request_id, admission.owner, RuntimeError('late failure')))
+        attempts = ledger.lookup(admission.request_id)['attempts']
+        self.assertEqual(attempts[0]['state'], 'outcome_unknown')
+        self.assertEqual(attempts[0]['settlement_state'], 'unknown')
+        self.assertEqual(ledger.lookup(admission.request_id)['response_stored'], 0)
+        self.assertEqual(self.admit(ledger).outcome, 'outcome_unknown')
+
+    def test_lease_loss_before_dispatch_blocks_mark_and_is_recoverable(self):
+        ledger = self.ledger(lease_seconds=10)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        self.clock.advance(11)
+        with self.assertRaises(OSError):
+            ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        self.assertIsNone(ledger.settle_attempt(
+            admission.request_id, 'attempt-1', admission.owner, 598, error=True))
+        self.assertFalse(ledger.release_attempt(
+            admission.request_id, 'attempt-1', admission.owner, 'stale'))
+        self.assertEqual(ledger.recover_expired(),
+                         [(admission.request_id, 'not_executed')])
         self.assertEqual(ledger.snapshot()['exposure_micros'], 0)
 
     def test_completed_without_replay_key_never_redispatches(self):

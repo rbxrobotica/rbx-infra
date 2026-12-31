@@ -126,18 +126,41 @@ class SharedCoordination:
         return max(0.05, min(self.lease_seconds / 3.0, 5.0))
 
     def renew(self, now=None):
-        """Extend all leases owned by this instance; called by the heartbeat."""
+        """Extend unexpired leases owned by this instance; called by heartbeat.
+
+        An already-expired lease is never resurrected: after a pause longer
+        than the TTL the instance must re-acquire capacity and fail closed on
+        any in-flight fencing check instead of reviving stale ownership.
+        """
         now = self.clock() if now is None else now
         expires = now + self.lease_seconds
         prefix_length = len(self._prefix)
         with self._transaction() as conn:
             slots = conn.execute(
-                'UPDATE shared_slots SET expires=? WHERE substr(owner,1,?)=?',
-                (expires, prefix_length, self._prefix)).rowcount
+                'UPDATE shared_slots SET expires=? '
+                'WHERE substr(owner,1,?)=? AND expires > ?',
+                (expires, prefix_length, self._prefix, now)).rowcount
             conversations = conn.execute(
-                'UPDATE shared_conversations SET expires=? WHERE substr(owner,1,?)=?',
-                (expires, prefix_length, self._prefix)).rowcount
+                'UPDATE shared_conversations SET expires=? '
+                'WHERE substr(owner,1,?)=? AND expires > ?',
+                (expires, prefix_length, self._prefix, now)).rowcount
         return slots + conversations
+
+    def owns_conversation(self, scope, token, now=None):
+        """Fencing check: is this exact conversation lease still current?"""
+        if not isinstance(scope, str) or not scope:
+            return False
+        if not isinstance(token, str) or not token:
+            return False
+        now = self.clock() if now is None else now
+        try:
+            with self._transaction() as conn:
+                row = conn.execute(
+                    'SELECT owner,expires FROM shared_conversations WHERE scope=?',
+                    (scope,)).fetchone()
+        except sqlite3.Error:
+            return False
+        return bool(row is not None and row[0] == token and row[1] > now)
 
     def acquire_slot(self, tenant, user, capacity, now=None):
         """Reserve one shared execution slot, or return None when full."""

@@ -6,6 +6,8 @@ provider credentials and never decides routing policy by itself.
 """
 import base64
 import contextlib
+import ctypes
+import ctypes.util
 import hashlib
 import hmac
 import json
@@ -181,59 +183,185 @@ def response_vault_key(value):
     return hashlib.sha256(raw).digest()
 
 
-class ResponseVault:
-    """Authenticated encryption for bounded response storage.
+_EVP_CTRL_GCM_SET_IVLEN = 0x9
+_EVP_CTRL_GCM_GET_TAG = 0x10
+_EVP_CTRL_GCM_SET_TAG = 0x11
+_AES_256_GCM_KEY_BYTES = 32
+_GCM_NONCE_BYTES = 12
+_GCM_TAG_BYTES = 16
+_LIBCRYPTO = None
+_LIBCRYPTO_ERROR = None
 
-    Uses HMAC-SHA256 as a PRF in counter mode for confidentiality and a
-    separate HMAC-SHA256 tag over the associated request ID and ciphertext.
-    Only the Python standard library is available inside the bridge image.
+
+def _load_libcrypto():
+    """Load OpenSSL's libcrypto for the standardized AES-256-GCM primitive.
+
+    The official python:slim bridge image does not ship third-party Python
+    crypto packages, but Python's own ssl/hashlib modules already link
+    OpenSSL, so libcrypto is present in every supported runtime. If it is not,
+    response replay fails closed rather than falling back to a bespoke cipher.
     """
-    VERSION = b'v1'
+    global _LIBCRYPTO, _LIBCRYPTO_ERROR
+    if _LIBCRYPTO is not None:
+        return _LIBCRYPTO
+    if _LIBCRYPTO_ERROR is not None:
+        raise ValueError(_LIBCRYPTO_ERROR)
+    try:
+        path = ctypes.util.find_library('crypto') or 'libcrypto.so.3'
+        lib = ctypes.CDLL(path)
+        lib.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
+        lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+        lib.EVP_aes_256_gcm.restype = ctypes.c_void_p
+        for name in ('EVP_EncryptInit_ex', 'EVP_DecryptInit_ex'):
+            getattr(lib, name).argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.c_void_p]
+            getattr(lib, name).restype = ctypes.c_int
+        for name in ('EVP_EncryptUpdate', 'EVP_DecryptUpdate'):
+            getattr(lib, name).argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int),
+                ctypes.c_void_p, ctypes.c_int]
+            getattr(lib, name).restype = ctypes.c_int
+        for name in ('EVP_EncryptFinal_ex', 'EVP_DecryptFinal_ex'):
+            getattr(lib, name).argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+            getattr(lib, name).restype = ctypes.c_int
+        lib.EVP_CIPHER_CTX_ctrl.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+        lib.EVP_CIPHER_CTX_ctrl.restype = ctypes.c_int
+    except (OSError, AttributeError) as exc:
+        _LIBCRYPTO_ERROR = f'OpenSSL libcrypto unavailable for response vault: {type(exc).__name__}'
+        raise ValueError(_LIBCRYPTO_ERROR) from exc
+    _LIBCRYPTO = lib
+    return lib
+
+
+def _c_buffer(data):
+    if not data:
+        return None
+    return (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+
+
+class ResponseVault:
+    """AES-256-GCM authenticated encryption for bounded response storage.
+
+    Uses the standardized OpenSSL EVP AES-256-GCM construction (96-bit random
+    nonce, 128-bit authentication tag) with the request identity bound as
+    additional authenticated data. Version prefix `v2`; replay stays disabled
+    unless the operator explicitly enables it and supplies a vault key.
+    """
+    VERSION = b'v2'
+    AAD_PREFIX = b'thalamus-response-v2\0'
 
     def __init__(self, key):
         self.key = response_vault_key(key)
         if self.key is None:
             raise ValueError('response vault key required')
-        self.enc_key = hmac.new(self.key, b'thalamus-response-enc', hashlib.sha256).digest()
-        self.mac_key = hmac.new(self.key, b'thalamus-response-mac', hashlib.sha256).digest()
-
-    def _stream(self, nonce, length):
-        output = bytearray()
-        counter = 0
-        while len(output) < length:
-            block = hmac.new(self.enc_key, nonce + counter.to_bytes(8, 'big'),
-                             hashlib.sha256).digest()
-            output.extend(block)
-            counter += 1
-        return bytes(output[:length])
+        if len(self.key) != _AES_256_GCM_KEY_BYTES:
+            raise ValueError('response vault key derivation failed')
+        _load_libcrypto()
 
     def encrypt(self, plaintext, associated):
-        nonce = os.urandom(16)
-        stream = self._stream(nonce, len(plaintext))
-        ciphertext = bytes(a ^ b for a, b in zip(plaintext, stream))
-        aad = associated.encode('utf-8')
-        tag = hmac.new(self.mac_key,
-                       self.VERSION + nonce + len(aad).to_bytes(4, 'big') + aad + ciphertext,
-                       hashlib.sha256).digest()
-        return self.VERSION + nonce + tag + ciphertext
+        if not isinstance(plaintext, (bytes, bytearray)):
+            raise ValueError('response must be bytes')
+        plaintext = bytes(plaintext)
+        lib = _load_libcrypto()
+        nonce = os.urandom(_GCM_NONCE_BYTES)
+        aad = self.AAD_PREFIX + associated.encode('utf-8')
+        ciphertext = (ctypes.c_ubyte * (len(plaintext) + 16))()
+        outlen = ctypes.c_int(0)
+        ctx = lib.EVP_CIPHER_CTX_new()
+        if not ctx:
+            raise ValueError('response vault cipher context unavailable')
+        try:
+            if lib.EVP_EncryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+                raise ValueError('response vault cipher init failed')
+            if lib.EVP_CIPHER_CTX_ctrl(
+                    ctx, _EVP_CTRL_GCM_SET_IVLEN, _GCM_NONCE_BYTES, None) != 1:
+                raise ValueError('response vault nonce setup failed')
+            key_buf = _c_buffer(self.key)
+            nonce_buf = _c_buffer(nonce)
+            if lib.EVP_EncryptInit_ex(ctx, None, None, key_buf, nonce_buf) != 1:
+                raise ValueError('response vault key setup failed')
+            aad_buf = _c_buffer(aad)
+            if lib.EVP_EncryptUpdate(ctx, None, ctypes.byref(outlen), aad_buf, len(aad)) != 1:
+                raise ValueError('response vault aad update failed')
+            pt_buf = _c_buffer(plaintext) or ctypes.c_ubyte(0)
+            outlen.value = 0
+            if lib.EVP_EncryptUpdate(
+                    ctx, ciphertext, ctypes.byref(outlen), ctypes.cast(
+                        ctypes.byref(pt_buf), ctypes.c_void_p) if not plaintext else pt_buf,
+                    len(plaintext)) != 1:
+                raise ValueError('response vault encryption failed')
+            total = outlen.value
+            if lib.EVP_EncryptFinal_ex(
+                    ctx, ctypes.byref(ciphertext, total), ctypes.byref(outlen)) != 1:
+                raise ValueError('response vault encryption finalization failed')
+            total += outlen.value
+            tag = (ctypes.c_ubyte * _GCM_TAG_BYTES)()
+            if lib.EVP_CIPHER_CTX_ctrl(
+                    ctx, _EVP_CTRL_GCM_GET_TAG, _GCM_TAG_BYTES,
+                    ctypes.cast(tag, ctypes.c_void_p)) != 1:
+                raise ValueError('response vault tag retrieval failed')
+            return self.VERSION + nonce + bytes(tag) + bytes(ciphertext[:total])
+        finally:
+            lib.EVP_CIPHER_CTX_free(ctx)
 
     def decrypt(self, blob, associated):
-        if not isinstance(blob, (bytes, bytearray)) or len(blob) < 2 + 16 + 32:
+        if not isinstance(blob, (bytes, bytearray)):
             raise ValueError('invalid encrypted response')
         blob = bytes(blob)
-        if blob[:2] != self.VERSION:
+        header = len(self.VERSION) + _GCM_NONCE_BYTES + _GCM_TAG_BYTES
+        if len(blob) < header:
+            raise ValueError('invalid encrypted response')
+        if blob[:len(self.VERSION)] != self.VERSION:
             raise ValueError('unsupported encrypted response version')
-        nonce = blob[2:18]
-        tag = blob[18:50]
-        ciphertext = blob[50:]
-        aad = associated.encode('utf-8')
-        expected = hmac.new(self.mac_key,
-                            self.VERSION + nonce + len(aad).to_bytes(4, 'big') + aad + ciphertext,
-                            hashlib.sha256).digest()
-        if not hmac.compare_digest(tag, expected):
-            raise ValueError('encrypted response authentication failed')
-        stream = self._stream(nonce, len(ciphertext))
-        return bytes(a ^ b for a, b in zip(ciphertext, stream))
+        nonce_start = len(self.VERSION)
+        tag_start = nonce_start + _GCM_NONCE_BYTES
+        body_start = tag_start + _GCM_TAG_BYTES
+        nonce = blob[nonce_start:tag_start]
+        tag = blob[tag_start:body_start]
+        ciphertext = blob[body_start:]
+        aad = self.AAD_PREFIX + associated.encode('utf-8')
+        lib = _load_libcrypto()
+        plaintext = (ctypes.c_ubyte * (len(ciphertext) + 16))()
+        outlen = ctypes.c_int(0)
+        ctx = lib.EVP_CIPHER_CTX_new()
+        if not ctx:
+            raise ValueError('response vault cipher context unavailable')
+        try:
+            if lib.EVP_DecryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+                raise ValueError('response vault cipher init failed')
+            if lib.EVP_CIPHER_CTX_ctrl(
+                    ctx, _EVP_CTRL_GCM_SET_IVLEN, _GCM_NONCE_BYTES, None) != 1:
+                raise ValueError('response vault nonce setup failed')
+            key_buf = _c_buffer(self.key)
+            nonce_buf = _c_buffer(nonce)
+            if lib.EVP_DecryptInit_ex(ctx, None, None, key_buf, nonce_buf) != 1:
+                raise ValueError('response vault key setup failed')
+            aad_buf = _c_buffer(aad)
+            if lib.EVP_DecryptUpdate(ctx, None, ctypes.byref(outlen), aad_buf, len(aad)) != 1:
+                raise ValueError('response vault aad update failed')
+            ct_buf = _c_buffer(ciphertext) or ctypes.c_ubyte(0)
+            outlen.value = 0
+            if lib.EVP_DecryptUpdate(
+                    ctx, plaintext, ctypes.byref(outlen), ctypes.cast(
+                        ctypes.byref(ct_buf), ctypes.c_void_p) if not ciphertext else ct_buf,
+                    len(ciphertext)) != 1:
+                raise ValueError('response vault decryption failed')
+            total = outlen.value
+            tag_buf = _c_buffer(tag)
+            if lib.EVP_CIPHER_CTX_ctrl(
+                    ctx, _EVP_CTRL_GCM_SET_TAG, _GCM_TAG_BYTES,
+                    ctypes.cast(tag_buf, ctypes.c_void_p)) != 1:
+                raise ValueError('response vault tag setup failed')
+            if lib.EVP_DecryptFinal_ex(
+                    ctx, ctypes.byref(plaintext, total), ctypes.byref(outlen)) != 1:
+                raise ValueError('encrypted response authentication failed')
+            total += outlen.value
+            return bytes(plaintext[:total])
+        finally:
+            lib.EVP_CIPHER_CTX_free(ctx)
 
 
 def _period_start(period, now):
@@ -724,10 +852,25 @@ class RequestLedger:
              route_id=route_id, model=model)
         return True
 
+    def _owns_active_request_locked(self, conn, request_id, owner, now):
+        """Fencing: only the current owner may mutate an active request while
+        its lease is valid. A paused/partitioned instance cannot settle,
+        release or finish after another owner took over or its lease expired.
+        """
+        if not isinstance(owner, str) or not owner:
+            return False
+        row = conn.execute(
+            'SELECT state,owner,lease_expires FROM request_ledger WHERE request_id=?',
+            (request_id,)).fetchone()
+        return bool(row and row[0] == 'active' and row[1] == owner
+                    and row[2] is not None and row[2] > now)
+
     def settle_attempt(self, request_id, attempt_id, owner, status, billing=None,
                        provider_status=None, error=False, *, now=None):
         now = self.clock() if now is None else now
         with self._transaction() as conn:
+            if not self._owns_active_request_locked(conn, request_id, owner, now):
+                return None
             attempt = conn.execute(
                 'SELECT state,dispatch_started,settlement_state,model,reserved_micros '
                 'FROM request_attempts WHERE request_id=? AND attempt_id=?',
@@ -804,6 +947,8 @@ class RequestLedger:
     def release_attempt(self, request_id, attempt_id, owner, reason, *, now=None):
         now = self.clock() if now is None else now
         with self._transaction() as conn:
+            if not self._owns_active_request_locked(conn, request_id, owner, now):
+                return False
             attempt = conn.execute(
                 'SELECT state,dispatch_started,settlement_state FROM request_attempts '
                 'WHERE request_id=? AND attempt_id=?', (request_id, attempt_id)).fetchone()
@@ -861,10 +1006,7 @@ class RequestLedger:
         now = self.clock() if now is None else now
         reason = getattr(exc, 'reason_code', None) or type(exc).__name__
         with self._transaction() as conn:
-            row = conn.execute(
-                'SELECT state,owner,lease_expires FROM request_ledger WHERE request_id=?',
-                (request_id,)).fetchone()
-            if not row or row[0] != 'active' or row[1] != owner:
+            if not self._owns_active_request_locked(conn, request_id, owner, now):
                 return None
             ambiguous = self._resolve_unsettled_locked(conn, request_id, owner, now)
             if ambiguous:
@@ -889,10 +1031,7 @@ class RequestLedger:
         reason = getattr(result, 'reason', None)
         provider_status = getattr(result, 'provider_status', None)
         with self._transaction() as conn:
-            row = conn.execute(
-                'SELECT state,owner,lease_expires FROM request_ledger WHERE request_id=?',
-                (request_id,)).fetchone()
-            if not row or row[0] != 'active' or row[1] != owner:
+            if not self._owns_active_request_locked(conn, request_id, owner, now):
                 return None
             ambiguous = self._resolve_unsettled_locked(conn, request_id, owner, now)
             completed_attempt = conn.execute(

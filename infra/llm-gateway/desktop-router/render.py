@@ -301,14 +301,19 @@ def render(profile):
     code = replace(code, 'if model not in MODELS:', 'if model not in MODELS_ALLOWED and not (path == CLASSIFIER_PATH and model == MISTRAL):')
     if profile == 'mint':
         code = replace(code, '    client = PATHS[path]', '    client = "codex" if path == CLASSIFIER_PATH else PATHS[path]')
-        code = replace(code, '    meta = {"operation": client, "model": model, "bytes": len(body)}', '    meta = {"operation": client, "model": model, "bytes": len(body), **(routing or {})}')
+        code = replace(code, '    meta = {"operation": client, "model": model, "bytes": len(body)}', '    meta = {"operation": client, "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k != "lease_guard"}}')
         code = replace(code, 'for name in MODELS\n', 'for name in ((DEEPSEEK,) if self.path.split("?")[0] == "/anthropic/v1/models" else MODELS)\n')
     else:
-        code = replace(code, '    meta = {"operation": "codex", "model": model, "bytes": len(body)}', '    meta = {"operation": "codex", "model": model, "bytes": len(body), **(routing or {})}')
+        code = replace(code, '    meta = {"operation": "codex", "model": model, "bytes": len(body)}', '    meta = {"operation": "codex", "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k != "lease_guard"}}')
         code = replace(code, 'if effort is not None and effort not in EFFORTS:', 'if effort is not None and effort not in (EFFORTS if model == DEEPSEEK else ("low", "medium", "high")):')
     # Preserve provider-reported usage in the release receipt without exposing content.
     code = replace(code, 'result={"provider_status": code, "tokens": tokens},', 'result={"provider_status": provider_status, "tokens": tokens, **billing},')
-    code = replace(code, '    tokens = None\n    try:', '''    if routing and routing.get("ledger_request_id"):
+    code = replace(code, '    tokens = None\n    try:', '''    if routing and routing.get("lease_guard") is not None and not routing["lease_guard"].still_owned():
+        raise GatewayDenied("coordination_lease_lost",
+                            "Conversation coordination lease was lost before dispatch",
+                            status=409, source="coordination", phase="pre_dispatch",
+                            retryable=True, category="coordination")
+    if routing and routing.get("ledger_request_id"):
         IDEMPOTENCY.mark_dispatch_started(routing["ledger_request_id"],
                                           routing["attempt_id"],
                                           routing["ledger_owner"])
@@ -617,6 +622,12 @@ def _BASELINE_FAIL(request, code, reason=""):
 def governed_attempt(path, body, details=None):
     model = json.loads(body)["model"]
     details = dict(details or {{"route_id": secrets.token_hex(16), "attempt_id": secrets.token_hex(16), "requested_model": model, "route_class": "explicit", "attempt": 1}})
+    lease_guard = details.get("lease_guard")
+    if lease_guard is not None and not lease_guard.still_owned():
+        raise GatewayDenied("coordination_lease_lost",
+                            "Conversation coordination lease was lost before dispatch",
+                            status=409, source="coordination", phase="pre_dispatch",
+                            retryable=True, category="coordination")
     ledger_request = details.get("ledger_request_id")
     ledger_attempt = details.get("attempt_id")
     ledger_owner = details.get("ledger_owner")
@@ -647,8 +658,9 @@ def governed_attempt(path, body, details=None):
                            correlation_id=details.get("correlation_id"))
     try:
         result = mediate_fixed(path, body, details)
-    except PermissionError:
-        ROUTER.circuits.finish(model, generation, 403)
+    except PermissionError as exc:
+        if getattr(exc, "reason_code", None) != "coordination_lease_lost":
+            ROUTER.circuits.finish(model, generation, 403)
         if ledger_request:
             IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner,
                                        UNKNOWN_OUTCOME, error=True)
@@ -771,7 +783,7 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                            "requested_model": DEEPSEEK, "route_class": "explicit", "attempt": 1,
                            "correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                            "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                           "ledger_tenant": tenant}}
+                           "ledger_tenant": tenant, "lease_guard": lock}}
                 try:
                     result = governed_attempt(path, body, details)
                 except PermissionError as exc:
@@ -784,7 +796,7 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                 merged = dict(details)
                 merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                                 "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                                "ledger_tenant": tenant}})
+                                "ledger_tenant": tenant, "lease_guard": lock}})
                 return governed_attempt(path, encode(payload), merged)
             classifier_available = available | ({{MISTRAL}} if (KEYS / "mistral").is_file() else set())
             def classifier(text, route_id):
@@ -792,7 +804,7 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                     merged = dict(details)
                     merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                                     "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                                    "ledger_tenant": tenant}})
+                                    "ledger_tenant": tenant, "lease_guard": lock}})
                     return governed_attempt(CLASSIFIER_PATH, encode(payload), merged)
                 return semantic_classify(text, classifier_available, classify_call, route_id)
             try:
