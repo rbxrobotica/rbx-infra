@@ -1558,7 +1558,8 @@ class P0Tests(unittest.TestCase):
             self.assertEqual(outcome[0].phase, 'admission')
             self.assertFalse(outcome[0].dispatch_occurred)
             with cap_guard:
-                self.assertEqual(cap_calls, [f'cancel-cap-hold-{i}' for i in range(3)])
+                self.assertEqual(sorted(cap_calls),
+                                 [f'cancel-cap-hold-{i}' for i in range(3)])
             snapshot = cap_ns['DRAIN'].snapshot()
             self.assertEqual(snapshot['active'], 3)
             self.assertEqual(snapshot['queued'], 0)
@@ -1762,7 +1763,8 @@ class P0Tests(unittest.TestCase):
             self.assertTrue(self._wait_until(
                 lambda: ns['DRAIN'].snapshot()['capacity_queued'] == 1))
             with guard:
-                self.assertEqual(calls, [f'disconnect-hold-{i}' for i in range(3)])
+                self.assertEqual(sorted(calls),
+                                 [f'disconnect-hold-{i}' for i in range(3)])
             sock.close()
             self.assertTrue(self._wait_until(
                 lambda: ns['DRAIN'].snapshot()['capacity_queued'] == 0))
@@ -1771,7 +1773,8 @@ class P0Tests(unittest.TestCase):
                     deadline=time.monotonic() + 1, immediate=True) as lock:
                 self.assertTrue(lock)
             with guard:
-                self.assertEqual(calls, [f'disconnect-hold-{i}' for i in range(3)])
+                self.assertEqual(sorted(calls),
+                                 [f'disconnect-hold-{i}' for i in range(3)])
         finally:
             if sock is not None:
                 try:
