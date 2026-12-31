@@ -1,0 +1,156 @@
+rule_files:
+  - rules/rbx-etcd-native-observation.yml
+evaluation_interval: 30s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="a"}'
+        values: '1+0x10'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="a"}'
+        values: '0+30x10'
+      - series: 'rbx_etcd_local_disk_wal_fsync_duration_seconds_sum{job="node-exporter",instance="a"}'
+        values: '0+1x10'
+      - series: 'rbx_etcd_local_disk_wal_fsync_duration_seconds_count{job="node-exporter",instance="a"}'
+        values: '0+4x10'
+      - series: 'rbx_etcd_local_disk_backend_commit_duration_seconds_sum{job="node-exporter",instance="a"}'
+        values: '0+0x10'
+      - series: 'rbx_etcd_local_disk_backend_commit_duration_seconds_count{job="node-exporter",instance="a"}'
+        values: '0+0x10'
+      - series: 'rbx_etcd_local_network_peer_round_trip_time_seconds_sum{job="node-exporter",instance="a",peer="beef"}'
+        values: '0+1x10'
+      - series: 'rbx_etcd_local_network_peer_round_trip_time_seconds_count{job="node-exporter",instance="a",peer="beef"}'
+        values: '0+8x10'
+      - series: 'rbx_etcd_local_network_peer_round_trip_time_seconds_sum{job="node-exporter",instance="a",peer="dead"}'
+        values: '0+1x8 stale _'
+      - series: 'rbx_etcd_local_network_peer_round_trip_time_seconds_count{job="node-exporter",instance="a",peer="dead"}'
+        values: '0+4x10'
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="stale"}'
+        values: '1+0x10'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="stale"}'
+        values: '0+0x10'
+      - series: 'rbx_etcd_local_disk_wal_fsync_duration_seconds_sum{job="node-exporter",instance="stale"}'
+        values: '0+1x10'
+      - series: 'rbx_etcd_local_disk_wal_fsync_duration_seconds_count{job="node-exporter",instance="stale"}'
+        values: '0+4x10'
+    promql_expr_test:
+      - expr: rbx:etcd_local_wal_fsync_seconds:mean5m
+        eval_time: 5m
+        exp_samples:
+          - labels: 'rbx:etcd_local_wal_fsync_seconds:mean5m{job="node-exporter",instance="a"}'
+            value: 0.25
+      - expr: rbx:etcd_local_backend_commit_seconds:mean5m
+        eval_time: 5m
+        exp_samples: []
+      - expr: rbx:etcd_local_peer_rtt_seconds:mean5m
+        eval_time: 5m
+        exp_samples:
+          - labels: 'rbx:etcd_local_peer_rtt_seconds:mean5m{job="node-exporter",instance="a",peer="beef"}'
+            value: 0.125
+
+  - interval: 30s
+    input_series:
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="a"}'
+        values: '1+0x6'
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="b"}'
+        values: '1+0x6'
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="c"}'
+        values: '1+0x6'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="a"}'
+        values: '0+30x6'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="b"}'
+        values: '0+30x6'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="c"}'
+        values: '0+30x6'
+      - series: 'rbx_etcd_local_has_leader{job="node-exporter",instance="c"}'
+        values: '0+0x6'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RBXEtcdNativeCoverageLow
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RBXEtcdNativePeerNoLeader
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              rbx_workstream: infra
+              job: node-exporter
+              instance: c
+            exp_annotations:
+              summary: Native etcd on c reports no leader
+              description: Check quorum and the three peer metrics before considering maintenance.
+
+  - interval: 30s
+    input_series:
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="stale"}'
+        values: '1+0x10'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="stale"}'
+        values: '0+0x10'
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="future"}'
+        values: '1+0x10'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="future"}'
+        values: '600+30x10'
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="failed"}'
+        values: '0+0x10'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="failed"}'
+        values: '0+30x10'
+    promql_expr_test:
+      - expr: rbx:etcd_local_probe_current:success
+        eval_time: 5m
+        exp_samples: []
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RBXEtcdNativeCoverageLow
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              rbx_workstream: infra
+            exp_annotations:
+              summary: Fewer than three fresh native etcd observations
+              description: Check local probe failures, CPU and I/O pressure before control-plane changes.
+
+  - interval: 30s
+    input_series: []
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RBXEtcdNativeCoverageLow
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              rbx_workstream: infra
+            exp_annotations:
+              summary: Fewer than three fresh native etcd observations
+              description: Check local probe failures, CPU and I/O pressure before control-plane changes.
+
+  - interval: 30s
+    input_series:
+      - series: 'rbx_etcd_local_probe_success{job="node-exporter",instance="known-peer"}'
+        values: '0 1+0x19'
+      - series: 'rbx_etcd_local_probe_timestamp_seconds{job="node-exporter",instance="known-peer"}'
+        values: '0+30x20'
+      - series: 'node_pressure_cpu_waiting_seconds_total{job="node-exporter",instance="known-peer"}'
+        values: '0+28.5x20'
+      - series: 'node_pressure_cpu_waiting_seconds_total{job="node-exporter",instance="other-node"}'
+        values: '0+28.5x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RBXEtcdNativeProbeFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: infra
+              job: node-exporter
+              instance: known-peer
+            exp_annotations:
+              summary: Native etcd observation failed on known-peer
+              description: Inspect local endpoint timing even if successful scrapes have since resumed.
+      - eval_time: 10m
+        alertname: RBXEtcdPeerCPUContention
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: infra
+              job: node-exporter
+              instance: known-peer
+            exp_annotations:
+              summary: Sustained CPU contention on etcd peer known-peer
+              description: Attribute host and runtime CPU time before relocating a workload or changing reservations.
