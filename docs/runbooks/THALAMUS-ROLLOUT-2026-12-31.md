@@ -20,7 +20,7 @@ na mensagem vigente do operador. A investigação de causa raiz dos restarts de
 | `mint-deepseek` | não gerenciado pelo ArgoCD | — | 2/2 em `tiger`, RollingUpdate `maxUnavailable: 0`, grace 630s, readiness exec; ConfigMap `mint-deepseek-code-p2-529cf0d` **desatualizado** (hash live `2f84e9…`, render atual `5dc166…`; faltam `admission_deadline`, `session_reservation_conflict`, `local_admission_queue_full`, `legacy` e todo P1/P2) |
 | `thalamus-caue` | não gerenciado pelo ArgoCD | — | 1/1 em `tiger`, Recreate, sem readiness probe, grace 30s; ConfigMap `thalamus-caue-code` **desatualizado** (hash `4773c0…` vs render `a95dc1…`; falta `GracefulDrain`, P0/P1/P2) |
 | PVCs de afinidade | — | — | `mint-deepseek-route-affinity` e `thalamus-caue-route-affinity`: 1Gi RWO `local-path` amarrados ao nó `tiger` |
-| PostgreSQL | — | — | Serviços `thalamus-postgres` e `litellm-postgres` apontam para `161.97.147.76:5432` (`jaguar`) via Endpoints sem selector; host único. `thalamus-maintenance` último job OK em `2026-12-30T23:15:32Z` |
+| PostgreSQL | — | — | Serviços `thalamus-postgres` e `litellm-postgres` apontam para `161.97.147.76:5432` (`jaguar`) via Endpoints sem selector; host único. `thalamus_app` tinha `rolconnlimit=25` e TCP keepalive 0 (causa dos crash loops após reboot); mitigado em 2026-12-31 (limite 60, keepalive 60/10/3). `max_connections=300` configurado, pendente de restart controlado. pgBackRest **não instalado**; dump lógico pré-rollout verificado. `thalamus-maintenance` último job OK em `2026-12-30T23:15:32Z` |
 | Storage class | — | — | apenas `local-path` (RWO, `WaitForFirstConsumer`); não há RWX no cluster |
 
 ### Nós e capacidade
@@ -42,7 +42,7 @@ na mensagem vigente do operador. A investigação de causa raiz dos restarts de
 1. **Thalamus Core imagem/schema**: Git tem PR #27 (migração 0008) e o PR atual de recuperação/FinOps (0009/0010); live ainda roda `sha-bc7ca57` (pré-#27) e não tem as migrações 0008+.
 2. **GitOps pendente**: sincronizar `thalamus-policy` (workflow `public-presence-copy`) e `thalamus-maintenance` (`timeZone`, `startingDeadlineSeconds` e recuperação de runs `executing` após 0009).
 3. **Gateways fora do GitOps**: ConfigMaps/deployments de Mint e Cauê são geridos manualmente; os ConfigMaps atuais precedem P0 completo e todo P1/P2. ConfigMaps antigos órfãos existem no namespace (`mint-deepseek-code-72hbf68ch8`, `g59ch6tt85`).
-4. **Confiabilidade do PostgreSQL e causa dos restarts**: a investigação read-only confirmou que os picos de restart coincidem com reboots dos hosts (`jaguar` 00:29, `tiger` 11:51, `altaica` 13:31 UTC de 2026-12-30) e que o PostgreSQL compartilhado em `jaguar` esgotou `max_connections = 200` (`SQLSTATE 53300` observado em `rbx-identity`, `langfuse` e `rbx-cms`), enquanto `thalamus-server`/`mint-policy` mascaram o erro real como timeout de 5 s do pool `r2d2` e saem com código 1. Antes da janela: confirmar origem dos reboots e logs do PostgreSQL, `pgbackrest info`/restore, conexões ativas por role e orçamento de conexões (PgBouncer/limites por serviço); ver [`THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md`](THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md).
+4. **Confiabilidade do PostgreSQL e causa dos restarts**: logs do PostgreSQL confirmaram `too many connections for role "thalamus_app"` (limite 25) de 12:00:29 a 15:26:45 UTC, após reboots forçados de `tiger` (11:51 UTC) e `altaica` (13:31 UTC) deixarem conexões TCP half-open por ~2 h (`tcp_keepalives=0`); na mesma janela o limite global `max_connections=200` também foi esgotado (`SQLSTATE 53300` em `rbx-identity`, `langfuse`, `rbx-cms`). Mitigação aplicada em 2026-12-31: limite do role 60, keepalive 60/10/3; `max_connections=300` configurado aguardando restart controlado; dump lógico verificado; **pgBackRest ausente em `jaguar`** (gap de PITR registrado). Ver [`THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md`](THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md).
 5. **HA**: gateways/PVCs e PostgreSQL são single-node (`tiger` e `jaguar`); ver `docs/runbooks/THALAMUS-SHARED-COORDINATION-ASSESSMENT.md`.
 
 ## 2. Compatibilidade entre versões
@@ -75,21 +75,19 @@ na mensagem vigente do operador. A investigação de causa raiz dos restarts de
    - `kubectl -n thalamus get deploy,cm,cronjob` (YAML) e `apps/prod/thalamus` manifests revisados;
    - `kubectl -n llm-gateway get deploy mint-deepseek thalamus-caue -o yaml` e ConfigMaps/policies conforme `rollout_check.py preflight <perfil>` imprime em `backup.commands`;
    - copiar `routes.sqlite` de cada PVC para `routes.pre-rollout.sqlite` (comando de backup dentro do pod; requer autorização);
-   - confirmar `pgbackrest info`/`check` em `jaguar` (runbook `docs/runbooks/PGBACKREST-BACKUP.md`) e gerar dump lógico pré-migração do banco `thalamus` como camada extra;
+   - confirmar backup/restore em `jaguar`: pgBackRest **não está instalado** (gap registrado); o dump lógico pré-migração do banco `thalamus` foi gerado em `/home/psyctl/merovelis/backups/thalamus-rollout-20261231/thalamus-pre-rollout.dump`, com SHA-256 e restore verificado em PostgreSQL descartável (não faz PITR; requer instalação do pgBackRest em follow-up);
    - confirmar que `thalamus-maintenance` não está ativo durante a migração e registrar `schema_migrations` atual.
-3. **[AUTORIZAÇÃO]** Confirmar saúde do PostgreSQL (`jaguar`) e a causa dos restarts: conexões ativas por role/application, `max_connections`, ausência de restart/lock em andamento, logs de 2026-12-30 12:02–13:50 UTC, `pgbackrest info`/`check` e logs dos hosts para a origem dos reboots. Confirmar também que não há reboot/manutenção de nó programado para a janela de rollout. Não prosseguir enquanto o orçamento de conexões ou a manutenção de hosts representar risco de novo crash loop.
+3. **[AUTORIZAÇÃO]** Confirmar saúde do PostgreSQL (`jaguar`) e a causa dos restarts: conexões ativas por role/application, `max_connections`, `rolconnlimit`/keepalive de `thalamus_app`, ausência de restart/lock em andamento, logs de 2026-12-30 12:02–13:50 UTC e logs dos hosts para a origem dos reboots. Confirmar também que não há reboot/manutenção de nó programado para a janela de rollout. Não prosseguir enquanto o orçamento de conexões ou a manutenção de hosts representar risco de novo crash loop.
 4. Revisar autorização explícita para cada operação da Fase B/C (lista na seção 5).
 
 ### Fase B — Thalamus Core + PostgreSQL (ordem)
 
-**Gate de imagem:** o `newTag` deste PR é `sha-2861e61` (merge do PR #27, contém
-0008 e o código de sessão/run idempotente). As migrações 0009/0010, o
-comportamento `run_outcome_unknown`/recuperação, o heartbeat/lease de runs e o
-probe direto de conexão PostgreSQL vêm do PR #28 do thalamus-core; antes da
-janela, faça merge do PR #28, aguarde o build `build-image`, e então atualize o
-`newTag` deste manifesto para o SHA do merge (ou execute a Fase B em duas
-etapas: 0008 + `sha-2861e61` agora, 0009/0010 + heartbeat + CronJob de
-recuperação depois). O heartbeat usa `THALAMUS_RUN_HEARTBEAT_SECONDS` (default
+**Gate de imagem:** o `newTag` deste PR é `sha-4c82e49` (merge do PR #28,
+contém 0008–0010, heartbeat/lease, recuperação `outcome_unknown` e probe
+direto de conexão PostgreSQL). As migrações 0009/0010, o comportamento
+`run_outcome_unknown`/recuperação, o heartbeat/lease de runs e o probe direto
+de conexão PostgreSQL vêm do PR #28 do thalamus-core; o merge e o build
+`build-image` já foram concluídos. O heartbeat usa `THALAMUS_RUN_HEARTBEAT_SECONDS` (default
 60 s, limitado a metade de `THALAMUS_STALE_RUN_SECONDS`, default 900 s), então
 execuções longas legítimas não são varridas como `outcome_unknown`; o CronJob
 diário continua recuperando apenas leases sem heartbeat há mais de 15 min.
