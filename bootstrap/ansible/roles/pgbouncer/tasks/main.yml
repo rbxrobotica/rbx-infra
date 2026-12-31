@@ -15,9 +15,9 @@
     group: postgres
     mode: "{{ item.mode }}"
   loop:
-    - { path: /etc/pgbouncer, mode: "0750" }
-    - { path: /var/log/postgresql, mode: "0755" }
-    - { path: /var/run/postgresql, mode: "0755" }
+    - {path: /etc/pgbouncer, mode: "0750"}
+    - {path: /var/log/postgresql, mode: "0755"}
+    - {path: /var/run/postgresql, mode: "0755"}
 
 - name: Read PgBouncer client passwords from pass on the operator host
   command: "pass show {{ item.password_pass_key }}"
