@@ -440,7 +440,7 @@ encrypted replay/expiry/corruption, replay across process restart, crash
 before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish, and
 rendered Mint/Cauê gateways with a simulated provider; the P0/P1 subset is
-56 tests (71 with `test_p2_failover.py`).
+58 tests (71 with `test_p2_failover.py`).
 
 ## P2 — graceful termination and rollout patch
 
