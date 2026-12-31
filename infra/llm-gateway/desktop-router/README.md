@@ -383,25 +383,192 @@ pod template must be backed up before restart for rollback.
 Unresolved risks / next gates: the OpenCode P0.4 case uses a simulated
 Responses-compatible client fixture; live OpenCode protocol conformance and
 client error rendering remain P3. Durable request identity/idempotency,
-exposure reservation/reconciliation and crash recovery remain P1; cross-node
-HA and coordinated storage remain P2. Local FIFO admission and file locks rely
-on one bridge's shared process/PVC semantics and are not a cross-node queue;
-conversation waiters are accounted in the local pending queue, while cross-node
-file-lock contention is still resolved by the lock file after local reservation
-waiting. In-flight disconnects after dispatch are still governed by provider
-observation and are never automatically redispatched; budget/quota
-classification depends on policy denial metadata containing stable budget/quota
-markers. Queue metrics are currently audit log events, not Prometheus counters.
+exposure reservation/reconciliation and crash recovery are implemented in the
+generated bridges (P1 below) but are not deployed until an authorized rollout;
+cross-node HA and coordinated storage remain P2. Local FIFO admission and file
+locks rely on one bridge's shared process/PVC semantics and are not a
+cross-node queue; conversation waiters are accounted in the local pending
+queue, while cross-node file-lock contention is still resolved by the lock file
+after local reservation waiting. In-flight disconnects after dispatch are still
+governed by provider observation and are never automatically redispatched;
+budget/quota classification depends on policy denial metadata containing stable
+budget/quota markers. Queue metrics are currently audit log events, not
+Prometheus counters.
 
-## P2 — graceful termination and durable idempotency proposal
+## P1 — durable request identity, exposure ledger and response replay
+
+`request_ledger.py` is inlined into both generated bridges and uses the
+existing affinity volume for its SQLite tables (`request_ledger`,
+`request_attempts`, `exposure_limits`). The ledger is scoped by authenticated
+`tenant` and bridge `client` (`mint` or `caue`), so identical keys from
+different tenants or profiles never collide.
+
+* **Stable identity.** An explicit `Idempotency-Key` (or
+  `X-Idempotency-Key`) of 8–200 safe characters is authoritative and is bound
+  to the canonical SHA-256 fingerprint of path plus JSON request body. Codex
+  calls without an explicit key derive `codex-<sha256>` from the
+  `x-codex-turn-metadata` installation/thread/turn/request_kind fields, path
+  and payload fingerprint. Codex 0.177.1 reuses `thread_id` and `turn_id`
+  across tool-loop calls, so the payload fingerprint distinguishes those calls
+  while identical transport retries collapse to the same key. Requests with
+  neither an explicit key nor valid Codex metadata remain ephemeral and do not
+  create ledger rows.
+* **Exactly-once admission.** Before admission waiting or provider dispatch,
+  `begin` atomically inserts the key as `active` or returns `in_progress`,
+  `replay`, or a terminal outcome. A reused key with a different payload
+  returns HTTP 409 `idempotency_key_conflict`. Every provider/classifier
+  attempt is reserved as an `attempt_id`; `mark_dispatch_started` is persisted
+  only after the dispatch policy callback is authorized and immediately before
+  the provider HTTP call. A dispatch marker without a matching attempt is
+  treated as ambiguous. If a lease expires or a process crashes before
+  dispatch, the attempt is recorded as `not_dispatched`/`not_executed` and the
+  key is safely reusable. If dispatch cannot be excluded, the request becomes
+  `outcome_unknown` and later calls return HTTP 502
+  `idempotency_outcome_unknown` with `dispatch_occurred: false`; no automatic
+  provider retry is dispatched. A known provider rejection becomes `rejected`
+  and returns 409 `idempotency_request_rejected` on reuse. Local
+  policy/admission/budget failures before dispatch remain `not_executed` and may
+  be retried with the same key.
+* **Bounded response replay (off by default).** Completed HTTP 200 responses
+  are stored only when `THALAMUS_RESPONSE_REPLAY=1` and
+  `THALAMUS_RESPONSE_KEY` is set (at least 16 bytes; 64 hex characters or
+  base64 accepted). The response is encrypted and authenticated with
+  standardized AES-256-GCM via OpenSSL EVP (`ResponseVault` v2, 96-bit random
+  nonce, 128-bit tag, associated data bound to the ledger request ID; the
+  OpenSSL `libcrypto` already shipped with Python's ssl runtime is required,
+  and replay fails closed if unavailable — no bespoke cipher fallback) and
+  retained for `THALAMUS_RESPONSE_RETENTION_SECONDS` (default 900). Expired or corrupted
+  ciphertext is purged, never delivered, and the request becomes
+  `completed_no_replay`; reuse returns 409 `idempotency_response_unavailable`
+  rather than dispatching again. Replayed responses avoid admission and
+  provider dispatch and include `X-Idempotency-Request-Id` and
+  `X-Idempotency-Replayed: true`; fresh ledgers include the request ID with
+  `X-Idempotency-Replayed: false`.
+* **Exposure caps distinct from budgets.** Optional
+  `THALAMUS_EXPOSURE_CAP_MICROS` with `THALAMUS_EXPOSURE_CAP_PERIOD`
+  (`day`, `month` default, or `total`) is enforced atomically inside the
+  ledger transaction at attempt reservation. Reservations use a conservative
+  ceiling from request byte length plus `max_output_tokens`/`max_tokens`
+  (capped at 32768), ignoring cache discounts. `deepseek-flash` and
+  `gpt-6-luna` have explicit ceiling tariffs; unpriced models such as
+  `mistral-5-nano` are denied only when a cap is configured and are recorded
+  as `unpriced`. Settled attempts use monitored cost when usage is available;
+  missing usage, ambiguous transport outcomes and unsettled reservations keep
+  the reserved ceiling counted, including across period boundaries. This
+  exposure ledger is not a budget authorization, monitored-spend invoice, or
+  provider billing reconciliation.
+* **Reconciliation.** `RequestLedger.reconcile(request_id, decision)` accepts
+  `not_executed` (releases dispatch exposure and marks the key
+  `reconciled_not_executed`), `billed` with non-negative `billed_micros`
+  (records provider billing evidence) or `unavailable` (keeps the conservative
+  ceiling counted and blocks reuse). Only `outcome_unknown`/`not_executed`/
+  `rejected` requests can be reconciled; conflicts and active leases are
+  rejected, and `not_executed` is refused when any attempt already settled with
+  a billable completion (operator must reconcile as billed/unavailable so paid
+  attempts are never erased). `lookup` and `snapshot` expose redacted states, attempt accounting
+  and total unsettled/settled exposure for auditing without request content.
+
+Operational notes: replay remains disabled unless explicitly enabled with a
+mounted secret; the ledger key is never logged and responses never appear in
+audit events. Lease duration is `THALAMUS_REQUEST_LEASE_SECONDS` (default 600).
+Back up the affinity SQLite database before rollout/rollback. The ledger shares
+the existing single-node `local-path` RWO PVC, so cross-replica coordination is
+limited to processes on the same node until the P2 storage/HA work. Tests:
+`test_request_ledger.py` covers explicit and Codex identity, payload conflict,
+encrypted replay/expiry/corruption, replay across process restart, crash
+before/after dispatch, lease loss, transport ambiguity, reconciliation,
+concurrent cap atomicity, stale-owner fencing on settle/release/finish, and
+rendered Mint/Cauê gateways with a simulated provider; the P0/P1 subset is
+59 tests (72 with `test_p2_failover.py`).
+
+## P2 — graceful termination and rollout patch
 
 The generated Mint and Cauê bridges handle SIGTERM/SIGINT by closing inference
 admission and returning HTTP 503 from `/readyz`. A new authenticated inference
 receives HTTP 503 before dispatch. In-flight requests retain their admission
 slot through the response write, and the callback listener remains available
 throughout the drain. After all admitted work completes, both listeners stop.
-The drain has a maximum duration of 600 seconds, after which interruption is
-possible. This deadline is an operational bound and does not authorize replay.
+The drain has a maximum duration of `THALAMUS_DRAIN_SECONDS` (default 600),
+after which interruption is possible. This deadline is an operational bound
+and does not authorize replay.
+
+### Shared coordination, readiness and recovery reporting (implemented offline)
+
+Replicas that mount the same SQLite volume now coordinate through
+`coordination.py` (tables `shared_slots` and `shared_conversations` in the
+affinity database). Every admission reserves an expiring shared execution slot
+scoped by `THALAMUS_MAX_ACTIVE` (default 3), and every conversation reservation
+acquires an expiring shared lease in addition to the local file lock. Leases
+carry an owner token scoped by a per-process nonce (with `THALAMUS_INSTANCE_ID`
+as label, generated when unset) so even duplicate instance labels never share
+renewal/release ownership, and are renewed by a heartbeat while the process is
+alive. A
+crashed replica's slots and conversation leases therefore become available
+after at most `THALAMUS_LEASE_TTL_SECONDS` (default 30) without any replica
+releasing another replica's token. Shared storage errors reject admission with
+HTTP 503 `local_storage_unavailable` before dispatch and release any local
+capacity. SQLite transaction contention keeps the existing bounded polling
+loop, so a full shared capacity waits until the request deadline or until a
+slot is released.
+
+`/readyz` stays available to loopback probes without authentication (so the
+existing Mint exec probe and kubelet-local checks keep working). External
+callers must authenticate with the profile's normal client credential (Mint
+bearer; Cauê bearer JWT verification); denied readiness requests return the
+usual structured 401/403 error. A ready response reports `instance_id`,
+`storage` (`ok`/`ephemeral`/`unavailable`), `coordination` counters,
+`requests` states, `exposure_micros`, `unresolved_requests` and
+`recovered_requests`. The probe verifies durable write access to the ledger
+(`ledger_probe`) and coordination stats each time; it returns HTTP 503 while
+draining, after storage failure, or if coordination is unreadable. Startup
+recovery (`recover_expired`) runs before serving and is logged and reflected
+in `recovered_requests`; unresolved `outcome_unknown` requests remain counted
+and keep exposure reserved. A drain shutdown logs a summary with remaining
+active requests, unresolved requests and reserved exposure.
+
+The ledger now records a 5xx only as `outcome_unknown` when a provider dispatch
+was actually recorded; pre-dispatch local rejections (storage failure, drain,
+queue limits) are `not_executed` so the idempotency key can be retried after
+recovery. Fencing is enforced before dispatch and on persistent transitions:
+the generated bridge verifies the shared conversation lease is still owned
+(`LockResult.still_owned`) before attempt reservation and again immediately
+before `mark_dispatch_started`; the request ledger verifies owner and
+unexpired lease on reserve, dispatch, settle, release, finish and reconcile.
+An expired lease is never resurrected by heartbeat renewal, and a stale
+instance that pauses or loses storage/partition after dispatch cannot settle
+or finish as completed — recovery preserves `outcome_unknown` and the
+reserved exposure. Requests rejected pre-dispatch due to a lost lease become
+`not_executed` and are safely retryable with the same key once ownership is
+valid again. Tests in `test_p2_failover.py` cover expiring slot and
+conversation leases across instances, non-resurrection of expired leases,
+ownership fencing checks (including storage failure), takeover after a crash,
+authenticated readiness and storage failure for both profiles, drain
+shutdown, startup recovery reporting, coordination-lease loss before dispatch,
+request-lease loss during a provider call without redispatch, and a simulated
+crash failover scenario that asserts no duplicate dispatch and reports
+unresolved requests and reserved exposure.
+Run `python3 -B -m unittest test_router test_request_ledger test_p2_failover`
+(72 tests).
+
+Residual fencing boundary: the provider HTTP call itself has no fencing token
+(the provider API does not accept one). A healthy process renews its
+conversation lease via heartbeat; if a process is paused/partitioned for
+longer than `THALAMUS_LEASE_TTL_SECONDS` (default 30s) while a provider call
+is still in flight, a retry of that same logical request remains blocked as
+in-progress/`outcome_unknown` (no duplicate dispatch), but a different next
+turn on the same conversation could be admitted by another replica after
+takeover. For strict conversation ordering under long pauses, configure the
+lease TTL above the provider timeout or keep replicas on the shared-volume
+scope until cross-node transactional coordination is available.
+
+Cross-node guarantees remain gated on shared/replicated storage: the cluster
+currently has only `local-path` RWO volumes, so this coordination is limited to
+replicas that can access the same SQLite file (same node/volume). Before
+scaling replicas across nodes, move the coordination and ledger tables to a
+shared transactional database or replicating volume with an equivalent
+transaction/lease contract; the small `SharedCoordination` API is intended to
+allow that replacement without changing admission or reservation logic. No
+manifest is applied to the cluster by this change.
 
 For Mint, install the generated script and apply `p2-mint-drain-patch.yml` as a
 strategic merge patch to `deployment/mint-deepseek` in `llm-gateway`, keeping
@@ -420,31 +587,19 @@ before inference finishes. End-to-end graceful termination on that profile
 requires coordinated ingress termination or ingress separation, and its own
 integration test. The Mint patch is specific to Mint.
 
-### Durable idempotency (proposed decision, pending implementation)
+### Durable idempotency and replay (implemented, disabled-by-default replay)
 
-* Establish a stable identifier for each logical Responses request, preserved
-  across client transport retries. A conversation or turn ID can span multiple
-  inference calls and cannot serve as that identifier. A body hash alone can
-  identify intentionally repeated requests as duplicates.
-* Scope the identifier to an authenticated client/tenant and bind it to a
-  canonical request fingerprint. Atomically reserve the key in a durable
-  shared transactional store before authorization/dispatch. A reused key with
-  a different fingerprint returns a conflict.
-* Record dispatch and release evidence, route and attempt identifiers, and
-  delivery state. After a crash, any reserved key for which dispatch cannot be
-  excluded remains `outcome_unknown` until reconciled. Never start another
-  paid attempt for that key based on a transport error alone.
-* Only replay a completed response from an authorized durable response store
-  with bounded retention, access isolation and encryption. Verify Codex's
-  retry identifier semantics and approve response storage before enabling this
-  behavior. A repeated request whose outcome is unknown must communicate that
-  status without creating another dispatch.
-* Preserve the distinction between budget (authorized spending possibility),
-  monitored spend (proxy usage evidence), and billed spend (provider billing
-  evidence). Deduplication limits repeated invocations; it cannot establish
-  whether an ambiguous upstream invocation was billed.
+The P1 implementation above establishes a stable per-request key scoped to the
+authenticated tenant/client and bound to the canonical payload fingerprint. It
+atomically reserves keys and exposure on the affinity SQLite volume, records
+dispatch/attempt/release evidence, turns crash-after-dispatch into
+`outcome_unknown` without redispatch, and stores encrypted bounded responses
+only when replay is explicitly enabled with a vault key. Reconciliation is
+explicit and never inferred from absence of a response.
 
-The implementation gate is end-to-end validation of a stable per-request key,
-shared transactional storage across failure domains, and response recovery
-without a second provider invocation. Current circuit breaker, fallback and
-no-automatic-replay rules continue to apply.
+Remaining gates: production rollout and enabling replay require explicit
+operator authorization and a mounted `THALAMUS_RESPONSE_KEY` secret; shared
+cross-node transaction/lease guarantees and multi-replica storage failover
+remain P2; provider billing reconciliation still requires external billing
+evidence and must not be inferred from proxy usage. Current circuit breaker,
+fallback and no-automatic-replay rules continue to apply.
