@@ -149,6 +149,18 @@ def local_error(status, reason, *, phase, correlation_id=None, retryable=False,
     )
 
 
+def local_outcome_result(outcome, correlation_id=None):
+    """Translate a lifecycle AdmissionOutcome into a machine-readable local error."""
+    return RouteResult(
+        outcome.status, 'application/json', b'',
+        reason=outcome.reason, source='local', phase=getattr(outcome, 'phase', 'admission'),
+        category=outcome.category, retryable=outcome.retryable,
+        retry_after=outcome.retry_after, dispatch_occurred=False,
+        correlation_id=correlation_id,
+        queue_wait_ms=round(max(0.0, outcome.wait_ms), 3),
+    )
+
+
 def provider_metadata(status, result=None):
     provider_status = getattr(result, 'provider_status', None)
     if provider_status is None and status not in (CIRCUIT_OPEN,):
@@ -684,50 +696,73 @@ class RouteState:
             conn.execute('INSERT OR IGNORE INTO key_owners (key, tenant) VALUES (?, ?)', (digest, tenant))
 
     @contextlib.contextmanager
-    def reserve_scope(self, key, tenant='rbx', timeout=0.0, cancel_check=None):
+    def reserve_scope(self, key, tenant='rbx', timeout=0.0, cancel_check=None,
+                      deadline=None, immediate=False):
         """Coordinate one logical conversation transition with FIFO local waiters
         and a collision-safe lock file per tenant-scoped conversation.
+
+        ``deadline`` is an absolute monotonic admission deadline. When supplied,
+        it is validated before a local reservation or file lock is granted; an
+        expired deadline is never admitted. ``immediate`` only attempts a
+        non-blocking acquisition and reports ``busy`` without enqueueing.
         """
         if key is None:
             yield LockResult(True)
             return
         scoped = self._scoped(tenant, key)
-        deadline = time.monotonic() + max(0.0, timeout)
+        explicit_deadline = deadline is not None
+        if deadline is None:
+            deadline = time.monotonic() + max(0.0, timeout)
         entry = object()
         reason = None
+        waiters = None
         with self.condition:
-            waiters = self.lock_waiters.setdefault(scoped, deque())
-            waiters.append(entry)
-            try:
-                while True:
-                    if cancel_check and cancel_check():
-                        reason = 'cancelled'
-                        break
-                    if scoped not in self.active and waiters[0] is entry:
-                        self.active.add(scoped)
-                        waiters.popleft()
-                        if not waiters:
-                            self.lock_waiters.pop(scoped, None)
-                        self.condition.notify_all()
-                        break
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        reason = 'busy'
-                        break
-                    self.condition.wait(min(remaining, 0.05 if cancel_check else remaining))
-            except BaseException:
-                if entry in waiters:
-                    waiters.remove(entry)
-                if not waiters:
-                    self.lock_waiters.pop(scoped, None)
-                self.condition.notify_all()
-                raise
-            if reason is not None:
-                if entry in waiters:
-                    waiters.remove(entry)
-                if not waiters:
-                    self.lock_waiters.pop(scoped, None)
-                self.condition.notify_all()
+            existing = self.lock_waiters.get(scoped)
+            if immediate:
+                if cancel_check and cancel_check():
+                    reason = 'cancelled'
+                elif explicit_deadline and time.monotonic() >= deadline:
+                    reason = 'deadline'
+                elif scoped in self.active or existing:
+                    reason = 'busy'
+                else:
+                    self.active.add(scoped)
+            else:
+                waiters = self.lock_waiters.setdefault(scoped, deque())
+                waiters.append(entry)
+                try:
+                    while True:
+                        if cancel_check and cancel_check():
+                            reason = 'cancelled'
+                            break
+                        if explicit_deadline and time.monotonic() >= deadline:
+                            reason = 'deadline'
+                            break
+                        if scoped not in self.active and waiters[0] is entry:
+                            self.active.add(scoped)
+                            waiters.popleft()
+                            if not waiters:
+                                self.lock_waiters.pop(scoped, None)
+                            self.condition.notify_all()
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            reason = 'busy'
+                            break
+                        self.condition.wait(min(remaining, 0.05 if cancel_check else remaining))
+                except BaseException:
+                    if entry in waiters:
+                        waiters.remove(entry)
+                    if not waiters:
+                        self.lock_waiters.pop(scoped, None)
+                    self.condition.notify_all()
+                    raise
+                if reason is not None:
+                    if entry in waiters:
+                        waiters.remove(entry)
+                    if not waiters:
+                        self.lock_waiters.pop(scoped, None)
+                    self.condition.notify_all()
         if reason is not None:
             yield LockResult(False, reason)
             return
@@ -742,14 +777,26 @@ class RouteState:
                     if cancel_check and cancel_check():
                         reason = 'cancelled'
                         break
+                    if explicit_deadline and time.monotonic() >= deadline:
+                        reason = 'deadline'
+                        break
                     try:
                         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
                         break
                     except BlockingIOError:
-                        if time.monotonic() >= deadline:
+                        remaining = deadline - time.monotonic()
+                        if immediate:
                             reason = 'busy'
                             break
-                        time.sleep(0.02)
+                        if remaining <= 0:
+                            reason = 'busy'
+                            break
+                        time.sleep(min(0.02, remaining))
+                if reason is None:
+                    if cancel_check and cancel_check():
+                        reason = 'cancelled'
+                    elif explicit_deadline and time.monotonic() >= deadline:
+                        reason = 'deadline'
                 if reason is not None:
                     yield LockResult(False, reason)
                     return

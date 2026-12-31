@@ -517,42 +517,97 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
     elif req.get("model") != AUTO or path != "/responses":
         raise GatewayDenied("invalid_request", "model not permitted", status=400, phase="validation")
     started = time.monotonic()
-    scope = conversation_scope(req, thread) or ("request:" + correlation_id)
     deadline = started + DRAIN.admission_deadline
-    with ROUTER.reserve_scope(scope, tenant=tenant, timeout=max(0.0, deadline - time.monotonic()), cancel_check=cancel_check) as lock:
+    scope = conversation_scope(req, thread) or ("request:" + correlation_id)
+    with contextlib.ExitStack() as stack:
+        rejected = DRAIN.precheck(tenant, user, deadline=deadline,
+                                  cancel_check=cancel_check,
+                                  correlation_id=correlation_id, path=path,
+                                  phase="reservation", started=started)
+        if rejected is not None:
+            return local_outcome_result(rejected, correlation_id)
+        lock = stack.enter_context(ROUTER.reserve_scope(
+            scope, tenant=tenant, timeout=0, deadline=deadline,
+            cancel_check=cancel_check, immediate=True))
+        lease = None
         if not lock:
-            cancelled = lock.reason == "cancelled"
-            status = 499 if cancelled else 429
-            reason = "client_cancelled" if cancelled else "session_reservation_conflict"
-            log_event("admission_rejected", correlation_id=correlation_id, tenant=tenant,
-                      user=user, path=path, reason=reason, source="local",
-                      phase="reservation", category="cancelled" if cancelled else "session_conflict",
-                      status=status, retryable=status == 429, dispatch_occurred=False)
-            return RouteResult(status, "application/json", b"", reason=reason, source="local",
-                               phase="reservation", category="cancelled" if cancelled else "session_conflict",
-                               retryable=status == 429, dispatch_occurred=False,
-                               correlation_id=correlation_id)
-        remaining = max(0.0, deadline - time.monotonic())
-        outcome = DRAIN.acquire(tenant, user, timeout=remaining, cancel_check=cancel_check,
-                                correlation_id=correlation_id, path=path)
-        if not outcome.admitted:
-            return RouteResult(outcome.status, "application/json", b"", reason=outcome.reason,
-                               source="local", phase="admission", category=outcome.category,
-                               retryable=outcome.retryable, retry_after=outcome.retry_after,
-                               dispatch_occurred=False, correlation_id=correlation_id,
-                               queue_wait_ms=round(outcome.wait_ms, 3))
-        slot = outcome.ticket
-        wait_ms = round(outcome.wait_ms, 3)
+            if lock.reason in ("cancelled", "deadline"):
+                reason = ("client_cancelled" if lock.reason == "cancelled"
+                          else "local_admission_deadline_exceeded")
+                rejected = DRAIN.reject(tenant, user, reason,
+                                        correlation_id=correlation_id, path=path,
+                                        phase="reservation", started=started)
+                return local_outcome_result(rejected, correlation_id)
+            registration = DRAIN.register_pending(
+                tenant, user, deadline=deadline, cancel_check=cancel_check,
+                correlation_id=correlation_id, path=path, state="reservation",
+                phase="reservation", started=started)
+            if not registration:
+                return local_outcome_result(registration.outcome, correlation_id)
+            lease = registration.lease
+            try:
+                lock = stack.enter_context(ROUTER.reserve_scope(
+                    scope, tenant=tenant,
+                    timeout=max(0.0, deadline - time.monotonic()),
+                    deadline=deadline, cancel_check=cancel_check))
+            except BaseException:
+                DRAIN.drop_pending(lease, "client_cancelled", phase="reservation")
+                raise
+            if not lock:
+                reason = ("client_cancelled" if lock.reason == "cancelled"
+                          else "session_reservation_conflict")
+                rejected = DRAIN.drop_pending(lease, reason, phase="reservation")
+                lease = None
+                return local_outcome_result(rejected, correlation_id)
+        if lease is not None:
+            if not DRAIN.mark_ready(lease):
+                rejected = DRAIN.drop_pending(lease, "client_cancelled", phase="reservation")
+                lease = None
+                return local_outcome_result(rejected, correlation_id)
+            outcome = DRAIN.wait_pending(lease, deadline=deadline, cancel_check=cancel_check)
+            lease = None
+            if not outcome.admitted:
+                return local_outcome_result(outcome, correlation_id)
+            ticket = outcome.ticket
+        else:
+            outcome = DRAIN.try_admit(tenant, user, deadline=deadline,
+                                      cancel_check=cancel_check,
+                                      correlation_id=correlation_id, path=path,
+                                      started=started)
+            if outcome is None:
+                registration = DRAIN.register_pending(
+                    tenant, user, deadline=deadline, cancel_check=cancel_check,
+                    correlation_id=correlation_id, path=path, state="slot",
+                    phase="admission", started=started)
+                if not registration:
+                    return local_outcome_result(registration.outcome, correlation_id)
+                lease = registration.lease
+                try:
+                    outcome = DRAIN.wait_pending(lease, deadline=deadline,
+                                                 cancel_check=cancel_check)
+                except BaseException:
+                    DRAIN.drop_pending(lease, "client_cancelled", phase="admission")
+                    raise
+                lease = None
+                if not outcome.admitted:
+                    return local_outcome_result(outcome, correlation_id)
+                ticket = outcome.ticket
+            elif not outcome.admitted:
+                return local_outcome_result(outcome, correlation_id)
+            else:
+                ticket = outcome.ticket
         try:
+            wait_ms = round(outcome.wait_ms, 3)
             if cancel_check and cancel_check():
-                log_event("admission_rejected", correlation_id=correlation_id, tenant=tenant,
-                          user=user, path=path, reason="client_cancelled", source="local",
-                          phase="dispatch", category="cancelled", status=499,
-                          retryable=False, dispatch_occurred=False, queue_wait_ms=wait_ms)
-                return RouteResult(499, "application/json", b"", reason="client_cancelled",
-                                   source="local", phase="dispatch", category="cancelled",
-                                   retryable=False, dispatch_occurred=False,
-                                   correlation_id=correlation_id, queue_wait_ms=wait_ms)
+                rejected = DRAIN.reject(tenant, user, "client_cancelled",
+                                        correlation_id=correlation_id, path=path,
+                                        phase="dispatch", started=started)
+                return local_outcome_result(rejected, correlation_id)
+            if time.monotonic() >= deadline:
+                rejected = DRAIN.reject(tenant, user, "local_admission_deadline_exceeded",
+                                        correlation_id=correlation_id, path=path,
+                                        phase="dispatch", started=started)
+                return local_outcome_result(rejected, correlation_id)
             if req.get("model") == DEEPSEEK:
                 details = {{"route_id": secrets.token_hex(16), "attempt_id": secrets.token_hex(16),
                            "requested_model": DEEPSEEK, "route_class": "explicit", "attempt": 1,
@@ -586,8 +641,7 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
                 raise
             return ensure_route_result(result, correlation_id)
         finally:
-            slot.release()
-
+            ticket.release()
 '''
     code = replace(code, 'if __name__ == "__main__":', shared + wrapper + 'if __name__ == "__main__":')
     compile(code, f'{profile}-gateway.py', 'exec')

@@ -899,7 +899,7 @@ class P0Tests(unittest.TestCase):
         from lifecycle import GracefulDrain
         drain = GracefulDrain(2, max_queue=4, admission_deadline=5,
                               max_per_tenant=4, max_per_user=4)
-        held = [drain.acquire(tenant='t', user=f'holder-{i}', timeout=0) for i in range(2)]
+        held = [drain.acquire(tenant='t', user=f'holder-{i}', timeout=1) for i in range(2)]
         self.assertTrue(all(outcome.admitted for outcome in held))
         gates = [threading.Event() for _ in range(4)]
         outcomes = [None] * 4
@@ -941,7 +941,7 @@ class P0Tests(unittest.TestCase):
         self.assertGreater(snapshot['wait_ms_max'], 0)
 
         cancel_drain = GracefulDrain(1, max_queue=2, admission_deadline=5)
-        holder = cancel_drain.acquire(tenant='t', user='holder', timeout=0)
+        holder = cancel_drain.acquire(tenant='t', user='holder', timeout=1)
         cancelled = []
         flag = [False]
         worker = threading.Thread(target=lambda: cancelled.append(cancel_drain.acquire(
@@ -957,12 +957,12 @@ class P0Tests(unittest.TestCase):
         self.assertTrue(cancelled[0].canceled)
         self.assertEqual(cancel_drain.snapshot()['queued'], 0)
         holder.ticket.release()
-        fresh = cancel_drain.acquire(tenant='t', user='fresh', timeout=0)
+        fresh = cancel_drain.acquire(tenant='t', user='fresh', timeout=1)
         self.assertTrue(fresh.admitted)
         fresh.ticket.release()
 
         full_drain = GracefulDrain(1, max_queue=1, admission_deadline=5)
-        full_holder = full_drain.acquire(tenant='t', user='holder', timeout=0)
+        full_holder = full_drain.acquire(tenant='t', user='holder', timeout=1)
         full_flag = [False]
         full_worker = threading.Thread(target=lambda: full_drain.acquire(
             tenant='t', user='queued', timeout=3, cancel_check=lambda: full_flag[0]))
@@ -979,7 +979,7 @@ class P0Tests(unittest.TestCase):
 
         limited = GracefulDrain(1, max_queue=4, admission_deadline=5,
                                 max_per_tenant=1, max_per_user=1)
-        limited_holder = limited.acquire(tenant='t', user='holder', timeout=0)
+        limited_holder = limited.acquire(tenant='t', user='holder', timeout=1)
         limited_flag = [False]
         limited_worker = threading.Thread(target=lambda: limited.acquire(
             tenant='t', user='u1', timeout=3, cancel_check=lambda: limited_flag[0]))
@@ -1147,3 +1147,644 @@ class P0Tests(unittest.TestCase):
                     f'dispatch={len(inference_dispatches)} max_active={snapshot["max_active"]} '
                     f'max_queue_wait_ms={round(max(waits), 3)} statuses=200'
                 )
+
+    def test_p0_5_reservation_waiters_count_in_global_tenant_user_limits(self):
+        from lifecycle import GracefulDrain
+        deadline = time.monotonic() + 5
+        global_drain = GracefulDrain(3, max_queue=1, admission_deadline=5)
+        accepted = global_drain.register_pending(
+            't1', 'u1', deadline=deadline, correlation_id='res-global-1',
+            state='reservation', phase='reservation')
+        self.assertTrue(accepted)
+        snapshot = global_drain.snapshot()
+        self.assertEqual(snapshot['active'], 0)
+        self.assertEqual(snapshot['queued'], 1)
+        self.assertEqual(snapshot['reservation_queued'], 1)
+        self.assertEqual(snapshot['capacity_queued'], 0)
+        rejected = global_drain.register_pending(
+            't1', 'u2', deadline=deadline, correlation_id='res-global-2',
+            state='reservation', phase='reservation')
+        self.assertFalse(rejected)
+        self.assertEqual(rejected.outcome.reason, 'local_admission_queue_full')
+        self.assertEqual(global_drain.snapshot()['queued'], 1)
+        accepted.lease.release()
+        self.assertEqual(global_drain.snapshot()['queued'], 0)
+
+        tenant_drain = GracefulDrain(3, max_queue=4, admission_deadline=5,
+                                     max_per_tenant=1, max_per_user=4)
+        a = tenant_drain.register_pending('t1', 'u1', deadline=deadline)
+        self.assertTrue(a)
+        b = tenant_drain.register_pending('t1', 'u2', deadline=deadline)
+        self.assertEqual(b.outcome.reason, 'local_admission_tenant_limit')
+        c = tenant_drain.register_pending('t2', 'u1', deadline=deadline)
+        self.assertTrue(c)
+        self.assertEqual(tenant_drain.snapshot()['active'], 0)
+        a.lease.release()
+        c.lease.release()
+        self.assertEqual(tenant_drain.snapshot()['queued'], 0)
+
+        user_drain = GracefulDrain(3, max_queue=4, admission_deadline=5,
+                                   max_per_tenant=4, max_per_user=1)
+        d = user_drain.register_pending('t1', 'u1', deadline=deadline)
+        self.assertTrue(d)
+        e = user_drain.register_pending('t1', 'u1', deadline=deadline)
+        self.assertEqual(e.outcome.reason, 'local_admission_user_limit')
+        f = user_drain.register_pending('t1', 'u2', deadline=deadline)
+        self.assertTrue(f)
+        g = user_drain.register_pending('t2', 'u1', deadline=deadline)
+        self.assertTrue(g)
+        for lease in (d.lease, f.lease, g.lease):
+            lease.release()
+        self.assertEqual(user_drain.snapshot()['queued'], 0)
+
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                ns = self._env(profile, THALAMUS_MAX_QUEUE='1',
+                               THALAMUS_ADMISSION_DEADLINE_SECONDS='3',
+                               THALAMUS_MAX_QUEUED_PER_TENANT='8',
+                               THALAMUS_MAX_QUEUED_PER_USER='4')
+                server = self._start(ns, profile)
+                entered = threading.Event()
+                release = threading.Event()
+                calls = []
+                guard = threading.Lock()
+                hold_corr = f'{profile}-conv-hold'
+                wait_corr = f'{profile}-conv-wait'
+                reject_corr = f'{profile}-conv-reject'
+                session = f'{profile}-saturated-conv'
+
+                def blocking(path, body, details=None):
+                    correlation = details.get('correlation_id')
+                    with guard:
+                        calls.append(correlation)
+                    if correlation == hold_corr:
+                        entered.set()
+                        release.wait(3)
+                    return (200, 'application/json',
+                            b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+                ns['mediate_fixed'] = blocking
+                outputs = {}
+
+                def send(name, correlation):
+                    outputs[name] = self._post(
+                        server, {'model': DEEPSEEK, 'input': name},
+                        {'X-Correlation-Id': correlation, 'x-session-id': session})
+
+                first = threading.Thread(target=send, args=('first', hold_corr))
+                first.start()
+                self.assertTrue(entered.wait(2))
+                second = threading.Thread(target=send, args=('second', wait_corr))
+                second.start()
+                try:
+                    self.assertTrue(self._wait_until(
+                        lambda: ns['DRAIN'].snapshot()['reservation_queued'] == 1))
+                    waiting = ns['DRAIN'].snapshot()
+                    self.assertEqual(waiting['active'], 1)
+                    self.assertEqual(waiting['capacity_queued'], 0)
+                    self.assertEqual(waiting['max_active'], 1)
+                    self.assertEqual(calls, [hold_corr])
+                    status, headers, raw = self._post(
+                        server, {'model': DEEPSEEK, 'input': 'third'},
+                        {'X-Correlation-Id': reject_corr, 'x-session-id': session})
+                    self.assertEqual(status, 429)
+                    self.assertEqual(headers.get('x-correlation-id'), reject_corr)
+                    self.assertNotIn('retry-after', headers)
+                    error = json.loads(raw)['error']
+                    self.assertEqual(error['reason'], 'local_admission_queue_full')
+                    self.assertEqual(error['phase'], 'reservation')
+                    self.assertEqual(error['source'], 'local')
+                    self.assertFalse(error['dispatch_occurred'])
+                    self.assertEqual(calls, [hold_corr])
+                finally:
+                    release.set()
+                    first.join(3)
+                    second.join(3)
+                self.assertEqual(outputs['first'][0], 200)
+                self.assertEqual(outputs['second'][0], 200)
+                self.assertEqual(calls, [hold_corr, wait_corr])
+                final = ns['DRAIN'].snapshot()
+                self.assertEqual(final['active'], 0)
+                self.assertEqual(final['queued'], 0)
+                self.assertEqual(final['max_active'], 1)
+                self.assertEqual(final['queue_full'], 1)
+                print(
+                    f'p0_5_reservation_queue profile={profile} max_queue=1 '
+                    f'pending_reservation=1 rejected=1 dispatch=2 max_active=1'
+                )
+
+    def test_p0_5_monotonic_deadline_rejects_expired_even_with_free_slot(self):
+        from lifecycle import GracefulDrain
+        drain = GracefulDrain(2, admission_deadline=5)
+        expired = drain.acquire(timeout=0, correlation_id='zero-timeout-deadline')
+        self.assertFalse(expired.admitted)
+        self.assertEqual(expired.status, 429)
+        self.assertEqual(expired.reason, 'local_admission_deadline_exceeded')
+        self.assertTrue(expired.retryable)
+        self.assertEqual(drain.snapshot()['active'], 0)
+        self.assertEqual(drain.snapshot()['queued'], 0)
+        self.assertEqual(drain.snapshot()['deadline'], 1)
+
+        explicit = drain.acquire(deadline=time.monotonic() - 0.01,
+                                 correlation_id='explicit-expired-deadline')
+        self.assertFalse(explicit.admitted)
+        self.assertEqual(explicit.reason, 'local_admission_deadline_exceeded')
+        self.assertEqual(drain.snapshot()['active'], 0)
+        valid = drain.acquire(deadline=time.monotonic() + 1,
+                              correlation_id='explicit-valid-deadline')
+        self.assertTrue(valid.admitted)
+        valid.ticket.release()
+
+        now = [100.0]
+        clocked = GracefulDrain(1, clock=lambda: now[0])
+        boundary = clocked.acquire(deadline=100.0, started=100.0)
+        self.assertFalse(boundary.admitted)
+        self.assertEqual(boundary.reason, 'local_admission_deadline_exceeded')
+        now[0] = 99.999
+        fresh = clocked.acquire(deadline=100.0, started=99.0)
+        self.assertTrue(fresh.admitted)
+        fresh.ticket.release()
+        self.assertEqual(clocked.snapshot()['active'], 0)
+
+    def test_p0_5_deadline_expiry_during_reservation_and_capacity_no_dispatch(self):
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile, phase='reservation'):
+                ns = self._env(profile, THALAMUS_MAX_QUEUE='4',
+                               THALAMUS_ADMISSION_DEADLINE_SECONDS='0.16')
+                server = self._start(ns, profile)
+                entered = threading.Event()
+                release = threading.Event()
+                calls = []
+                hold_corr = f'{profile}-res-hold'
+                expire_corr = f'{profile}-res-expire'
+                session = f'{profile}-res-session'
+
+                def blocking(path, body, details=None):
+                    correlation = details.get('correlation_id')
+                    calls.append(correlation)
+                    if correlation == hold_corr:
+                        entered.set()
+                        release.wait(3)
+                    return (200, 'application/json',
+                            b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+                ns['mediate_fixed'] = blocking
+                outputs = {}
+
+                def hold():
+                    outputs['hold'] = self._post(
+                        server, {'model': DEEPSEEK, 'input': 'hold'},
+                        {'X-Correlation-Id': hold_corr, 'x-session-id': session})
+
+                first = threading.Thread(target=hold)
+                first.start()
+                self.assertTrue(entered.wait(2))
+                try:
+                    status, headers, raw = self._post(
+                        server, {'model': DEEPSEEK, 'input': 'expire'},
+                        {'X-Correlation-Id': expire_corr, 'x-session-id': session})
+                    self.assertEqual(status, 429)
+                    self.assertNotIn('retry-after', headers)
+                    self.assertEqual(headers.get('x-correlation-id'), expire_corr)
+                    error = json.loads(raw)['error']
+                    self.assertEqual(error['reason'], 'session_reservation_conflict')
+                    self.assertEqual(error['phase'], 'reservation')
+                    self.assertEqual(error['source'], 'local')
+                    self.assertFalse(error['dispatch_occurred'])
+                    self.assertEqual(error['correlation_id'], expire_corr)
+                    self.assertEqual(calls, [hold_corr])
+                    pending = ns['DRAIN'].snapshot()
+                    self.assertEqual(pending['active'], 1)
+                    self.assertEqual(pending['queued'], 0)
+                    self.assertEqual(pending['reservation_queued'], 0)
+                finally:
+                    release.set()
+                    first.join(3)
+                self.assertEqual(outputs['hold'][0], 200)
+                self.assertEqual(ns['DRAIN'].snapshot()['active'], 0)
+                after = threading.Event()
+
+                def after_release(path, body, details=None):
+                    calls.append(details.get('correlation_id'))
+                    after.set()
+                    return (200, 'application/json',
+                            b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+                ns['mediate_fixed'] = after_release
+                status, _, _ = self._post(
+                    server, {'model': DEEPSEEK, 'input': 'after'},
+                    {'X-Correlation-Id': f'{profile}-res-after',
+                     'x-session-id': session})
+                self.assertEqual(status, 200)
+                self.assertTrue(after.is_set())
+                self.assertEqual(calls, [hold_corr, f'{profile}-res-after'])
+                final = ns['DRAIN'].snapshot()
+                self.assertEqual(final['active'], 0)
+                self.assertEqual(final['queued'], 0)
+
+            with self.subTest(profile=profile, phase='capacity'):
+                ns = self._env(profile, THALAMUS_MAX_QUEUE='2',
+                               THALAMUS_ADMISSION_DEADLINE_SECONDS='0.16')
+                entered = [threading.Event() for _ in range(3)]
+                release = threading.Event()
+                calls = []
+                guard = threading.Lock()
+
+                def fill(path, body, details=None):
+                    correlation = details.get('correlation_id')
+                    with guard:
+                        calls.append((path, correlation))
+                    if correlation.startswith(f'{profile}-cap-hold-'):
+                        entered[int(correlation.rsplit('-', 1)[1])].set()
+                        release.wait(3)
+                    return (200, 'application/json',
+                            b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+                ns['mediate_fixed'] = fill
+                body = json.dumps({'model': DEEPSEEK, 'input': 'hold'}).encode()
+                holders = []
+                holder_results = []
+
+                def run_holder(index):
+                    holder_results.append(ns['mediate'](
+                        '/responses', body, f'{profile}-hold-thread-{index}',
+                        f'{profile}-cap-hold-{index}', cancel_check=lambda: False)[0])
+
+                for index in range(3):
+                    thread = threading.Thread(target=run_holder, args=(index,))
+                    thread.start()
+                    holders.append(thread)
+                try:
+                    for event in entered:
+                        self.assertTrue(event.wait(2))
+                    expire_corr = f'{profile}-cap-expire'
+                    expire_body = json.dumps({'model': AUTO, 'input': 'Responda OK'}).encode()
+                    outcome = ns['mediate'](
+                        '/responses', expire_body, f'{profile}-expire-cap-thread',
+                        expire_corr, cancel_check=lambda: False)
+                    self.assertEqual(outcome[0], 429)
+                    self.assertEqual(outcome.reason, 'local_admission_deadline_exceeded')
+                    self.assertEqual(outcome.phase, 'admission')
+                    self.assertEqual(outcome.category, 'capacity')
+                    self.assertEqual(outcome.source, 'local')
+                    self.assertFalse(outcome.dispatch_occurred)
+                    self.assertEqual(outcome.correlation_id, expire_corr)
+                    with guard:
+                        self.assertEqual(
+                            sorted(calls),
+                            sorted(('/responses', f'{profile}-cap-hold-{i}') for i in range(3)))
+                    snapshot = ns['DRAIN'].snapshot()
+                    self.assertEqual(snapshot['active'], 3)
+                    self.assertEqual(snapshot['queued'], 0)
+                    self.assertEqual(snapshot['capacity_queued'], 0)
+                    self.assertGreaterEqual(snapshot['deadline'], 1)
+                    with ns['ROUTER'].reserve_scope(
+                            f'thread:{profile}-expire-cap-thread', tenant='rbx',
+                            timeout=0, deadline=time.monotonic() + 1,
+                            immediate=True) as lock:
+                        self.assertTrue(lock)
+                finally:
+                    release.set()
+                    for thread in holders:
+                        thread.join(3)
+                self.assertEqual(holder_results, [200, 200, 200])
+                final = ns['DRAIN'].snapshot()
+                self.assertEqual(final['active'], 0)
+                self.assertEqual(final['queued'], 0)
+                self.assertEqual(final['max_active'], 3)
+                print(
+                    f'p0_5_deadline_regression profile={profile} '
+                    f'reservation_expired=1 capacity_expired=1 rejected_dispatch=0'
+                )
+
+    def test_p0_5_cancellation_during_reservation_and_capacity_releases_all(self):
+        ns = self._env('mint', THALAMUS_MAX_QUEUE='4',
+                       THALAMUS_ADMISSION_DEADLINE_SECONDS='5')
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+        guard = threading.Lock()
+
+        def blocking(path, body, details=None):
+            correlation = details.get('correlation_id')
+            with guard:
+                calls.append(correlation)
+            if correlation == 'cancel-res-hold':
+                entered.set()
+                release.wait(3)
+            return (200, 'application/json',
+                    b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+        ns['mediate_fixed'] = blocking
+        body = json.dumps({'model': DEEPSEEK, 'input': 'hold'}).encode()
+        holder_results = []
+        holder = threading.Thread(target=lambda: holder_results.append(ns['mediate'](
+            '/responses', body, 'cancel-same-thread', 'cancel-res-hold',
+            cancel_check=lambda: False)[0]))
+        holder.start()
+        self.assertTrue(entered.wait(2))
+        try:
+            flag = [False]
+            outcome = []
+            waiter = threading.Thread(target=lambda: outcome.append(ns['mediate'](
+                '/responses', body, 'cancel-same-thread', 'cancel-res-wait',
+                cancel_check=lambda: flag[0])))
+            waiter.start()
+            self.assertTrue(self._wait_until(
+                lambda: ns['DRAIN'].snapshot()['reservation_queued'] == 1))
+            flag[0] = True
+            waiter.join(2)
+            self.assertEqual(len(outcome), 1)
+            self.assertEqual(outcome[0][0], 499)
+            self.assertEqual(outcome[0].reason, 'client_cancelled')
+            self.assertEqual(outcome[0].phase, 'reservation')
+            self.assertFalse(outcome[0].dispatch_occurred)
+            self.assertEqual(calls, ['cancel-res-hold'])
+            pending = ns['DRAIN'].snapshot()
+            self.assertEqual(pending['active'], 1)
+            self.assertEqual(pending['queued'], 0)
+        finally:
+            release.set()
+            holder.join(3)
+        self.assertEqual(holder_results, [200])
+        with ns['ROUTER'].reserve_scope('thread:cancel-same-thread', tenant='rbx',
+                                        timeout=0, deadline=time.monotonic() + 1,
+                                        immediate=True) as lock:
+            self.assertTrue(lock)
+
+        cap_ns = self._env('mint', THALAMUS_MAX_QUEUE='4',
+                           THALAMUS_ADMISSION_DEADLINE_SECONDS='5')
+        events = [threading.Event() for _ in range(3)]
+        cap_release = threading.Event()
+        cap_calls = []
+        cap_guard = threading.Lock()
+
+        def cap_blocking(path, body, details=None):
+            correlation = details.get('correlation_id')
+            with cap_guard:
+                cap_calls.append(correlation)
+            if correlation.startswith('cancel-cap-hold-'):
+                events[int(correlation.rsplit('-', 1)[1])].set()
+                cap_release.wait(3)
+            return (200, 'application/json',
+                    b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+        cap_ns['mediate_fixed'] = cap_blocking
+        cap_holders = []
+        cap_results = []
+        for index in range(3):
+            thread = threading.Thread(target=lambda i=index: cap_results.append(
+                cap_ns['mediate']('/responses', body, f'cancel-cap-holder-{i}',
+                                  f'cancel-cap-hold-{i}',
+                                  cancel_check=lambda: False)[0]))
+            thread.start()
+            cap_holders.append(thread)
+        try:
+            for event in events:
+                self.assertTrue(event.wait(2))
+            flag = [False]
+            outcome = []
+            waiter = threading.Thread(target=lambda: outcome.append(cap_ns['mediate'](
+                '/responses', body, 'cancel-cap-wait-thread', 'cancel-cap-wait',
+                cancel_check=lambda: flag[0])))
+            waiter.start()
+            self.assertTrue(self._wait_until(
+                lambda: cap_ns['DRAIN'].snapshot()['capacity_queued'] == 1))
+            flag[0] = True
+            waiter.join(2)
+            self.assertEqual(len(outcome), 1)
+            self.assertEqual(outcome[0][0], 499)
+            self.assertEqual(outcome[0].reason, 'client_cancelled')
+            self.assertEqual(outcome[0].phase, 'admission')
+            self.assertFalse(outcome[0].dispatch_occurred)
+            with cap_guard:
+                self.assertEqual(cap_calls, [f'cancel-cap-hold-{i}' for i in range(3)])
+            snapshot = cap_ns['DRAIN'].snapshot()
+            self.assertEqual(snapshot['active'], 3)
+            self.assertEqual(snapshot['queued'], 0)
+            with cap_ns['ROUTER'].reserve_scope(
+                    'thread:cancel-cap-wait-thread', tenant='rbx', timeout=0,
+                    deadline=time.monotonic() + 1, immediate=True) as lock:
+                self.assertTrue(lock)
+        finally:
+            cap_release.set()
+            for thread in cap_holders:
+                thread.join(3)
+        self.assertEqual(cap_results, [200, 200, 200])
+        final = cap_ns['DRAIN'].snapshot()
+        self.assertEqual(final['active'], 0)
+        self.assertEqual(final['queued'], 0)
+        self.assertEqual(final['canceled'], 1)
+
+    def test_p0_5_failures_release_slots_locks_and_allow_recovery(self):
+        ns = self._env('mint', THALAMUS_MAX_QUEUE='4',
+                       THALAMUS_ADMISSION_DEADLINE_SECONDS='2')
+        self._install_simulated_provider(ns, delay=0.01)
+        server = self._start(ns, 'mint')
+        calls = []
+        guard = threading.Lock()
+
+        def failing(path, body, details=None):
+            correlation = details.get('correlation_id')
+            with guard:
+                calls.append((path, correlation))
+            if correlation == 'fail-provider':
+                raise RuntimeError('simulated provider failure')
+            if correlation == 'fail-classifier' and path == ns['CLASSIFIER_PATH']:
+                raise RuntimeError('simulated classifier failure')
+            if correlation == 'deny-policy':
+                raise GatewayDenied('policy_denied', 'denied', source='policy', phase='policy')
+            return (200, 'application/json',
+                    b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+        ns['mediate_fixed'] = failing
+        def post(correlation, session, model=DEEPSEEK):
+            return self._post(
+                server, {'model': model, 'input': 'test'},
+                {'X-Correlation-Id': correlation, 'x-session-id': session})
+
+        status, _, _ = post('fail-provider', 'failure-session')
+        self.assertIn(status, (502, 503))
+        snapshot = ns['DRAIN'].snapshot()
+        self.assertEqual(snapshot['active'], 0)
+        self.assertEqual(snapshot['queued'], 0)
+        with ns['ROUTER'].reserve_scope('thread:failure-session', tenant='rbx',
+                                        timeout=0, deadline=time.monotonic() + 1,
+                                        immediate=True) as lock:
+            self.assertTrue(lock)
+        status, _, _ = post('recover-after-provider', 'failure-session')
+        self.assertEqual(status, 200)
+        self.assertEqual(ns['DRAIN'].snapshot()['active'], 0)
+
+        status, _, _ = post('deny-policy', 'deny-session')
+        self.assertEqual(status, 403)
+        self.assertEqual(ns['DRAIN'].snapshot()['active'], 0)
+        with ns['ROUTER'].reserve_scope('thread:deny-session', tenant='rbx',
+                                        timeout=0, deadline=time.monotonic() + 1,
+                                        immediate=True) as lock:
+            self.assertTrue(lock)
+        status, _, _ = post('recover-after-policy', 'deny-session')
+        self.assertEqual(status, 200)
+
+        status, _, _ = post('fail-classifier', 'classifier-session', model=AUTO)
+        self.assertIn(status, (502, 503))
+        snapshot = ns['DRAIN'].snapshot()
+        self.assertEqual(snapshot['active'], 0)
+        self.assertEqual(snapshot['queued'], 0)
+        self.assertIn((ns['CLASSIFIER_PATH'], 'fail-classifier'), calls)
+        with ns['ROUTER'].reserve_scope('thread:classifier-session', tenant='rbx',
+                                        timeout=0, deadline=time.monotonic() + 1,
+                                        immediate=True) as lock:
+            self.assertTrue(lock)
+        status, _, _ = post('recover-after-classifier', 'classifier-session')
+        self.assertEqual(status, 200)
+        final = ns['DRAIN'].snapshot()
+        self.assertEqual(final['active'], 0)
+        self.assertEqual(final['queued'], 0)
+
+    def test_p0_5_independent_and_shared_history_subagents_progress_on_both_profiles(self):
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                ns = self._env(profile, THALAMUS_MAX_QUEUE='8',
+                               THALAMUS_ADMISSION_DEADLINE_SECONDS='3')
+                barrier = threading.Barrier(2)
+                calls = []
+                guard = threading.Lock()
+                outcome = {}
+
+                def concurrent(path, body, details=None):
+                    correlation = details.get('correlation_id')
+                    with guard:
+                        calls.append(correlation)
+                    barrier.wait(2)
+                    return (200, 'application/json', json.dumps({
+                        'id': 'resp_' + correlation,
+                        'output': [{'type': 'message', 'id': 'msg_' + correlation}],
+                        'usage': {'total_tokens': 1},
+                    }).encode())
+
+                ns['mediate_fixed'] = concurrent
+                shared_item = {'type': 'message', 'role': 'assistant',
+                               'content': 'shared history', 'id': 'msg_shared_history'}
+
+                def request(thread_name, correlation, history_item):
+                    payload = json.dumps({'model': DEEPSEEK, 'input': [
+                        history_item,
+                        {'type': 'message', 'role': 'user', 'content': correlation},
+                    ]}).encode()
+                    outcome[correlation] = ns['mediate'](
+                        '/responses', payload, thread_name, correlation,
+                        cancel_check=lambda: False)[0]
+
+                pair_one = [
+                    (f'{profile}-parent-thread', f'{profile}-parent-corr', shared_item),
+                    (f'{profile}-child-thread', f'{profile}-child-corr', shared_item),
+                ]
+                threads = [threading.Thread(target=request, args=item) for item in pair_one]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(3)
+                self.assertEqual(outcome[f'{profile}-parent-corr'], 200)
+                self.assertEqual(outcome[f'{profile}-child-corr'], 200)
+
+                other = {'type': 'message', 'role': 'user', 'content': 'independent'}
+                pair_two = [
+                    (f'{profile}-independent-a', f'{profile}-ind-a-corr', shared_item),
+                    (f'{profile}-independent-b', f'{profile}-ind-b-corr', other),
+                ]
+                threads = [threading.Thread(target=request, args=item) for item in pair_two]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(3)
+                self.assertEqual(outcome[f'{profile}-ind-a-corr'], 200)
+                self.assertEqual(outcome[f'{profile}-ind-b-corr'], 200)
+                self.assertEqual(set(calls), {
+                    f'{profile}-parent-corr', f'{profile}-child-corr',
+                    f'{profile}-ind-a-corr', f'{profile}-ind-b-corr'})
+                snapshot = ns['DRAIN'].snapshot()
+                self.assertEqual(snapshot['active'], 0)
+                self.assertEqual(snapshot['queued'], 0)
+                self.assertEqual(snapshot['max_active'], 2)
+                print(
+                    f'p0_5_concurrency_regression profile={profile} '
+                    f'parent_child=2 independent=2 max_active=2'
+                )
+
+    def test_p0_5_http_disconnect_while_queued_releases_resources(self):
+        import socket
+        ns = self._env('mint', THALAMUS_MAX_QUEUE='4',
+                       THALAMUS_ADMISSION_DEADLINE_SECONDS='5')
+        server = self._start(ns, 'mint')
+        events = [threading.Event() for _ in range(3)]
+        release = threading.Event()
+        calls = []
+        guard = threading.Lock()
+
+        def blocking(path, body, details=None):
+            correlation = details.get('correlation_id')
+            with guard:
+                calls.append(correlation)
+            if correlation.startswith('disconnect-hold-'):
+                events[int(correlation.rsplit('-', 1)[1])].set()
+                release.wait(3)
+            return (200, 'application/json',
+                    b'{"id":"r","output":[],"usage":{"total_tokens":1}}')
+
+        ns['mediate_fixed'] = blocking
+        body = json.dumps({'model': DEEPSEEK, 'input': 'hold'}).encode()
+        holders = []
+        results = []
+        for index in range(3):
+            thread = threading.Thread(target=lambda i=index: results.append(ns['mediate'](
+                '/responses', body, f'disconnect-holder-{i}',
+                f'disconnect-hold-{i}', cancel_check=lambda: False)[0]))
+            thread.start()
+            holders.append(thread)
+        sock = None
+        try:
+            for event in events:
+                self.assertTrue(event.wait(2))
+            payload = json.dumps({'model': DEEPSEEK, 'input': 'disconnect'}).encode()
+            raw = (
+                b'POST /responses HTTP/1.1\r\n'
+                b'Host: 127.0.0.1\r\n'
+                b'Authorization: Bearer test\r\n'
+                b'Content-Type: application/json\r\n'
+                b'X-Correlation-Id: disconnect-wait-corr\r\n'
+                b'x-session-id: disconnect-wait-thread\r\n'
+                + f'Content-Length: {len(payload)}\r\n'.encode()
+                + b'Connection: close\r\n\r\n' + payload
+            )
+            sock = socket.create_connection(('127.0.0.1', server.server_port), timeout=2)
+            sock.sendall(raw)
+            self.assertTrue(self._wait_until(
+                lambda: ns['DRAIN'].snapshot()['capacity_queued'] == 1))
+            with guard:
+                self.assertEqual(calls, [f'disconnect-hold-{i}' for i in range(3)])
+            sock.close()
+            self.assertTrue(self._wait_until(
+                lambda: ns['DRAIN'].snapshot()['capacity_queued'] == 0))
+            with ns['ROUTER'].reserve_scope(
+                    'thread:disconnect-wait-thread', tenant='rbx', timeout=0,
+                    deadline=time.monotonic() + 1, immediate=True) as lock:
+                self.assertTrue(lock)
+            with guard:
+                self.assertEqual(calls, [f'disconnect-hold-{i}' for i in range(3)])
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            release.set()
+            for thread in holders:
+                thread.join(3)
+        self.assertEqual(results, [200, 200, 200])
+        snapshot = ns['DRAIN'].snapshot()
+        self.assertEqual(snapshot['active'], 0)
+        self.assertEqual(snapshot['queued'], 0)
+        self.assertEqual(snapshot['canceled'], 1)
+        with guard:
+            self.assertNotIn('disconnect-wait-corr', calls)

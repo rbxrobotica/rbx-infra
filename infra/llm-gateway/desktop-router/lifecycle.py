@@ -12,13 +12,24 @@ def log_event(event, **fields):
     print('audit_event', json.dumps(payload, sort_keys=True, separators=(',', ':')), flush=True)
 
 
+_REJECTION_META = {
+    'local_service_draining': (503, 'capacity', True, 'draining', False),
+    'local_admission_queue_full': (429, 'capacity', True, 'queue_full', False),
+    'local_admission_tenant_limit': (429, 'capacity', True, 'tenant_limited', False),
+    'local_admission_user_limit': (429, 'capacity', True, 'user_limited', False),
+    'local_admission_deadline_exceeded': (429, 'capacity', True, 'deadline', False),
+    'session_reservation_conflict': (429, 'session_conflict', True, 'reservation_conflict', False),
+    'client_cancelled': (499, 'cancelled', False, 'canceled', True),
+}
+
+
 class AdmissionOutcome:
     __slots__ = ('admitted', 'ticket', 'status', 'reason', 'category', 'retryable',
-                 'retry_after', 'wait_ms', 'canceled')
+                 'retry_after', 'wait_ms', 'canceled', 'phase')
 
     def __init__(self, admitted, *, ticket=None, status=200, reason=None,
                  category=None, retryable=False, retry_after=None, wait_ms=0.0,
-                 canceled=False):
+                 canceled=False, phase='admission'):
         self.admitted = admitted
         self.ticket = ticket
         self.status = status
@@ -28,6 +39,7 @@ class AdmissionOutcome:
         self.retry_after = retry_after
         self.wait_ms = wait_ms
         self.canceled = canceled
+        self.phase = phase
 
     def __bool__(self):
         return self.admitted
@@ -51,21 +63,57 @@ class AdmissionTicket:
 
 
 class _Waiter:
-    __slots__ = ('tenant', 'user', 'path', 'correlation_id')
+    __slots__ = ('tenant', 'user', 'path', 'correlation_id', 'state', 'started')
 
-    def __init__(self, tenant, user, path, correlation_id):
+    def __init__(self, tenant, user, path, correlation_id, state, started):
         self.tenant = tenant
         self.user = user
         self.path = path
         self.correlation_id = correlation_id
+        self.state = state
+        self.started = started
+
+
+class PendingLease:
+    """One request already counted in the bounded pending queue."""
+    __slots__ = ('drain', 'waiter', 'released', 'promoted')
+
+    def __init__(self, drain, waiter):
+        self.drain = drain
+        self.waiter = waiter
+        self.released = False
+        self.promoted = False
+
+    def __bool__(self):
+        return self.waiter is not None and not self.released and not self.promoted
+
+    def release(self):
+        if self.released or self.promoted or self.waiter is None:
+            return
+        self.released = True
+        self.drain._discard_waiter(self.waiter)
+
+
+class PendingRegistration:
+    __slots__ = ('accepted', 'lease', 'outcome')
+
+    def __init__(self, accepted, lease=None, outcome=None):
+        self.accepted = accepted
+        self.lease = lease
+        self.outcome = outcome
+
+    def __bool__(self):
+        return self.accepted
 
 
 class GracefulDrain:
-    """Execution slots plus a bounded, tenant-aware FIFO admission queue.
+    """Execution slots plus a bounded, tenant-aware FIFO pending queue.
 
-    Queue wait is counted against the configurable admission deadline only;
-    provider timeouts begin after admission. A rejected or cancelled queued
-    request never dispatches paid inference.
+    All pending requests, including those waiting for a conversation
+    reservation, occupy pending limits. Only admitted requests consume one of
+    the execution slots. Pending time is bounded by one monotonic admission
+    deadline; provider timeouts begin only after dispatch starts. A rejected or
+    cancelled request never dispatches paid inference.
     """
 
     def __init__(self, capacity, max_queue=32, admission_deadline=30.0,
@@ -90,6 +138,7 @@ class GracefulDrain:
             'tenant_limited': 0,
             'user_limited': 0,
             'deadline': 0,
+            'reservation_conflict': 0,
             'canceled': 0,
             'draining': 0,
             'wait_ms_total': 0.0,
@@ -107,6 +156,8 @@ class GracefulDrain:
             result.update({
                 'active': self.active,
                 'queued': len(self.waiters),
+                'reservation_queued': sum(1 for w in self.waiters if w.state == 'reservation'),
+                'capacity_queued': sum(1 for w in self.waiters if w.state == 'slot'),
                 'capacity': self.capacity,
                 'max_queue': self.max_queue,
                 'tenant_waiting': dict(self.tenant_waiting),
@@ -126,175 +177,312 @@ class GracefulDrain:
             self.stats['max_active'] = max(self.stats['max_active'], self.active)
             return 200
 
-    def acquire(self, tenant='rbx', user='desktop', timeout=None,
-                cancel_check=None, correlation_id=None, path=None):
-        start = self.clock()
-        if timeout is None:
-            timeout = self.admission_deadline
-        timeout = max(0.0, float(timeout))
-        deadline = start + timeout
-        outcome = None
-        waiter = _Waiter(tenant, user, path, correlation_id)
+    def _validate_locked(self, deadline, cancel_check):
+        if not self.ready():
+            return 'local_service_draining'
+        if cancel_check and cancel_check():
+            return 'client_cancelled'
+        if deadline is not None and self.clock() >= deadline:
+            return 'local_admission_deadline_exceeded'
+        return None
+
+    @staticmethod
+    def _user_key(tenant, user):
+        return (tenant, user)
+
+    def _limits_locked(self, tenant, user):
+        if len(self.waiters) >= self.max_queue:
+            return 'local_admission_queue_full'
+        if self.user_waiting[self._user_key(tenant, user)] >= self.max_per_user:
+            return 'local_admission_user_limit'
+        if self.tenant_waiting[tenant] >= self.max_per_tenant:
+            return 'local_admission_tenant_limit'
+        return None
+
+    def _record_failure_locked(self, reason, wait_ms, phase='admission'):
+        status, category, retryable, counter, canceled = _REJECTION_META[reason]
+        self.stats[counter] += 1
+        return AdmissionOutcome(
+            False, status=status, reason=reason, category=category,
+            retryable=retryable, wait_ms=max(0.0, wait_ms), canceled=canceled,
+            phase=phase,
+        )
+
+    def _append_locked(self, waiter):
+        self.waiters.append(waiter)
+        self.tenant_waiting[waiter.tenant] += 1
+        self.user_waiting[self._user_key(waiter.tenant, waiter.user)] += 1
+        self.stats['queued'] += 1
+        self.stats['max_queued'] = max(self.stats['max_queued'], len(self.waiters))
+        return len(self.waiters)
+
+    def _remove_locked(self, waiter):
+        try:
+            self.waiters.remove(waiter)
+        except ValueError:
+            return False
+        self.tenant_waiting[waiter.tenant] -= 1
+        if self.tenant_waiting[waiter.tenant] <= 0:
+            self.tenant_waiting.pop(waiter.tenant, None)
+        user_key = self._user_key(waiter.tenant, waiter.user)
+        self.user_waiting[user_key] -= 1
+        if self.user_waiting[user_key] <= 0:
+            self.user_waiting.pop(user_key, None)
+        return True
+
+    def _first_slot_locked(self):
+        for waiter in self.waiters:
+            if waiter.state == 'slot':
+                return waiter
+        return None
+
+    def _promote_locked(self, waiter):
+        self._remove_locked(waiter)
+        self.active += 1
+        self.stats['admitted'] += 1
+        self.stats['max_active'] = max(self.stats['max_active'], self.active)
+        wait_ms = max(0.0, (self.clock() - waiter.started) * 1000)
+        self.stats['wait_ms_total'] += wait_ms
+        self.stats['wait_ms_max'] = max(self.stats['wait_ms_max'], wait_ms)
+        ticket = AdmissionTicket(self, waiter.tenant, waiter.user,
+                                 waiter.correlation_id, wait_ms)
+        return AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms, phase='admission')
+
+    def _log_admitted(self, outcome, tenant, user, path, correlation_id, phase, immediate):
         with self.condition:
-            if not self.ready():
-                self.stats['draining'] += 1
-                outcome = AdmissionOutcome(
-                    False, status=503, reason='local_service_draining',
-                    category='capacity', retryable=True,
-                )
-                depth = len(self.waiters)
-            elif self.active < self.capacity and not self.waiters:
-                self.active += 1
-                self.stats['admitted'] += 1
-                self.stats['max_active'] = max(self.stats['max_active'], self.active)
-                wait_ms = max(0.0, (self.clock() - start) * 1000)
-                ticket = AdmissionTicket(self, tenant, user, correlation_id, wait_ms)
-                outcome = AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms)
-                depth = 0
-            elif timeout <= 0:
-                self.stats['deadline'] += 1
-                outcome = AdmissionOutcome(
-                    False, status=429, reason='local_admission_deadline_exceeded',
-                    category='capacity', retryable=True,
-                )
-                depth = len(self.waiters)
-            elif len(self.waiters) >= self.max_queue:
-                self.stats['queue_full'] += 1
-                outcome = AdmissionOutcome(
-                    False, status=429, reason='local_admission_queue_full',
-                    category='capacity', retryable=True,
-                )
-                depth = len(self.waiters)
-            elif self.user_waiting[user] >= self.max_per_user:
-                self.stats['user_limited'] += 1
-                outcome = AdmissionOutcome(
-                    False, status=429, reason='local_admission_user_limit',
-                    category='capacity', retryable=True,
-                )
-                depth = len(self.waiters)
-            elif self.tenant_waiting[tenant] >= self.max_per_tenant:
-                self.stats['tenant_limited'] += 1
-                outcome = AdmissionOutcome(
-                    False, status=429, reason='local_admission_tenant_limit',
-                    category='capacity', retryable=True,
-                )
-                depth = len(self.waiters)
-            else:
-                self.waiters.append(waiter)
-                self.tenant_waiting[tenant] += 1
-                self.user_waiting[user] += 1
-                self.stats['queued'] += 1
-                depth = len(self.waiters)
-                self.stats['max_queued'] = max(self.stats['max_queued'], depth)
-        if outcome is not None:
-            if outcome.admitted:
-                log_event(
-                    'admission_admitted', correlation_id=correlation_id,
-                    tenant=tenant, user=user, path=path,
-                    queue_wait_ms=0, active=self.active, queue_depth=depth,
-                    immediate=True,
-                )
-            else:
-                log_event(
-                    'admission_rejected', correlation_id=correlation_id, tenant=tenant,
-                    user=user, path=path, reason=outcome.reason, source='local',
-                    phase='admission', status=outcome.status,
-                    retryable=outcome.retryable, retry_after=outcome.retry_after,
-                    dispatch_occurred=False, queue_depth=depth, wait_ms=0,
-                )
-            return outcome
+            active = self.active
+            depth = len(self.waiters)
+        log_event(
+            'admission_admitted', correlation_id=correlation_id, tenant=tenant,
+            user=user, path=path, phase=phase,
+            queue_wait_ms=round(outcome.wait_ms, 3), active=active,
+            queue_depth=depth, immediate=immediate,
+        )
+
+    def _log_rejected(self, outcome, tenant, user, path, correlation_id, phase=None):
+        with self.condition:
+            depth = len(self.waiters)
+        log_event(
+            'admission_rejected', correlation_id=correlation_id, tenant=tenant,
+            user=user, path=path, phase=phase or outcome.phase, reason=outcome.reason,
+            source='local', category=outcome.category, status=outcome.status,
+            retryable=outcome.retryable, retry_after=outcome.retry_after,
+            dispatch_occurred=False, queue_depth=depth,
+            wait_ms=round(outcome.wait_ms, 3),
+        )
+
+    def _log_queued(self, tenant, user, path, correlation_id, state, phase):
+        with self.condition:
+            active = self.active
+            depth = len(self.waiters)
         log_event(
             'admission_queued', correlation_id=correlation_id, tenant=tenant,
-            user=user, path=path, queue_depth=depth, active=self.active,
+            user=user, path=path, phase=phase, state=state,
+            queue_depth=depth, active=active,
         )
+
+    def precheck(self, tenant, user, *, deadline, cancel_check=None,
+                 correlation_id=None, path=None, phase='reservation', started=None):
+        """Validate admission before granting a conversation reservation."""
+        start = self.clock() if started is None else started
+        with self.condition:
+            reason = self._validate_locked(deadline, cancel_check)
+            if reason is None:
+                return None
+            wait_ms = max(0.0, (self.clock() - start) * 1000)
+            outcome = self._record_failure_locked(reason, wait_ms, phase=phase)
+        self._log_rejected(outcome, tenant, user, path, correlation_id, phase=phase)
+        return outcome
+
+    def reject(self, tenant, user, reason, *, correlation_id=None, path=None,
+               phase='reservation', started=None):
+        """Record a failure detected before or while claiming a reservation."""
+        with self.condition:
+            start = self.clock() if started is None else started
+            wait_ms = max(0.0, (self.clock() - start) * 1000)
+            outcome = self._record_failure_locked(reason, wait_ms, phase=phase)
+        self._log_rejected(outcome, tenant, user, path, correlation_id, phase=phase)
+        return outcome
+
+    def register_pending(self, tenant='rbx', user='desktop', *, deadline=None,
+                         cancel_check=None, correlation_id=None, path=None,
+                         state='reservation', phase='reservation', started=None):
+        """Reserve one bounded pending position (conversation or capacity wait)."""
+        start = self.clock() if started is None else started
+        if deadline is None:
+            deadline = start + self.admission_deadline
+        with self.condition:
+            reason = self._validate_locked(deadline, cancel_check) or self._limits_locked(tenant, user)
+            if reason is not None:
+                wait_ms = max(0.0, (self.clock() - start) * 1000)
+                outcome = self._record_failure_locked(reason, wait_ms, phase=phase)
+                rejection = outcome
+                registration = PendingRegistration(False, outcome=outcome)
+            else:
+                waiter = _Waiter(tenant, user, path, correlation_id, state, start)
+                self._append_locked(waiter)
+                registration = PendingRegistration(True, lease=PendingLease(self, waiter))
+                rejection = None
+        if rejection is not None:
+            self._log_rejected(rejection, tenant, user, path, correlation_id, phase=phase)
+        else:
+            self._log_queued(tenant, user, path, correlation_id, state, phase)
+        return registration
+
+    def mark_ready(self, lease):
+        """Transition a conversation waiter to the execution-slot queue."""
+        with self.condition:
+            waiter = lease.waiter
+            if waiter is None or lease.released or lease.promoted or waiter not in self.waiters:
+                return False
+            waiter.state = 'slot'
+            self.condition.notify_all()
+            return True
+
+    def _discard_waiter(self, waiter):
+        with self.condition:
+            if self._remove_locked(waiter):
+                self.condition.notify_all()
+
+    def _wait_waiter(self, waiter, deadline, cancel_check, phase='admission'):
         with self.condition:
             try:
                 while True:
-                    if not self.ready():
-                        self._remove_waiter(waiter)
-                        self.stats['draining'] += 1
-                        wait_ms = max(0.0, (self.clock() - start) * 1000)
-                        outcome = AdmissionOutcome(
-                            False, status=503, reason='local_service_draining',
-                            category='capacity', retryable=True,
-                            wait_ms=wait_ms,
-                        )
+                    reason = self._validate_locked(deadline, cancel_check)
+                    if reason is not None:
+                        removed = self._remove_locked(waiter)
+                        wait_ms = max(0.0, (self.clock() - waiter.started) * 1000)
+                        outcome = self._record_failure_locked(reason, wait_ms, phase=phase)
+                        if removed:
+                            self.condition.notify_all()
                         break
-                    if cancel_check and cancel_check():
-                        self._remove_waiter(waiter)
-                        self.stats['canceled'] += 1
-                        wait_ms = max(0.0, (self.clock() - start) * 1000)
-                        outcome = AdmissionOutcome(
-                            False, status=499, reason='client_cancelled',
-                            category='cancelled', retryable=False,
-                            wait_ms=wait_ms, canceled=True,
-                        )
-                        break
-                    if self.waiters and self.waiters[0] is waiter and self.active < self.capacity:
-                        self.waiters.popleft()
-                        self.tenant_waiting[tenant] -= 1
-                        if self.tenant_waiting[tenant] <= 0:
-                            self.tenant_waiting.pop(tenant, None)
-                        self.user_waiting[user] -= 1
-                        if self.user_waiting[user] <= 0:
-                            self.user_waiting.pop(user, None)
-                        self.active += 1
-                        self.stats['admitted'] += 1
-                        self.stats['max_active'] = max(self.stats['max_active'], self.active)
-                        wait_ms = max(0.0, (self.clock() - start) * 1000)
-                        self.stats['wait_ms_total'] += wait_ms
-                        self.stats['wait_ms_max'] = max(self.stats['wait_ms_max'], wait_ms)
-                        ticket = AdmissionTicket(self, tenant, user, correlation_id, wait_ms)
-                        outcome = AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms)
+                    if (waiter.state == 'slot' and self._first_slot_locked() is waiter
+                            and self.active < self.capacity):
+                        outcome = self._promote_locked(waiter)
                         self.condition.notify_all()
                         break
                     remaining = deadline - self.clock()
                     if remaining <= 0:
-                        self._remove_waiter(waiter)
-                        self.stats['deadline'] += 1
-                        wait_ms = max(0.0, (self.clock() - start) * 1000)
-                        outcome = AdmissionOutcome(
-                            False, status=429, reason='local_admission_deadline_exceeded',
-                            category='capacity', retryable=True,
-                            wait_ms=wait_ms,
-                        )
+                        self._remove_locked(waiter)
+                        wait_ms = max(0.0, (self.clock() - waiter.started) * 1000)
+                        outcome = self._record_failure_locked(
+                            'local_admission_deadline_exceeded', wait_ms, phase=phase)
+                        self.condition.notify_all()
                         break
-                    self.condition.wait(min(remaining, 0.05 if cancel_check else remaining))
+                    timeout = min(remaining, 0.05) if cancel_check else remaining
+                    self.condition.wait(max(0.0, timeout))
             except BaseException:
-                if waiter in self.waiters:
-                    self._remove_waiter(waiter)
+                if self._remove_locked(waiter):
+                    self.condition.notify_all()
                 raise
-            depth = len(self.waiters)
+        tenant, user = waiter.tenant, waiter.user
+        path, correlation_id = waiter.path, waiter.correlation_id
+        outcome.phase = phase
+        if outcome.admitted:
+            self._log_admitted(outcome, tenant, user, path, correlation_id, phase, False)
+        else:
+            self._log_rejected(outcome, tenant, user, path, correlation_id, phase=phase)
+        return outcome
+
+    def wait_pending(self, lease, *, deadline=None, cancel_check=None):
+        """Wait for execution capacity using an existing pending position."""
+        with self.condition:
+            waiter = lease.waiter
+            if waiter is None or lease.released or lease.promoted or waiter not in self.waiters:
+                outcome = self._record_failure_locked('client_cancelled', 0.0, phase='admission')
+                lease.released = True
+                return outcome
+            waiter.state = 'slot'
+            self.condition.notify_all()
+        if deadline is None:
+            deadline = waiter.started + self.admission_deadline
+        outcome = self._wait_waiter(waiter, deadline, cancel_check, phase='admission')
+        if outcome.admitted:
+            lease.promoted = True
+        else:
+            lease.released = True
+        return outcome
+
+    def drop_pending(self, lease, reason, phase='reservation'):
+        """Remove a pending waiter after a reservation/deadline/cancel outcome."""
+        with self.condition:
+            waiter = lease.waiter
+            if waiter is None or lease.released or lease.promoted:
+                outcome = self._record_failure_locked(reason, 0.0, phase=phase)
+                lease.released = True
+                return outcome
+            self._remove_locked(waiter)
+            wait_ms = max(0.0, (self.clock() - waiter.started) * 1000)
+            outcome = self._record_failure_locked(reason, wait_ms, phase=phase)
+            lease.released = True
+            self.condition.notify_all()
+        self._log_rejected(outcome, waiter.tenant, waiter.user, waiter.path,
+                           waiter.correlation_id, phase=phase)
+        return outcome
+
+    def try_admit(self, tenant='rbx', user='desktop', *, deadline=None,
+                  cancel_check=None, correlation_id=None, path=None, started=None):
+        """Try immediate execution admission without queueing.
+
+        Returns None when waiting for capacity/a slot is required; otherwise
+        returns an admitted or rejected AdmissionOutcome. The explicit deadline
+        remains authoritative, so timeout=0 / an expired deadline cannot admit.
+        """
+        now = self.clock()
+        start = now if started is None else started
+        if deadline is None:
+            deadline = start + self.admission_deadline
+        with self.condition:
+            reason = self._validate_locked(deadline, cancel_check)
+            if reason is not None:
+                wait_ms = max(0.0, (self.clock() - start) * 1000)
+                outcome = self._record_failure_locked(reason, wait_ms, phase='admission')
+                depth = len(self.waiters)
+            elif self.active < self.capacity and self._first_slot_locked() is None:
+                wait_ms = max(0.0, (self.clock() - start) * 1000)
+                self.active += 1
+                self.stats['admitted'] += 1
+                self.stats['max_active'] = max(self.stats['max_active'], self.active)
+                ticket = AdmissionTicket(self, tenant, user, correlation_id, wait_ms)
+                outcome = AdmissionOutcome(True, ticket=ticket, wait_ms=wait_ms,
+                                           phase='admission')
+                depth = len(self.waiters)
+            else:
+                return None
         if outcome.admitted:
             log_event(
                 'admission_admitted', correlation_id=correlation_id,
-                tenant=tenant, user=user, path=path,
+                tenant=tenant, user=user, path=path, phase='admission',
                 queue_wait_ms=round(outcome.wait_ms, 3), active=self.active,
-                queue_depth=depth, immediate=False,
+                queue_depth=depth, immediate=True,
             )
         else:
-            log_event(
-                'admission_rejected', correlation_id=correlation_id, tenant=tenant,
-                user=user, path=path, reason=outcome.reason, source='local',
-                phase='admission', status=outcome.status,
-                retryable=outcome.retryable, retry_after=outcome.retry_after,
-                dispatch_occurred=False, queue_depth=depth,
-                wait_ms=round(outcome.wait_ms, 3),
-            )
+            self._log_rejected(outcome, tenant, user, path, correlation_id, phase='admission')
         return outcome
 
-    def _remove_waiter(self, waiter):
-        try:
-            self.waiters.remove(waiter)
-        except ValueError:
-            return
-        self.tenant_waiting[waiter.tenant] -= 1
-        if self.tenant_waiting[waiter.tenant] <= 0:
-            self.tenant_waiting.pop(waiter.tenant, None)
-        self.user_waiting[waiter.user] -= 1
-        if self.user_waiting[waiter.user] <= 0:
-            self.user_waiting.pop(waiter.user, None)
-        self.condition.notify_all()
+    def acquire(self, tenant='rbx', user='desktop', timeout=None,
+                cancel_check=None, correlation_id=None, path=None,
+                deadline=None, started=None):
+        now = self.clock()
+        start = now if started is None else started
+        if deadline is None:
+            seconds = self.admission_deadline if timeout is None else timeout
+            deadline = start + max(0.0, float(seconds))
+        outcome = self.try_admit(tenant, user, deadline=deadline,
+                                 cancel_check=cancel_check,
+                                 correlation_id=correlation_id, path=path,
+                                 started=start)
+        if outcome is not None:
+            return outcome
+        registration = self.register_pending(
+            tenant, user, deadline=deadline, cancel_check=cancel_check,
+            correlation_id=correlation_id, path=path, state='slot',
+            phase='admission', started=start,
+        )
+        if not registration:
+            return registration.outcome
+        return self.wait_pending(registration.lease, deadline=deadline,
+                                 cancel_check=cancel_check)
 
     def release(self, ticket=None):
         with self.condition:
