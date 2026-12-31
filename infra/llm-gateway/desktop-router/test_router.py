@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 from router import (AUTO, DEEPSEEK, LUNA, MISTRAL, CIRCUIT_OPEN, UNKNOWN_OUTCOME,
                     CircuitBreaker, GatewayDenied, ProviderResponse, RouteState,
-                    classify, policy_denied, route_request, semantic_classify)
+                    classify, cost_observation, policy_denied, route_request,
+                    semantic_classify)
 from render import render
 
 
@@ -56,6 +57,23 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(seen,[DEEPSEEK])
         with self.assertRaises(PermissionError):
             route_request({'model':AUTO,'previous_response_id':'foreign'}, None, {DEEPSEEK,LUNA}, RouteState(), limited)
+
+    def test_mistral_usage_uses_official_tariff_snapshot(self):
+        data = json.dumps({
+            'choices': [{'message': {'content': 'bounded'}}],
+            'usage': {
+                'prompt_tokens': 1000000,
+                'completion_tokens': 100000,
+                'prompt_tokens_details': {'cached_tokens': 200000},
+            },
+        }).encode()
+        observed = cost_observation(data, 'application/json', MISTRAL)
+        self.assertEqual(observed['input_tokens'], 1000000)
+        self.assertEqual(observed['cached_input_tokens'], 200000)
+        self.assertEqual(observed['output_tokens'], 100000)
+        self.assertEqual(observed['cost_basis'], 'mistral-standard-2026-12-31')
+        self.assertEqual(observed['monitored_cost_micros'], 116500)
+        self.assertEqual(observed['monitored_cost_tariff'], 'mistral-standard-2026-12-31')
 
     def test_automatic_effort_for_complex_tasks(self):
         from router import normalized

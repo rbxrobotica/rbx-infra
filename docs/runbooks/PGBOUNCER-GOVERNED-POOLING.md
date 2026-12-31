@@ -38,11 +38,57 @@ servidor nunca ultrapassam o menor dos limites: `max_db_connections`, role
   `reserve_pool_size=5`, `reserve_pool_timeout=1`, `max_db_connections=25`,
   `server_idle_timeout=60`, `server_lifetime=3600`, `query_wait_timeout=5`,
   `client_idle_timeout=0` (não derrubar pools desktop ociosos),
-  `tcp_keepalives_idle=60/interval=10/count=3` (detecta clientes órfãos).
+  `tcp_keepalives_idle=60/interval=10/count=3` (detecta clientes órfãos),
+  `max_prepared_statements=200`. O role exige PgBouncer >= 1.21 antes de
+  escrever a configuração; versões anteriores não rastreiam prepared
+  statements nomeados em transaction pooling.
 - `pool_mode=transaction` exige que os clientes não usem estado de sessão,
-  advisory locks de sessão ou prepared statements entre transações; o
+  advisory locks de sessão ou prepared statements SQL que cruzem transações; o
   `thalamus-server` usa transações SQL curtas (migrações continuam diretas em
   `:5432` com `thalamus_migrator`).
+
+### 2.1 Compatibilidade verificada com o Thalamus (código atual)
+
+Revisão do `thalamus-postgres-adapter` (crate `postgres 0.19` /
+`tokio-postgres 0.7.18` / `r2d2_postgres 0.18`) antes do canário:
+
+- **Transações e locks:** todo acesso de runtime usa transações explícitas
+  (`conn.transaction()`), com `SELECT ... FOR UPDATE` dentro da transação e
+  `commit`/`rollback` antes de devolver a conexão ao pool; não há
+  `PREPARE`/`EXECUTE` SQL, `LISTEN`, advisory locks, troca de role ou `SET`
+  persistente. As poucas chamadas `execute`/`query` fora de `tx` são
+  statements únicos em autocommit. Isso é compatível com transaction pooling.
+- **Prepared statements:** os métodos `query`/`execute` com `&str` do
+  `tokio-postgres` enviam `Parse` nomeado (`sN`), executam e fecham (`Close`)
+  no drop do `Statement`; não há cache de statements entre operações. O
+  PgBouncer >= 1.21 com `max_prepared_statements=200` rastreia e reescreve
+  esses statements entre conexões de servidor, mantendo o conjunto fixo de
+  queries do adapter abaixo do LRU. Sem esse parâmetro, o modo transação
+  rejeita prepared statements nomeados.
+- **SCRAM e `NoTls`:** `tokio-postgres` suporta SCRAM-SHA-256 sem TLS. O
+  `auth_type=scram-sha-256` com senha em texto claro no `userlist.txt` (0600)
+  é suportado pelo PgBouncer e permite autenticar tanto o cliente quanto o
+  backend PostgreSQL em SCRAM; o usuário admin `pgbouncer` segue a mesma
+  regra. O tráfego app→PgBouncer→PostgreSQL continua **sem TLS** (`NoTls`);
+  SCRAM protege a senha, não os dados em trânsito. TLS mútuo/`sslmode=require`
+  é um gate separado antes de expor o pooler fora da rede k3s/UFW.
+- **Recuperação após restart/failover do pooler:** o pool r2d2 usa
+  `test_on_check_out(true)` (explícito no adapter) e o manager valida cada
+  conexão com `simple_query("")`; sockets mortos são descartados e substituídos
+  com `connection_timeout=5s`. `probe()`/`/readyz` usa o mesmo caminho. Um
+  restart do PgBouncer pode falhar a primeira tentativa de um pool que ainda
+  não detectou o EOF, mas a validação no checkout evita reutilizar a conexão
+  morta; não há retry de inferência implícito nesse caminho.
+- **Migrações/DDL:** continuam diretas em `:5432` com `thalamus_migrator`,
+  fora do PgBouncer. Após migração que altere tipos/colunas, executar
+  `RECONNECT thalamus` no console admin do PgBouncer (ou reiniciar o pooler
+  em janela) antes do canário, para evitar `cached plan must not change
+  result type` em statements preparados no backend.
+- **Risco residual:** a conexão do adapter é síncrona e roda em thread
+  `off_runtime`; sob saturação do pooler, `query_wait_timeout=5` pode
+  transformar espera em erro de operação. O canário deve medir
+  `clients_waiting`, `maxwait` e erros de checkout antes de expandir para os
+  demais bancos.
 
 ## 3. Expansão futura por serviço (após medição de pico de 7 dias)
 

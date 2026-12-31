@@ -32,6 +32,11 @@ pgbouncer_tcp_keepalives_idle: 60
 pgbouncer_tcp_keepalives_interval: 10
 pgbouncer_tcp_keepalives_count: 3
 pgbouncer_ignore_startup_parameters: extra_float_digits
+# Thalamus uses tokio-postgres query/execute with raw SQL: it prepares named
+# protocol statements (sN) per call and closes them. PgBouncer >= 1.21 tracks
+# and rewrites these statements in transaction pooling; keep the LRU cache
+# large enough for the small fixed query set of the adapter.
+pgbouncer_max_prepared_statements: 200
 
 pgbouncer_databases:
   - name: thalamus

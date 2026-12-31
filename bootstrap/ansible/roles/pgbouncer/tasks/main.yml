@@ -7,6 +7,17 @@
     state: present
     update_cache: true
 
+- name: Read PgBouncer version
+  shell: pgbouncer --version 2>&1
+  register: pgbouncer_version
+  changed_when: false
+
+- name: Require protocol-level prepared-statement tracking support
+  assert:
+    that:
+      - "pgbouncer_version.stdout.split()[1] is version('1.21.0', '>=')"
+    fail_msg: "PgBouncer >= 1.21 is required for transaction-pooling prepared-statement tracking (Thalamus tokio-postgres)."
+
 - name: Ensure PgBouncer config/log directories exist
   file:
     path: "{{ item.path }}"

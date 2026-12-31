@@ -416,13 +416,22 @@ class RequestLedgerTests(unittest.TestCase):
         self.assertEqual(accepted['reserved_micros'], estimate)
         self.assertEqual(reservation['reserved_micros'], estimate)
 
-        # An unpriced classifier cannot pass a hard cap.
+        # An unpriced model cannot pass a hard cap.
         unpriced = self.admit(first_ledger, key='request-0003', text='third')
         with self.assertRaises(LedgerDenied) as caught:
             first_ledger.reserve_attempt(
-                unpriced.request_id, unpriced.owner, 'rbx', 'attempt-3', 'mistral-5-nano',
-                json.dumps({'model': 'mistral-5-nano', 'messages': []}).encode(), 'r3')
+                unpriced.request_id, unpriced.owner, 'rbx', 'attempt-3', 'unpriced-model',
+                json.dumps({'model': 'unpriced-model', 'messages': []}).encode(), 'r3')
         self.assertEqual(caught.exception.reason_code, 'exposure_pricing_unavailable')
+
+    def test_mistral_official_tariff_is_priced_but_not_billing(self):
+        estimate = estimate_exposure(
+            'mistral-5-nano',
+            json.dumps({'model': 'mistral-5-nano', 'messages': []}).encode())
+        self.assertEqual(estimate['pricing_basis'], 'mistral-standard-2026-12-31')
+        self.assertIsNotNone(estimate['reserved_micros'])
+        self.assertGreater(estimate['reserved_micros'], 0)
+        self.assertEqual(estimate['currency'], 'USD')
 
     def test_concurrent_reservations_cannot_overcommit_cap(self):
         sample = body()

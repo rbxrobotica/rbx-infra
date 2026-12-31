@@ -31,12 +31,19 @@ ACTIVE_ATTEMPT_STATES = frozenset(('reserved', 'dispatched'))
 UNSETTLED_EXPOSURE_STATES = frozenset(('reserved', 'unknown'))
 DEFAULT_LEASE_SECONDS = 600.0
 DEFAULT_RESPONSE_RETENTION_SECONDS = 900.0
-PRICE_BOOK_VERSION = 'thalamus-conservative-2026-12-30-v1'
+PRICE_BOOK_VERSION = 'thalamus-conservative-2026-12-31-v2'
 TARIFFS = {
     # rates are micros per million tokens: input, cached_input, cache_write, output
     'deepseek-flash': ((300000, 6000, 300000, 1200000), 32768, 'deepseek-peak-ceiling-2026-12-29'),
     'gpt-6-luna': (
         (250000, 20000, 250000, 750000), 32768, 'openai-long-context-ceiling-2026-12-29'),
+    # Official Mistral standard global pricing fetched 2026-12-31:
+    # https://docs.mistral.ai/inference/pricing ($0.105 input, $0.0125 cached
+    # input, $0.30 output per million tokens). No cache-write rate is
+    # published, so cache writes are conservatively charged at the input rate.
+    # Regional (EU) inference is +10% and needs a separate tariff snapshot.
+    'mistral-5-nano': (
+        (105000, 12500, 105000, 300000), 32768, 'mistral-standard-2026-12-31'),
 }
 OUTPUT_TOKEN_DEFAULT = 32768
 

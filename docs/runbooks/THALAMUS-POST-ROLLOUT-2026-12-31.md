@@ -35,32 +35,78 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
 - Conclusão: sessões Codex antigas, subagente, compaction e o fluxo
   pós-rollout funcionam pelo Mint sem duplicação/desconexão observada.
 
-### OpenCode (achado de governança)
+### Por que as chamadas Codex pós-rollout foram 100% GPT-6 Luna
 
-- O OpenCode local (2.6.7) está configurado com **providers diretos**
-  (`api.deepseek.com`, `api.openai.com`, `api.mistral.ai`) em
-  `~/.config/opencode/opencode.json`; não há `rbx-bridge` em execução apontando
-  o OpenCode para o Thalamus/Mint. Portanto as sessões OpenCode reais atuais
-  **não passam pelo Thalamus** (bypass do ADR-0502) e o gasto direto não entra
-  no `run_ledger`/monitoramento do Thalamus.
-- Sessões reais: **7** em `opencode.db` — 1 sessão longa ativa
-  (`ses_d36c0262...`, 2026-12-30 23:18 → 2026-12-31 22:21 UTC, modelo
-  `deepseek/deepseek-flash` direto, custo registrado pelo cliente
-  **USD 1.003467276**; 2.764.341 input, 589.500 output, 242.246.144 cache
-  read; **14** mensagens de compaction, **1.593** partes de tool, **1.029**
-  mensagens assistant, `outcome=succeeded`; 1 troca de modelo
-  `provider.free-limit`/429 no provedor gratuito antes de migrar para o
-  DeepSeek pago). Sessões antigas: 5 smoke/checks em `/tmp` com DeepSeek,
-  Luna e Mistral (1 falha Mistral sem tokens; demais sucesso).
-- Compaction e tool loops do OpenCode funcionaram no cliente, mas não há
-  validação live do caminho OpenCode → `rbx-agent-bridge` → Thalamus; o
-  contrato 2.6.7 já capturado em `rbx-agent-bridge` cobre compaction/streaming
-  apenas contra mock local.
-- Ação necessária (autorização local/operacional): ativar o bridge/rota
-  OpenCode para o gateway (ou configurar o provider `thalamus` no OpenCode),
-  preservando a sessão atual; executar um teste sintético mínimo via bridge e
-  comparar logs/ledger. Não alterar a sessão em curso sem janela combinada.
-- Sessões OpenCode não possuem subagentes (`parent_id` nulo em todas as 7).
+- O ledger do Mint tem **42** tentativas pós-rollout (todas
+  `codex_turn_metadata`, `gpt-6-luna`, provider status `200`, liquidadas, sem
+  fallback/replay); as 26 observadas no recorte inicial eram a mesma sequência
+  contínua entre 20:35:52 e 22:09:54 UTC de 2026-12-31.
+- Todas as 42 chamadas vieram de **uma única thread ativa**
+  `01a2c6ae-ee7e-7c30-8a58-7473f1e8ace2` (provider `thalamus-auto`, título
+  "visani enviou novas mensagens"). No SQLite de afinidade do PVC havia um pin
+  legado de `gpt-6-luna` para `thread:01a2c6ae...`, migrado para a chave
+  tenant-scoped no primeiro acesso pós-rollout; o banco tem 2.240 pins
+  (1.248 Luna / 992 DeepSeek).
+- `router.py:plan` aplica **precedência de afinidade**: se há pin, retorna o
+  modelo fixado e **não executa classificador nem considera DeepSeek**. O pin
+  é gravado por `thread`, `previous_response_id` e IDs de itens/respostas, para
+  preservar continuidade de contexto. As 42 chamadas não mostram ausência de
+  chave DeepSeek (as chaves DeepSeek/OpenAI/Mistral estão montadas no Mint) nem
+  política de custo escolhendo Luna por requisição; a causa estrutural é o pin
+  de thread, não uma classificação recente repetida.
+- O evento exato que criou o pin original não pode ser reconstruído dos logs
+  antigos porque o bridge anterior não registrava `route_class` /
+  `classifier_source` por tentativa; o código anterior também preferia Luna
+  para classificação `bounded` e fixava o resultado. Para tornar isso
+  auditável sem alterar o roteamento, foi adicionado `audit_event` seguro
+  `route_selected` com `route_id`, `route_class`, `classifier_source`,
+  `candidate_models` e `selected_model` (sem prompt/headers/conteúdo).
+- **Decisão:** preservar afinidade por continuidade; não migrar threads
+  pinadas silenciosamente. A adequação DeepSeek vs Luna (qualidade/custo) será
+  medida na campanha Verentir; threads novas podem ser usadas para comparar
+  rotas sem quebrar a thread ativa. Qualquer política futura de rebalanceamento
+  precisa de rebind governado/auditado e avaliação, nunca fallback automático.
+
+### OpenCode: caminho direto + Thalamus Auto (dual-path)
+
+- O OpenCode local (2.6.7) mantém seus **providers diretos**
+  (`api.deepseek.com`, `api.openai.com`, `api.mistral.ai`) e credenciais no
+  credential store do OpenCode; não há `rbx-bridge` apontando o OpenCode para o
+  Thalamus. O uso direto permanece explicitamente **não governado** (bypass do
+  ADR-0502 para produtos/produção), preservado como caminho independente de
+  desenvolvimento/manutenção/recuperação conforme ADR-0504.
+- Foi adicionado no `~/.config/opencode/opencode.json` (com backup) o provider
+  adicional `thalamus` / modelo `thalamus/thalamus-auto`, runtime
+  OpenAI-compatible Responses (`POST /responses`), `baseURL`
+  `http://127.0.0.1:18192` (Mint loopback) e token lido via
+  `{file:~/.config/rbx-thalamus-desktop/client.token}` (0600), sem segredo
+  inline. O `model` padrão continua o DeepSeek direto; a seleção de
+  `thalamus/thalamus-auto` é explícita e não há fallback automático para
+  provider direto. O launcher governado-only do `rbx-agent-bridge` não foi
+  alterado.
+- Validação local sem gasto: `opencode-cli models` lista os providers diretos e
+  `thalamus/thalamus-auto`; teste isolado com mock HTTP confirmou que o
+  OpenCode 2.6.7 resolve `{file:...}` e envia `POST /responses` com Bearer token
+  do arquivo, sem chamada real a provedor/Mint e sem logar segredo. Nenhuma
+  inferência paga nova foi executada.
+- Sessões reais: **7** em `opencode.db`, sem subagentes (`parent_id` nulo em
+  todas). Snapshot de exportação FinOps de 2026-12-31:
+  `client_reported_cost_total_micros = 1.323.545` (USD 1,323545 reportado pelo
+  cliente, não fatura), dominado pela sessão longa `ses_d36c0262...`
+  (`deepseek/deepseek-flash`, `outcome=succeeded`, **USD 1,320012** reportados;
+  3.120.819 input, 675.681 output, 783.165 reasoning, 294.834.944 cache read;
+  **14** compactions, **1.593** tool parts e **1.029** assistant messages no
+  histórico anterior; 1 troca de modelo `provider.free-limit`/429 antes do
+  DeepSeek pago). O total pode crescer enquanto a sessão ativa continuar em uso.
+- O export read-only `scripts/export-opencode-client-cost.py` emite
+  `client_reported_cost_micros` e `observed_usage` separados de
+  `monitored_cost`, `billed_cost`, `reconciled_cost` e `billing_variance`
+  (todos `null`); `reconciliation_status=unreconciled`. Documento e limites em
+  `docs/runbooks/OPENCODE-DIRECT-FINOPS.md`; teste unitário adicionado ao CI.
+- Ação pendente (autorização separada): validar uma chamada sintética mínima
+  pelo caminho governado real e, se desejado, provisionar credencial/perfil
+  dedicado do OpenCode no lugar do token desktop compartilhado; preservar a
+  sessão ativa.
 
 ## 2. Saturação do Tiger, kubelet/etcd e capacidade N-1
 
@@ -91,28 +137,59 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
 - O `bengal` está ocioso (4 CPU/8 GiB) mas é o piloto Ubuntu 26.04 taintado;
   `jaguar` tem folga (8 CPU/24 GiB) mas deve permanecer dedicado ao PostgreSQL
   e analytics. A capacidade física existe, porém está isolada por taint.
+- **Decisão sobre `bengal` (ADR-0010 lido integralmente):** manter o taint
+  `rbx.io/os-pilot=ubuntu-2604:NoSchedule` e **não contar `bengal` no pool
+  N-1 de produção/HA**. O ADR-0010 o declara piloto deliberado de Ubuntu 26.04
+  com rollback por reinstalação; por isso workloads só entram por toleration,
+  começando por canários stateless, e PVCs `local-path`/dados não podem ficar
+  presos nele. `bengal` permanece utilizável apenas como alvo descartável de
+  restore/PITR (R1–R3, sem retenção de dados de produção) e canários
+  stateless tolerados. Remover o taint exige os critérios do piloto em 30/90
+  dias, o controle diário de frota efetivamente instalado (`rbx-security#3`
+  ainda aberto), dono de risco/rollback nomeados e gate de capacidade
+  separado; mesmo com o taint removido, um pool de 3 nós (12 CPU/24 GiB) teria
+  N-1 de 8 CPU/16 GiB e folga de apenas ~0,04 CPU/0,76 GiB após os requests
+  atuais/pods de sistema — insuficiente para os componentes HA planejados.
 
-### Recomendação de capacidade (gate N-1)
+### Dimensionamento N-1 efetivo (gate 0, ADR-0503)
 
-1. **Adicionar capacidade schedulable antes de qualquer HA de bridges:** no
-   mínimo **2 nós worker 4 CPU/8 GiB** (ou 1 nó 8 CPU/16 GiB + realocação)
-   além dos atuais; com reservas de 750m/2,5Gi por nó, o pool precisa de
-   ~16 CPU/32 GiB para suportar a perda de um nó com os requests atuais.
-2. Alternativa de curto prazo: avaliar remover o taint `rbx.io/os-pilot` de
-   `bengal` para overflow controlado (decisão separada; ele é o piloto de
-   rollback de OS) ou reduzir requests/mover workloads não críticos; **não**
-   colocar workloads de usuário em `jaguar` (PostgreSQL/analytics).
-3. Só depois de haver folga: ativar `kube-reserved=500m/2Gi`,
-   `system-reserved=250m/512Mi` e `eviction-hard` em `tiger`/`altaica`
-   (`bootstrap/ansible/reliability.yml`), remover gradualmente pods não
-   essenciais dos control-planes ou dedicar workers, e adicionar PDBs,
-   `topologySpreadConstraints` e `podAntiAffinity`.
-4. Proteger o control-plane: não rodar 57 pods de workload no mesmo nó do
-   etcd; monitorar `slow fdatasync`, latência de apiserver/etcd, PSI e leases
-   do kubelet; manter um nó por vez em manutenção (`cordon`/`drain`, quórum
-   2/3). Não repetir kubectl de listagem completa em massa durante saturação.
-5. Monitoramento: alertas `RBXNodeCPUHigh` / `RBXNodeMemoryAvailableLow`
-   adicionados em `apps/prod/thalamus/thalamus-observability-prometheusrule.yml`.
+- Fórmula: `capacidade alocável sobrevivente - reservas sobreviventes >=
+  requests atuais + incremento HA planejado + reserva de crescimento`. N-1
+  significa perder o maior nó/domínio do pool schedulable; `jaguar` e `bengal`
+  taintado não contam.
+- Incremento HA estimado (medir requests reais no gate): 2 PgBouncer
+  (~0,4 CPU/0,5 GiB) + 2 coordination API (~0,5 CPU/1,0 GiB) +
+  exporters/backup (~0,3 CPU/0,5 GiB) = **~1,2 CPU/2,0 GiB**; reservas
+  `kube-reserved=500m/2Gi` + `system-reserved=250m/512Mi` = **750m/2,5 GiB por
+  worker** quando ativadas.
+- Baseline atual + HA: ~7,93+1,2 = **9,13 CPU/17,14 GiB**. Com **2 workers
+  dedicados 8 CPU/16 GiB** adicionados aos 2 atuais (4 CPU/8 GiB): pool bruto
+  24 CPU/48 GiB; perdendo um nó 8/16, N-1 bruto 16 CPU/32 GiB; após reservas
+  em 3 sobreviventes (2,25 CPU/7,5 GiB), utilizável **13,75 CPU/24,5 GiB** —
+  sobram ~4,62 CPU/7,36 GiB; uma reserva de crescimento RBX de 30% (~2,4
+  CPU/4,5 GiB) ainda cabe com ~2,2 CPU/2,8 GiB de margem.
+- Adicionar apenas **2 workers 4 CPU/8 GiB** (pool de 4 nós) dá N-1 bruto
+  12 CPU/24 GiB, mas após reservas o utilizável (9,75 CPU/16,5 GiB) fica
+  abaixo dos ~17,14 GiB atuais+HA; esse tamanho exigiria redução de workloads,
+  nós com mais memória ou adiamento de reservas e não é aceito como está.
+- **Recomendação de gate:** contratar **2 workers 8 CPU/16 GiB** (ou
+  equivalente comprovado) antes de qualquer HA de bridges; manter `bengal`
+  fora do pool de produção; só ativar reservas após folga medida; remover
+  gradualmente pods não essenciais dos control-planes ou dedicar workers;
+  adicionar PDBs, `topologySpreadConstraints` e `podAntiAffinity`.
+- PostgreSQL HA tem dimensionamento próprio fora do pool de apps: 3 nós de
+  banco em domínios de falha distintos, mínimo 4 vCPU/8 GiB + NVMe local
+  (preferir 4 vCPU/16 GiB ou 8 vCPU/16 GiB; footprint atual ~1,7 GiB de bancos
+  e ~2 GiB RSS a ~90 conexões) + DCS etcd dedicado de 3 membros (mínimo
+  2 vCPU/4 GiB cada, SSD de baixa latência, separado do etcd do k3s e de
+  `jaguar`), com pgBackRest local/off-site; não contar esses nós como N-1 de
+  apps. Gate deve medir antes de comprar e incluir custo/aprovação.
+- Proteger o control-plane: não rodar 57 pods de workload no mesmo nó do
+  etcd; monitorar `slow fdatasync`, latência de apiserver/etcd, PSI e leases
+  do kubelet; manter um nó por vez em manutenção (`cordon`/`drain`, quórum
+  2/3). Não repetir kubectl de listagem completa em massa durante saturação.
+- Monitoramento: alertas `RBXNodeCPUHigh` / `RBXNodeMemoryAvailableLow`
+  adicionados em `apps/prod/thalamus/thalamus-observability-prometheusrule.yml`.
 
 ## 3. pgBackRest, arquivamento WAL e PITR
 
@@ -191,6 +268,19 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   usa pass `rbx/thalamus/pgbouncer-admin-password`;
   backend cap abaixo do role limit 60. Plano detalhado e matriz por serviço em
   `docs/runbooks/PGBOUNCER-GOVERNED-POOLING.md`.
+- **Compatibilidade revisada com o Thalamus:** o adapter usa transações
+  explícitas e `SELECT ... FOR UPDATE` dentro de transação, sem
+  `PREPARE`/`EXECUTE` SQL, `LISTEN`, advisory locks ou `SET` persistente; as
+  chamadas `query`/`execute` com `&str` do `tokio-postgres` preparam
+  statements nomeados (`sN`) e os fecham no drop, então o PgBouncer deve ser
+  **>= 1.21** com tracking explícito (`max_prepared_statements=200`; o role
+  agora asserta a versão e escreve o parâmetro). SCRAM-SHA-256 funciona com
+  `NoTls` e `userlist.txt` 0600 em texto claro (cliente e backend), mas o
+  tráfego continua sem TLS (risco residual documentado). O pool r2d2 usa
+  `test_on_check_out(true)` explícito + validação `simple_query` e timeout de
+  5s para descartar conexões mortas após restart/failover do PgBouncer; após
+  DDL executar `RECONNECT thalamus` no admin. Migrações seguem diretas em
+  `:5432` com `thalamus_migrator`.
 - Sequência: instalar PgBouncer em `jaguar` sem restart do PostgreSQL → validar
   health/`SHOW POOLS` → redirecionar `thalamus-postgres` Endpoints para
   `:6432` (mudança separada) → canário sintético → expandir por banco/serviço
@@ -216,17 +306,26 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   (verificação manual de `/readyz`); rollback por revert do commit/sync e
   restauração do `routes.pre-rollout.sqlite` somente com réplicas paradas.
 
-## 6. ADR-0503 e HA efetiva
+## 6. ADR-0503/ADR-0504 e HA efetiva
 
-- ADR atualizada (PR no `rbx-governance`) com evidência pós-rollout: N-1
-  inexistente (tiger/altaica em 98–100% de requests; bengal/jaguar taintados),
-  PostgreSQL host único sem pgBackRest, PgBouncer fase 1, bridges em GitOps,
-  métricas/alertas e critérios concretos para PostgreSQL HA (Patroni/etcd ou
-  operador equivalente, réplica síncrona, PgBouncer em par, pgBackRest
+- ADR-0503 atualizada (PR no `rbx-governance`) com evidência pós-rollout:
+  N-1 inexistente, fórmula de dimensionamento N-1 com reservas e crescimento
+  de 30%, decisão explícita de manter `bengal` taintado/fora do pool de
+  produção (apenas drill descartável/canário stateless tolerado), PostgreSQL
+  host único sem pgBackRest, dimensionamento de 3 nós de banco + DCS etcd
+  dedicado de 3 membros fora do pool de apps, PgBouncer fase 1 com
+  prepared-statement tracking >= 1.21, bridges em GitOps, métricas/alertas e
+  critérios concretos para PostgreSQL HA (Patroni/etcd ou operador
+  equivalente, réplica síncrona, PgBouncer em par, pgBackRest
   local+offsite), coordination API com fencing token, backfill SQLite e
   espalhamento multi-nó somente após N-1.
-- Nenhuma alteração de produção de HA foi aplicada; a ADR permanece
-  Proposed até ratificação/autorização das fases.
+- ADR-0504 criada (PR no `rbx-governance`) para o dual-path do OpenCode:
+  preserva providers diretos como recuperação explícita não governada, adiciona
+  `thalamus/thalamus-auto` via Mint loopback com seleção explícita e sem fallback
+  silencioso, mantém o launcher governado-only do `rbx-agent-bridge` intacto e
+  separa custo reportado pelo cliente de billed/reconciled.
+- Nenhuma alteração de produção de HA foi aplicada; as ADRs permanecem
+  Proposed/draft até ratificação/autorização das fases.
 
 ## 7. Observabilidade
 
@@ -245,8 +344,11 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
     nos bridges) antes de alertas Prometheus; consultas de referência:
     `audit_event.event in (provider_dispatch_recorded, attempt_settled,
     delivery_interrupted, idempotency_outcome_unknown, circuit_open,
-    route_rejected, admission_rejected)` agrupadas por tenant/model/status, e
-    SQL em `run_ledger` para `outcome_unknown=true`,
+    route_rejected, admission_rejected, route_selected)` agrupadas por
+    tenant/model/status; `route_selected` traz `route_class`,
+    `classifier_source`, `candidate_models` e `selected_model` para auditar
+    afinidade vs classificação sem conteúdo; e SQL em `run_ledger` para
+    `outcome_unknown=true`,
     `monitored_cost_micros IS NULL`/`pricing_basis='unpriced'`, e custo
     monitorado por modelo/usuário/tenant/sessão (nunca somar monitored com
     billed/reconciled).
@@ -260,18 +362,40 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   `billed_cost`, `paid_amount`, `reconciled_cost`, `unattributed_billed_cost`,
   `billing_variance`); nunca somar monitored/billed/reconciled nem criar zero
   para `unpriced`/`outcome_unknown`.
-- Achado: no `desktop-router`, `mistral-5-nano` não tem tariff no price book
-  (`estimate_exposure`/`cost_observation` retornam `unpriced`/`unknown`); com
-  exposure cap ativo o bridge falha fechado
-  (`exposure_pricing_unavailable`). A campanha Verentir não pode executar
-  Mistral pago/medido até um snapshot tarifário datado ser fornecido.
-- Plano de budget preparado em
+- **Tarifa oficial do Mistral 5 Nano obtida em 2026-12-31** na documentação
+  oficial (`https://docs.mistral.ai/inference/pricing`, Standard/global USD/M
+  tokens): input **USD 0,105**, cached input **USD 0,0125**, output
+  **USD 0,300**; não há tarifa publicada de cache write (cobrado
+  conservadoramente à taxa de input); regional EU +10% não incluído e exigiria
+  novo snapshot. Implementado no price book `thalamus-conservative-2026-12-31-v2`
+  em `request_ledger.TARIFFS` (`mistral-standard-2026-12-31`) e em
+  `router.cost_observation`; reserva conservadora por tentativa de execução
+  Mistral ≤ USD 0,004056 (32 KiB/2048 tokens) e por classificação ≤
+  USD 0,001798 (16 KiB/256 tokens). Um modelo realmente sem tarifa continua
+  fail-closed (`exposure_pricing_unavailable`) e há teste com
+  `unpriced-model`. A tarifa é snapshot de exposição/monitoramento, não
+  evidência de faturamento; aprovação explícita do operador para a campanha e
+  para liberar os 600.000 micros da cota Mistral continua pendente.
+- Plano de budget atualizado em
   `verentir/openspec/changes/desktop-model-routing-evaluation/budget.md`:
-  teto proposto `budget_limit = 5,000,000 micros USD (USD 5.00)` para a
-  campanha, sub-limites por fase/modelo, reservas conservadoras por tentativa
-  (`max_output_tokens=2048`, payload limitado), fail-closed para `unpriced`,
-  sem retry automático de `outcome_unknown`, e nenhuma inferência paga até
-  autorização explícita. Simulações de harness são permitidas sem custo.
+  teto proposto `budget_limit = 5,000,000 micros USD (USD 5.00)`, executável
+  em USD 4,40 até aprovação explícita do snapshot Mistral, sub-limites por
+  fase/modelo, reservas conservadoras, sem retry automático de
+  `outcome_unknown`, e nenhuma inferência paga até autorização explícita.
+- **Validação com provedores simulados:** rodados `test_router`,
+  `test_request_ledger`, `test_p2_failover`, `test_rollout_check` e
+  `test_gitops_render_sync` no desktop-router (85 testes OK; incluem exposure
+  cap compartilhado, atomicidade concorrente, fail-closed unpriced, idempotência,
+  não-retry de `outcome_unknown` e fallback) e `test_governed` do Verentir
+  (4 testes OK; mock de budget/lease negado antes de qualquer chamada). A
+  simulação contra o endpoint governado real permanece pendente de autorização.
+- **Conciliação FinOps do OpenCode direto:** `scripts/export-opencode-client-cost.py`
+  lê `~/.local/share/opencode/opencode.db` em modo read-only e exporta
+  `client_reported_cost_micros`/`observed_usage` do cliente; `monitored_cost`,
+  `billed_cost`, `reconciled_cost`, `billing_variance` e `paid_amount` ficam
+  `null`, com `reconciliation_status=unreconciled`. Snapshot local: 7 sessões,
+  USD 1,323545 reportados pelo cliente; nada disso é fatura. Runbook em
+  `docs/runbooks/OPENCODE-DIRECT-FINOPS.md`; teste unitário incluído no CI.
 
 ## 9. Autorizações operacionais consolidadas (não executadas nesta rodada)
 
@@ -279,15 +403,22 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
    manual sync sem prune de `llm-gateway` e `thalamus` (adoção dos gateways
    no GitOps; atualização dos alertas). O sync dos gateways mudará os hashes
    dos ConfigMaps e os probes de Cauê, causando rollout controlado.
-2. **Sessões OpenCode:** autorizar janela para configurar/ativar
-   `rbx-agent-bridge`/provider Thalamus no OpenCode e executar **um** teste
-   sintético mínimo (custo mínimo; sem retries) para validar o caminho
-   governado; preservar a sessão atual.
-3. **Capacidade/N-1:** autorizar contratação/ingresso de 2 worker nodes
-   4 CPU/8 GiB (ou 1×8 CPU/16 GiB) com inventário/taints; avaliar remoção
-   controlada do taint de `bengal`; autorizar ativação de reservas
-   `kube-reserved/system-reserved` em `tiger`/`altaica` somente após a folga;
-   autorizar manutenção de nós com `cordon`/`drain`/PDB e um nó por vez.
+2. **Sessões OpenCode:** o provider adicional `thalamus/thalamus-auto` já foi
+   configurado localmente com backup e validado por mock, preservando os
+   providers diretos e a sessão ativa. Autorizar **um** teste sintético mínimo
+   (custo mínimo; sem retries) pelo caminho governado real via Mint/Thalamus e,
+   se aprovado, provisionar credencial/perfil dedicado do OpenCode (hoje usa o
+   token desktop compartilhado); não alterar a sessão em curso sem janela.
+3. **Capacidade/N-1:** autorizar contratação/ingresso de **2 worker nodes
+   8 CPU/16 GiB** (ou equivalente comprovado; 2×4/8 não fecha N-1 com reservas
+   e HA planejados) em domínios de falha adequados, com inventário/taints;
+   manter `bengal` taintado/fora do pool de produção conforme ADR-0010 (usar
+   apenas como alvo descartável de restore/PITR e canários stateless
+   tolerados); autorizar PostgreSQL HA dedicado (3 nós de banco + DCS etcd
+   dedicado de 3 membros) em orçamento separado; autorizar ativação de
+   reservas `kube-reserved/system-reserved` em `tiger`/`altaica` somente após
+   a folga; autorizar manutenção de nós com `cordon`/`drain`/PDB e um nó por
+   vez.
 4. **pgBackRest/WAL/PITR:** autorizar criação da pass key
    `rbx/backup/pgbackrest-cipher` (custódia dupla), execução do playbook
    `pgbackrest.yml` em `jaguar`, restart controlado do PostgreSQL para ativar
@@ -296,15 +427,20 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
    com evidência redigida.
 5. **PgBouncer:** autorizar a criação da senha de admin
    `rbx/thalamus/pgbouncer-admin-password` no pass, instalação/ativação do role
-   `pgbouncer` em `jaguar` (porta 6432/UFW somente IPs k3s), validação de auth
-   SCRAM em ambiente descartável, redirecionamento do Endpoint
+   `pgbouncer` em `jaguar` (porta 6432/UFW somente IPs k3s; pacote >= 1.21
+   com `max_prepared_statements=200`), validação de auth SCRAM/prepared
+   statements em ambiente descartável, redirecionamento do Endpoint
    `thalamus-postgres` para 6432, canário sintético e expansão faseada por
-   banco/serviço após medição de pico.
+   banco/serviço após medição de pico; após migrações DDL, `RECONNECT
+   thalamus` no admin.
 6. **Observabilidade:** autorizar deploy de `postgres_exporter`/exporter
    PgBouncer e endpoint/coletor de métricas dos bridges, além de dashboards
    e alertas de conexões/circuit/retry/disconnect/outcome_unknown/monitored
    cost; alertas KSM já estão no PR.
-7. **Verentir/FinOps:** aprovar o budget explícito de USD 5.00 da campanha,
-   fornecer o snapshot tarifário conservador do Mistral 5 Nano (sem o qual
-   Mistral fica fail-closed), congelar casos/rubricas/thresholds e autorizar a
-   execução da campanha somente após os PRs e o harness isolado passarem.
+7. **Verentir/FinOps:** aprovar explicitamente o budget de USD 5.00 e o
+   snapshot tarifário oficial `mistral-standard-2026-12-31` já implementado
+   (global standard; sem regional +10%); congelar casos/rubricas/thresholds;
+   autorizar a simulação no endpoint governado e só depois a campanha real,
+   mantendo o teto executável de USD 4,40 até a aprovação explícita do snapshot
+   Mistral. A conciliação de custo do OpenCode direto permanece separada
+   (`client_reported_cost`/`observed_usage`) de `billed_cost`/`reconciled_cost`.
