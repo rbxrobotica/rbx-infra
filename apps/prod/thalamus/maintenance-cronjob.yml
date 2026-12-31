@@ -61,6 +61,22 @@ spec:
                   UPDATE budgets
                   SET consumed_tokens = 0, updated_at = now()
                   WHERE period = 'day';
+                # A server crash between the atomic run execution claim and
+                # finalize leaves a run `executing`. Recover stale claims as
+                # terminal outcome_unknown (never re-execute: provider outcome
+                # may already be billed). Requires migration 0009.
+                - "-c"
+                - >-
+                  UPDATE runs
+                  SET status = 'failed',
+                      execution_state = 'outcome_unknown',
+                      finished_at = now(),
+                      metadata = metadata || jsonb_build_object(
+                          'backend_error', 'execution_interrupted',
+                          'outcome_unknown', true)
+                  WHERE execution_state = 'executing'
+                    AND COALESCE(execution_claimed_at, started_at)
+                        < now() - interval '15 minutes';
               resources:
                 requests:
                   cpu: 10m

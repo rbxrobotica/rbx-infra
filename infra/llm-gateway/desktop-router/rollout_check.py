@@ -43,6 +43,14 @@ P0_FEATURES = (
     'local_admission_queue_full',
     'legacy',
 )
+P1_P2_FEATURES = (
+    'RequestLedger',
+    'ResponseVault',
+    'SharedCoordination',
+    'estimate_exposure',
+    'coordination_lease_lost',
+    'idempotency_outcome_unknown',
+)
 CORRELATED_EVENTS = frozenset((
     'desktop_ingress', 'admission_queued', 'admission_admitted',
     'admission_rejected', 'inference_response', 'provider_skipped',
@@ -169,11 +177,18 @@ def assess_snapshot(profile, snapshot, rendered, *, expect_rendered=False):
            f"ConfigMap {code_cm.get('metadata', {}).get('name')} gateway.py "
            f"{len(live_code) if isinstance(live_code, str) else 'missing'} bytes")
     features = {}
+    p1p2_features = {}
     if isinstance(live_code, str):
         features = {token: token in live_code for token in P0_FEATURES}
         _check(checks, 'live_gateway_p0', all(features.values()),
                'missing: ' + ','.join(k for k, v in features.items() if not v)
                if not all(features.values()) else 'all P0 admission/correlation features present',
+               severity='info')
+        p1p2_features = {token: token in live_code for token in P1_P2_FEATURES}
+        _check(checks, 'live_gateway_p1p2', all(p1p2_features.values()),
+               'missing: ' + ','.join(k for k, v in p1p2_features.items() if not v)
+               if not all(p1p2_features.values())
+               else 'all P1/P2 durable identity, replay and coordination features present',
                severity='info')
         matches = live_code == rendered
         _check(checks, 'live_matches_rendered', matches,
@@ -219,7 +234,8 @@ def assess_snapshot(profile, snapshot, rendered, *, expect_rendered=False):
 
     errors = [c for c in checks if not c['ok'] and c['severity'] == 'error']
     warnings = [c for c in checks if not c['ok'] and c['severity'] == 'warning']
-    rolled_out = isinstance(live_code, str) and live_code == rendered and all(features.values())
+    rolled_out = (isinstance(live_code, str) and live_code == rendered
+                  and all(features.values()) and all(p1p2_features.values()))
     if errors:
         status = 'blocked'
     elif rolled_out:
@@ -255,6 +271,7 @@ def assess_snapshot(profile, snapshot, rendered, *, expect_rendered=False):
             'sha256': sha256_text(live_code) if isinstance(live_code, str) else None,
             'bytes': len(live_code) if isinstance(live_code, str) else None,
             'features': features,
+            'p1p2_features': p1p2_features,
         },
         'rendered_gateway': {
             'sha256': sha256_text(rendered),

@@ -76,14 +76,20 @@ spec:
             httpGet:
               path: /readyz
               port: http
-            initialDelaySeconds: 3
+            initialDelaySeconds: 5
             periodSeconds: 10
+            # /readyz probes the external Jaguar PostgreSQL (and token
+            # introspection). A 1s timeout flapped under host load and emitted
+            # kubelet context-deadline events; allow a bounded 5s probe.
+            timeoutSeconds: 5
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             initialDelaySeconds: 3
             periodSeconds: 20
+            timeoutSeconds: 2
           resources:
             requests:
               cpu: 100m

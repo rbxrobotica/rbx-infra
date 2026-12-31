@@ -98,6 +98,11 @@ class PreflightAssessmentTests(unittest.TestCase):
                 self.assertEqual(pending['status'], 'pending-rollout')
                 self.assertEqual(pending['errors'], 0)
                 self.assertFalse(all(pending['live_gateway']['features'].values()))
+                self.assertFalse(all(pending['live_gateway']['p1p2_features'].values()))
+                missing = [c for c in pending['checks']
+                           if c['name'] == 'live_gateway_p1p2']
+                self.assertEqual(len(missing), 1)
+                self.assertFalse(missing[0]['ok'])
 
                 rolled_out = assess_snapshot(
                     profile, snapshot(profile, rendered), rendered,
@@ -105,6 +110,7 @@ class PreflightAssessmentTests(unittest.TestCase):
                 )
                 self.assertEqual(rolled_out['status'], 'rolled-out')
                 self.assertEqual(rolled_out['errors'], 0)
+                self.assertTrue(all(rolled_out['live_gateway']['p1p2_features'].values()))
                 self.assertEqual(rolled_out['live_gateway']['sha256'],
                                  rolled_out['rendered_gateway']['sha256'])
 
