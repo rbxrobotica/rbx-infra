@@ -343,6 +343,43 @@ from implementation approval:
    rollback must preserve affinity for sessions established before rollout;
    otherwise expect pinned continuation sessions to require recovery/new threads.
 
+### Read-only rollout validation helper
+
+`rollout_check.py` uses only `kubectl get` (or local input) and never mutates
+the cluster; its backup commands are printed for an explicitly authorized
+operator to run separately.
+
+- `python3 -B rollout_check.py preflight mint` and `... preflight caue` compare
+  the live Deployment, code ConfigMap, PVC/PV and desktop policy against the
+  current rendered bridge. The report checks the affinity mount/env,
+  read-only code binding, rollout strategy, readiness/termination grace,
+  required policy models and single-node `local-path` storage warnings, and
+  prints backup identifiers/commands. Add `--expect-rendered` for post-rollout
+  verification; it fails unless the live ConfigMap matches the render.
+- `python3 -B rollout_check.py audit mint` (or `caue`) reads bridge logs from a
+  file or stdin. It parses `audit_event` JSON lines and receipt lines, verifying
+  that local `admission_rejected` events carry a correlation ID and
+  `dispatch_occurred: false`, that no rejected correlation also dispatched, and
+  that dispatch/release receipt IDs are unique. It exits non-zero on violation
+  and reports ingress, admission reasons, queue wait, response statuses and
+  provider attempts/models/statuses.
+
+Read-only preflight on 30 December 2026, before any rollout, reported
+`pending-rollout` with zero blocking errors on both profiles. Mint
+`mint-deepseek-code-p2-529cf0d` has graceful drain and durable callback
+coordination but lacks the PR #500 admission-deadline/session-reservation code
+(`admission_deadline=false`, `legacy=false`, `local_admission_queue_full=false`);
+Cauê `thalamus-caue-code` lacks even the drain patch. Both affinity PVCs are
+Bound 1 GiB ReadWriteOnce `local-path` volumes pinned to node `tiger`; both
+desktop policies authorize `deepseek-flash`, `gpt-6-luna` and
+`mistral-5-nano`. Mint runs two replicas (RollingUpdate, `maxUnavailable: 0`)
+with a readiness probe and 630-second termination grace; Cauê runs one replica
+(Recreate) in the combined Tailscale pod with no readiness probe and default
+termination grace. Neither desktop bridge Deployment is managed by the ArgoCD
+`llm-gateway` application, and ConfigMap updates do not restart pods, so an
+authorized rollout must apply the ConfigMap and restart the Deployment; the old
+pod template must be backed up before restart for rollback.
+
 Unresolved risks / next gates: the OpenCode P0.4 case uses a simulated
 Responses-compatible client fixture; live OpenCode protocol conformance and
 client error rendering remain P3. Durable request identity/idempotency,
