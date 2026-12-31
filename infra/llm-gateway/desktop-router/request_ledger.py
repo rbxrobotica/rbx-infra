@@ -1107,6 +1107,16 @@ class RequestLedger:
                 raise LedgerDenied('idempotency_reconciliation_conflict',
                                    f'Request in state {state} cannot be reconciled',
                                    status=409, phase='reconciliation')
+            if decision == 'not_executed':
+                settled = conn.execute(
+                    "SELECT 1 FROM request_attempts WHERE request_id=? AND dispatch_started=1 "
+                    "AND (state='completed' OR settlement_state='settled') LIMIT 1",
+                    (request_id,)).fetchone()
+                if settled:
+                    raise LedgerDenied(
+                        'idempotency_reconciliation_conflict',
+                        'Request has a settled billable attempt; reconcile as billed/unavailable',
+                        status=409, phase='reconciliation')
             rows = conn.execute(
                 'SELECT attempt_id,dispatch_started,settlement_state FROM request_attempts '
                 'WHERE request_id=?', (request_id,)).fetchall()

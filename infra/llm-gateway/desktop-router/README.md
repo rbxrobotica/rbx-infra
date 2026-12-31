@@ -426,7 +426,9 @@ different tenants or profiles never collide.
   (records provider billing evidence) or `unavailable` (keeps the conservative
   ceiling counted and blocks reuse). Only `outcome_unknown`/`not_executed`/
   `rejected` requests can be reconciled; conflicts and active leases are
-  rejected. `lookup` and `snapshot` expose redacted states, attempt accounting
+  rejected, and `not_executed` is refused when any attempt already settled with
+  a billable completion (operator must reconcile as billed/unavailable so paid
+  attempts are never erased). `lookup` and `snapshot` expose redacted states, attempt accounting
   and total unsettled/settled exposure for auditing without request content.
 
 Operational notes: replay remains disabled unless explicitly enabled with a
@@ -440,7 +442,7 @@ encrypted replay/expiry/corruption, replay across process restart, crash
 before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish, and
 rendered Mint/Cauê gateways with a simulated provider; the P0/P1 subset is
-58 tests (71 with `test_p2_failover.py`).
+59 tests (72 with `test_p2_failover.py`).
 
 ## P2 — graceful termination and rollout patch
 
@@ -509,7 +511,18 @@ request-lease loss during a provider call without redispatch, and a simulated
 crash failover scenario that asserts no duplicate dispatch and reports
 unresolved requests and reserved exposure.
 Run `python3 -B -m unittest test_router test_request_ledger test_p2_failover`
-(71 tests).
+(72 tests).
+
+Residual fencing boundary: the provider HTTP call itself has no fencing token
+(the provider API does not accept one). A healthy process renews its
+conversation lease via heartbeat; if a process is paused/partitioned for
+longer than `THALAMUS_LEASE_TTL_SECONDS` (default 30s) while a provider call
+is still in flight, a retry of that same logical request remains blocked as
+in-progress/`outcome_unknown` (no duplicate dispatch), but a different next
+turn on the same conversation could be admitted by another replica after
+takeover. For strict conversation ordering under long pauses, configure the
+lease TTL above the provider timeout or keep replicas on the shared-volume
+scope until cross-node transactional coordination is available.
 
 Cross-node guarantees remain gated on shared/replicated storage: the cluster
 currently has only `local-path` RWO volumes, so this coordination is limited to

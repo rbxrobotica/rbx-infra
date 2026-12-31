@@ -329,6 +329,34 @@ class RequestLedgerTests(unittest.TestCase):
         self.assertEqual(self.admit(ledger, key='request-0002',
                                     text='second').outcome, 'reconciled_unavailable')
 
+    def test_reconcile_not_executed_refuses_to_erase_settled_attempt(self):
+        ledger = self.ledger()
+        admission = self.admit(ledger, key='request-mixed-1')
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'classifier-1',
+                               'deepseek-flash', body(), 'route-classifier')
+        ledger.mark_dispatch_started(admission.request_id, 'classifier-1', admission.owner)
+        ledger.settle_attempt(admission.request_id, 'classifier-1', admission.owner, 200,
+                              {'monitored_cost_micros': 50}, provider_status=200)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'main-1',
+                               'deepseek-flash', body(), 'route-main')
+        ledger.mark_dispatch_started(admission.request_id, 'main-1', admission.owner)
+        ledger.settle_attempt(admission.request_id, 'main-1', admission.owner, 500,
+                              provider_status=500)
+        self.assertEqual(ledger.finish_result(
+            admission.request_id, admission.owner,
+            RouteResult(500, 'application/json', b'', reason='provider_outcome_unknown',
+                        provider_status=500)), 'outcome_unknown')
+        with self.assertRaises(LedgerDenied) as caught:
+            ledger.reconcile(admission.request_id, 'not_executed', reason='misread logs')
+        self.assertEqual(caught.exception.reason_code, 'idempotency_reconciliation_conflict')
+        lookup = ledger.lookup(admission.request_id)
+        classifier = next(a for a in lookup['attempts'] if a['attempt_id'] == 'classifier-1')
+        self.assertEqual(classifier['state'], 'completed')
+        self.assertEqual(classifier['settlement_state'], 'settled')
+        self.assertEqual(classifier['actual_micros'], 50)
+        # The paid attempt remains in exposure accounting alongside the unknown.
+        self.assertGreaterEqual(ledger.snapshot()['exposure_micros'], 50)
+
     def test_unknown_outcomes_and_known_rejections_have_distinct_accounting(self):
         for status in (408, 500, 502, 503, 504, 598):
             with self.subTest(status=status):
