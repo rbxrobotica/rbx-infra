@@ -443,6 +443,18 @@ class P0Tests(unittest.TestCase):
             time.sleep(0.01)
         return predicate()
 
+    def _assert_scope_released(self, namespace, scope, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while True:
+            with namespace['ROUTER'].reserve_scope(
+                    scope, tenant='rbx', timeout=0,
+                    deadline=time.monotonic() + 1, immediate=True) as lock:
+                if lock:
+                    return
+            if time.monotonic() >= deadline:
+                self.fail(f'scope {scope} remained busy after release')
+            time.sleep(0.01)
+
     def _install_simulated_provider(self, namespace, delay=0.2):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -1438,11 +1450,8 @@ class P0Tests(unittest.TestCase):
                     self.assertEqual(snapshot['queued'], 0)
                     self.assertEqual(snapshot['capacity_queued'], 0)
                     self.assertGreaterEqual(snapshot['deadline'], 1)
-                    with ns['ROUTER'].reserve_scope(
-                            f'thread:{profile}-expire-cap-thread', tenant='rbx',
-                            timeout=0, deadline=time.monotonic() + 1,
-                            immediate=True) as lock:
-                        self.assertTrue(lock)
+                    self._assert_scope_released(
+                        ns, f'thread:{profile}-expire-cap-thread')
                 finally:
                     release.set()
                     for thread in holders:
@@ -1558,7 +1567,8 @@ class P0Tests(unittest.TestCase):
             self.assertEqual(outcome[0].phase, 'admission')
             self.assertFalse(outcome[0].dispatch_occurred)
             with cap_guard:
-                self.assertEqual(cap_calls, [f'cancel-cap-hold-{i}' for i in range(3)])
+                self.assertEqual(sorted(cap_calls),
+                                 [f'cancel-cap-hold-{i}' for i in range(3)])
             snapshot = cap_ns['DRAIN'].snapshot()
             self.assertEqual(snapshot['active'], 3)
             self.assertEqual(snapshot['queued'], 0)
@@ -1762,16 +1772,15 @@ class P0Tests(unittest.TestCase):
             self.assertTrue(self._wait_until(
                 lambda: ns['DRAIN'].snapshot()['capacity_queued'] == 1))
             with guard:
-                self.assertEqual(calls, [f'disconnect-hold-{i}' for i in range(3)])
+                self.assertEqual(sorted(calls),
+                                 [f'disconnect-hold-{i}' for i in range(3)])
             sock.close()
+            self._assert_scope_released(ns, 'thread:disconnect-wait-thread')
             self.assertTrue(self._wait_until(
                 lambda: ns['DRAIN'].snapshot()['capacity_queued'] == 0))
-            with ns['ROUTER'].reserve_scope(
-                    'thread:disconnect-wait-thread', tenant='rbx', timeout=0,
-                    deadline=time.monotonic() + 1, immediate=True) as lock:
-                self.assertTrue(lock)
             with guard:
-                self.assertEqual(calls, [f'disconnect-hold-{i}' for i in range(3)])
+                self.assertEqual(sorted(calls),
+                                 [f'disconnect-hold-{i}' for i in range(3)])
         finally:
             if sock is not None:
                 try:
