@@ -20,7 +20,7 @@ na mensagem vigente do operador. A investigação de causa raiz dos restarts de
 | `mint-deepseek` | não gerenciado pelo ArgoCD | — | 2/2 em `tiger`, RollingUpdate `maxUnavailable: 0`, grace 630s, readiness exec; ConfigMap `mint-deepseek-code-p2-529cf0d` **desatualizado** (hash live `2f84e9…`, render atual `5dc166…`; faltam `admission_deadline`, `session_reservation_conflict`, `local_admission_queue_full`, `legacy` e todo P1/P2) |
 | `thalamus-caue` | não gerenciado pelo ArgoCD | — | 1/1 em `tiger`, Recreate, sem readiness probe, grace 30s; ConfigMap `thalamus-caue-code` **desatualizado** (hash `4773c0…` vs render `a95dc1…`; falta `GracefulDrain`, P0/P1/P2) |
 | PVCs de afinidade | — | — | `mint-deepseek-route-affinity` e `thalamus-caue-route-affinity`: 1Gi RWO `local-path` amarrados ao nó `tiger` |
-| PostgreSQL | — | — | Serviços `thalamus-postgres` e `litellm-postgres` apontam para `161.97.147.76:5432` (`jaguar`) via Endpoints sem selector; host único. `thalamus_app` tinha `rolconnlimit=25` e TCP keepalive 0 (causa dos crash loops após reboot); mitigado em 2026-12-31 (limite 60, keepalive 60/10/3). `max_connections=300` configurado, pendente de restart controlado. pgBackRest **não instalado**; dump lógico pré-rollout verificado. `thalamus-maintenance` último job OK em `2026-12-30T23:15:32Z` |
+| PostgreSQL | — | — | Serviços `thalamus-postgres` e `litellm-postgres` apontam para `161.97.147.76:5432` (`jaguar`) via Endpoints sem selector; host único. `thalamus_app` tinha `rolconnlimit=25` e TCP keepalive 0 (causa dos crash loops após reboot); mitigado em 2026-12-31 (limite 60, keepalive 60/10/3). `max_connections=300` ativo após restart controlado em 2026-12-31. pgBackRest **não instalado**; dump lógico pré-rollout verificado. `thalamus-maintenance` último job OK em `2026-12-30T23:15:32Z` |
 | Storage class | — | — | apenas `local-path` (RWO, `WaitForFirstConsumer`); não há RWX no cluster |
 
 ### Nós e capacidade
@@ -42,7 +42,7 @@ na mensagem vigente do operador. A investigação de causa raiz dos restarts de
 1. **Thalamus Core imagem/schema**: Git tem PR #27 (migração 0008) e o PR atual de recuperação/FinOps (0009/0010); live ainda roda `sha-bc7ca57` (pré-#27) e não tem as migrações 0008+.
 2. **GitOps pendente**: sincronizar `thalamus-policy` (workflow `public-presence-copy`) e `thalamus-maintenance` (`timeZone`, `startingDeadlineSeconds` e recuperação de runs `executing` após 0009).
 3. **Gateways fora do GitOps**: ConfigMaps/deployments de Mint e Cauê são geridos manualmente; os ConfigMaps atuais precedem P0 completo e todo P1/P2. ConfigMaps antigos órfãos existem no namespace (`mint-deepseek-code-72hbf68ch8`, `g59ch6tt85`).
-4. **Confiabilidade do PostgreSQL e causa dos restarts**: logs do PostgreSQL confirmaram `too many connections for role "thalamus_app"` (limite 25) de 12:00:29 a 15:26:45 UTC, após reboots forçados de `tiger` (11:51 UTC) e `altaica` (13:31 UTC) deixarem conexões TCP half-open por ~2 h (`tcp_keepalives=0`); na mesma janela o limite global `max_connections=200` também foi esgotado (`SQLSTATE 53300` em `rbx-identity`, `langfuse`, `rbx-cms`). Mitigação aplicada em 2026-12-31: limite do role 60, keepalive 60/10/3; `max_connections=300` configurado aguardando restart controlado; dump lógico verificado; **pgBackRest ausente em `jaguar`** (gap de PITR registrado). Ver [`THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md`](THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md).
+4. **Confiabilidade do PostgreSQL e causa dos restarts**: logs do PostgreSQL confirmaram `too many connections for role "thalamus_app"` (limite 25) de 12:00:29 a 15:26:45 UTC, após reboots forçados de `tiger` (11:51 UTC) e `altaica` (13:31 UTC) deixarem conexões TCP half-open por ~2 h (`tcp_keepalives=0`); na mesma janela o limite global `max_connections=200` também foi esgotado (`SQLSTATE 53300` em `rbx-identity`, `langfuse`, `rbx-cms`). Mitigação aplicada em 2026-12-31: limite do role 60, keepalive 60/10/3; `max_connections=300` ativo após restart controlado; dump lógico verificado; **pgBackRest ausente em `jaguar`** (gap de PITR registrado). Ver [`THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md`](THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md).
 5. **HA**: gateways/PVCs e PostgreSQL são single-node (`tiger` e `jaguar`); ver `docs/runbooks/THALAMUS-SHARED-COORDINATION-ASSESSMENT.md`.
 
 ## 2. Compatibilidade entre versões
@@ -54,7 +54,7 @@ na mensagem vigente do operador. A investigação de causa raiz dos restarts de
   - `0009`: adiciona `execution_claimed_at` e índice parcial; a imagem antiga ignora a coluna. O novo servidor usa a coluna para recuperar claims antigos como `outcome_unknown`.
   - `0010`: recria a view `run_ledger` com aliases canônicos `monitored_cost_*`, `billed_cost_* = NULL`, `reconciled_cost_* = NULL` e `cost_projection_version`. A imagem antiga não lê as novas colunas; consumidores existentes de `cost_micros` continuam funcionando.
 - Rollback da imagem para `sha-bc7ca57` é compatível com o schema novo (imagem antiga ignora colunas extras), mas runs já recuperados como `outcome_unknown` permanecem terminais e não são reexecutados automaticamente. Rollback completo do banco exige restaurar o backup pré-migração.
-- A imagem nova requer build com o merge do PR de recuperação/FinOps (`thalamus-core`): após merge, usar o SHA do merge no lugar de `sha-2861e61` se quiser incluir as migrações 0009/0010.
+- A imagem nova requer build com o merge do PR de recuperação/FinOps (`thalamus-core`): `newTag` atualizado para `sha-4c82e49` (merge do PR #28, inclui 0008–0010).
 
 ### Desktop gateways Mint/Cauê (ConfigMap renderizado)
 
@@ -134,3 +134,51 @@ use ArgoCD ou `kubectl apply -k apps/prod/thalamus`.
 2. P2: executar a avaliação de coordenação compartilhada (`THALAMUS-SHARED-COORDINATION-ASSESSMENT.md`) e decidir ADR sobre PostgreSQL compartilhado vs storage RWX; eliminar dependência de `tiger`/`jaguar` únicos.
 3. P3: evoluir conciliação de faturamento (billed/reconciled) e dashboards por modelo/tenant/sessão com cobertura de `NULL`/unknown.
 4. P4: rodar campanha Verentir de avaliação dos três modelos com orçamento autorizado, preservando a cadeia Mistral → Luna → regras determinísticas.
+
+## 7. Execução do rollout em 2026-12-31
+
+- **Merges/build:** PRs `thalamus-core #28` (`4c82e491`), `rbx-infra #504`
+  (`dc692035`), `rbx-governance #112` e `verentir #16` mergeados; `build-image`
+  do `thalamus-core` concluiu com sucesso (`sha-4c82e49`).
+- **Backups:** dump lógico `/home/psyctl/merovelis/backups/thalamus-rollout-20261231/thalamus-pre-rollout.dump`
+  com SHA-256 e restore verificado em PostgreSQL descartável; manifests de
+  `thalamus`/`llm-gateway` salvos; SQLite `routes.pre-rollout.sqlite` criado
+  nos PVCs de Mint e Cauê.
+- **PostgreSQL:** `ALTER ROLE thalamus_app CONNECTION LIMIT 60`; tuning
+  `max_connections=300`, `tcp_keepalives_idle=60`, `interval=10`, `count=3`
+  aplicado e PostgreSQL reiniciado de forma controlada em ~19:34 UTC. Após o
+  restart: `max_connections=300`, keepalive 60/10/3 em sessão TCP, ~62
+  conexões, sem esgotamento. pgBackRest continua ausente (gap de PITR).
+- **Migrações:** `thalamus-migrate` (binário da imagem/merge `4c82e49`) aplicou
+  `0008_idempotency_scoping`, `0009_run_execution_recovery` e
+  `0010_run_ledger_finops` com `thalamus_migrator` (~20:22–20:23 CET);
+  `schema_migrations` confirma 0001–0010 e `run_ledger` tem 42 linhas; nenhum
+  run estava `executing` antes/depois.
+- **Thalamus Core/policies:** ArgoCD `thalamus` sincronizado para `main`
+  `dc692035` (Synced); `thalamus-server` atualizado para
+  `ghcr.io/rbxrobotica/thalamus-core:sha-4c82e49` com strategy
+  `maxUnavailable: 0/maxSurge: 1` (o pod de surge ficou Pending por capacidade;
+  o pod antigo foi removido de forma controlada para liberar espaço),
+  `/readyz` retornou `ready` com `durable_audit=true`, `audit_reachable=true`,
+  `identity_reachable=true`; `thalamus-policy` inclui `public-presence-copy`;
+  CronJob atualizado (`Etc/UTC`, `startingDeadlineSeconds: 600`, recovery
+  `outcome_unknown`). `mint-policy` e `caue-policy` atualizados manualmente
+  para `sha-4c82e49` e 1/1 Ready.
+- **Gateways:** `mint-deepseek` atualizado para ConfigMap
+  `mint-deepseek-code-p1p2-5dc16638` em RollingUpdate `maxUnavailable: 0` (2/2
+  Ready); `thalamus-caue` atualizado para ConfigMap
+  `thalamus-caue-code-p1p2-a95dc142` (inclui `serve.json` do Tailscale) em
+  Recreate (2/2 Ready, `/readyz` 200). `rollout_check.py preflight
+  mint/caue --expect-rendered` retornou `rolled-out`, `errors=0` (apenas
+  warnings conhecidos de `local-path`/probe do Cauê).
+- **Teste sintético:** uma chamada Mint `/responses` com `deepseek-flash`
+  retornou HTTP 200, `output_text="OK"`, correlation id
+  `2bac3ffce16b10f18905b5711626e48f`; `rollout_check.py audit mint` confirmou
+  1 `desktop_ingress`, 1 `admission_admitted`, 1 dispatch e 1 release sem
+  violações/duplicatas. Cauê não recebeu tráfego sintético; readiness em :8080
+  confirmada manualmente.
+- **Incidente colateral:** durante a janela, o nó `tiger` ficou `NotReady`
+  (kubelet/etcd sob saturação de CPU), houve eviction/restart em massa de pods
+  e o `k3s` de `tiger` foi reiniciado para recuperar o nó; os workloads e os
+  pods Thalamus/Mint/Cauê foram recuperados antes da conclusão. A capacidade
+  N-1 continua sendo gate P2/ADR-0503.
