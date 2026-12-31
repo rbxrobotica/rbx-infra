@@ -24,9 +24,10 @@ spec:
         runAsUser: 10001
       containers:
         - name: thalamus-server
-          # Tag pinned via the kustomize images transformer
-          # (kustomization.yml newTag), per Pattern R.
-          image: ghcr.io/rbxrobotica/thalamus-core:latest
+          # Explicitly pinned; kustomization.yml newTag overrides this in the
+          # normal ArgoCD/kustomize path so a raw manifest apply cannot pull
+          # a stale cached :latest digest.
+          image: ghcr.io/rbxrobotica/thalamus-core:sha-2861e61
           imagePullPolicy: IfNotPresent
           args: ["/etc/thalamus/policy.json"]
           ports:

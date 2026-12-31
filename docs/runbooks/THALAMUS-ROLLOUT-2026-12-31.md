@@ -80,10 +80,19 @@ na mensagem vigente do operador.
 
 ### Fase B — Thalamus Core + PostgreSQL (ordem)
 
-1. **[AUTORIZAÇÃO]** Aplicar migrações com credencial `thalamus_migrator` (nunca usar `thalamus_app` para DDL) via imagem nova `thalamus-migrate` / `THALAMUS_MIGRATE_DATABASE_URL`; verificar `schema_migrations` (0008, 0009, 0010) e aplicar em janela de baixa carga imediatamente antes do restart.
-2. **[AUTORIZAÇÃO]** Sincronizar o Application `thalamus` (manual sync, sem `--prune`) ou aplicar apenas `apps/prod/thalamus` revisados: imagem `sha-2861e61` (ou SHA do merge do PR de recuperação/FinOps), `deploy.yml` (probes 5s), `thalamus-policy` (inclui `public-presence-copy`), `maintenance-cronjob.yml` (UTC + startingDeadlineSeconds + recuperação de `outcome_unknown`; requer 0009).
+**Gate de imagem:** o `newTag` deste PR é `sha-2861e61` (merge do PR #27, contém
+0008 e o código de sessão/run idempotente). As migrações 0009/0010 e o
+comportamento `run_outcome_unknown`/recuperação vêm do PR #28 do thalamus-core;
+antes da janela, faça merge do PR #28, aguarde o build `build-image`, e então
+atualize o `newTag` deste manifesto para o SHA do merge (ou execute a Fase B em
+duas etapas: 0008 + `sha-2861e61` agora, 0009/0010 + CronJob de recuperação
+depois). Nunca aplique `apps/prod/thalamus/deploy.yml` isolado com `kubectl
+apply -f`; use ArgoCD ou `kubectl apply -k apps/prod/thalamus`.
+
+1. **[AUTORIZAÇÃO]** Aplicar migrações com credencial `thalamus_migrator` (nunca usar `thalamus_app` para DDL) via imagem nova `thalamus-migrate` / `THALAMUS_MIGRATE_DATABASE_URL`; como gate, verificar `schema_migrations` e confirmar `0008` **e**, se a imagem já incluir o PR #28, `0009`/`0010`, imediatamente antes do restart em janela de baixa carga. (Na primeira etapa, aplicar 0008; não sincronizar ainda o CronJob com recuperação se 0009 não estiver aplicada — o SQL tem guarda `DO`, mas o comportamento novo só existe com a imagem do PR #28.)
+2. **[AUTORIZAÇÃO]** Sincronizar o Application `thalamus` (manual sync, sem `--prune`) ou `kubectl apply -k apps/prod/thalamus`: imagem do SHA correspondente (ver gate acima), `deploy.yml` (probes 5s e imagem pinada), `thalamus-policy` (inclui `public-presence-copy`), `maintenance-cronjob.yml` (UTC + startingDeadlineSeconds + recuperação de `outcome_unknown`; o SQL só executa o UPDATE se `execution_claimed_at` existir).
 3. Verificar: pod 1/1, sem novos restarts; `/readyz` retorna `ready`, `durable_audit: true`, `audit_reachable: true`; `/healthz` 200; logs sem `fatal`; `ConfigMap/thalamus-policy` e `CronJob` sem diff funcional; ArgoCD `thalamus` deve ficar Synced (ou apenas drift de labels ignorado); executar um teste governado mínimo conforme política com credencial delegada (requer autorização de inferência) e verificar lifecycle/audit.
-4. Validar comportamento de run interrompido: claim antigo é recuperado como `outcome_unknown` e retry recebe `409 run_outcome_unknown` sem chamada ao backend (teste local cobre; verificação em produção apenas sintética autorizada).
+4. Validar comportamento de run interrompido (somente com a imagem do PR #28): claim antigo é recuperado como `outcome_unknown` e retry recebe `409 run_outcome_unknown` sem chamada ao backend (teste local cobre; verificação em produção apenas sintética autorizada).
 
 ### Fase C — Gateways desktop (Mint, depois Cauê)
 

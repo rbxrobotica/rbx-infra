@@ -64,19 +64,32 @@ spec:
                 # A server crash between the atomic run execution claim and
                 # finalize leaves a run `executing`. Recover stale claims as
                 # terminal outcome_unknown (never re-execute: provider outcome
-                # may already be billed). Requires migration 0009.
+                # may already be billed). Guarded so an older schema (pre
+                # migration 0009) does not fail the maintenance job; the DO
+                # block only runs once execution_claimed_at exists.
                 - "-c"
                 - >-
-                  UPDATE runs
-                  SET status = 'failed',
-                      execution_state = 'outcome_unknown',
-                      finished_at = now(),
-                      metadata = metadata || jsonb_build_object(
-                          'backend_error', 'execution_interrupted',
-                          'outcome_unknown', true)
-                  WHERE execution_state = 'executing'
-                    AND COALESCE(execution_claimed_at, started_at)
-                        < now() - interval '15 minutes';
+                  DO $do$
+                  BEGIN
+                    IF EXISTS (
+                      SELECT 1 FROM information_schema.columns
+                      WHERE table_schema = current_schema()
+                        AND table_name = 'runs'
+                        AND column_name = 'execution_claimed_at'
+                    ) THEN
+                      UPDATE runs
+                      SET status = 'failed',
+                          execution_state = 'outcome_unknown',
+                          finished_at = now(),
+                          metadata = metadata || jsonb_build_object(
+                              'backend_error', 'execution_interrupted',
+                              'outcome_unknown', true)
+                      WHERE execution_state = 'executing'
+                        AND COALESCE(execution_claimed_at, started_at)
+                            < now() - interval '15 minutes';
+                    END IF;
+                  END
+                  $do$;
               resources:
                 requests:
                   cpu: 10m

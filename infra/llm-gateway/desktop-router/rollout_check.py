@@ -189,7 +189,7 @@ def assess_snapshot(profile, snapshot, rendered, *, expect_rendered=False):
                'missing: ' + ','.join(k for k, v in p1p2_features.items() if not v)
                if not all(p1p2_features.values())
                else 'all P1/P2 durable identity, replay and coordination features present',
-               severity='info')
+               severity='warning')
         matches = live_code == rendered
         _check(checks, 'live_matches_rendered', matches,
                f"live={sha256_text(live_code)[:16]} rendered={sha256_text(rendered)[:16]}",
@@ -408,12 +408,22 @@ def analyze_audit(lines, profile='mint'):
     status_counts = collections.Counter(
         str(e.get('status')) for e in events if e.get('event') == 'inference_response'
     )
+    terminal_corr = {
+        e.get('correlation_id') for e in events
+        if e.get('event') in ('delivery_interrupted', 'route_rejected')
+        and e.get('correlation_id')
+    }
+    rejected_corr = {
+        e.get('correlation_id') for e in events
+        if e.get('event') == 'admission_rejected' and e.get('correlation_id')
+    }
     return {
         'profile': profile,
         'events': dict(sorted(counts.items())),
         'ingress': len(ingress_corr),
         'responses': len(response_corr),
-        'unmatched_ingress': sorted(ingress_corr - response_corr),
+        'unmatched_ingress': sorted(
+            ingress_corr - response_corr - terminal_corr - rejected_corr),
         'admission_rejected_reasons': dict(sorted(reason_counts.items())),
         'response_statuses': dict(sorted(status_counts.items())),
         'max_queue_wait_ms': max(wait_values) if wait_values else None,
