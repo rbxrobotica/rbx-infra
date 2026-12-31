@@ -90,8 +90,13 @@ spec:
                               'backend_error', 'execution_interrupted',
                               'outcome_unknown', true)
                       WHERE execution_state = 'executing'
-                        AND COALESCE(execution_claimed_at, started_at)
+                        AND execution_claimed_at IS NOT NULL
+                        AND execution_claimed_at
                             < now() - interval '15 minutes';
+                    -- Legacy NULL claims written by the pre-heartbeat image
+                    -- are recovered by the new server startup/lazy path using
+                    -- COALESCE(execution_claimed_at, started_at), never by
+                    -- this CronJob during the migration window.
                     END IF;
                   END
                   $do$;
