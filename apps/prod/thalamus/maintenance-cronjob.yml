@@ -62,7 +62,10 @@ spec:
                   SET consumed_tokens = 0, updated_at = now()
                   WHERE period = 'day';
                 # A server crash between the atomic run execution claim and
-                # finalize leaves a run `executing`. Recover stale claims as
+                # finalize leaves a run `executing`. Live servers renew
+                # execution_claimed_at as a lease heartbeat (default 60 s), so
+                # a healthy long-running call stays fresh and is not swept;
+                # only silent claims older than 15 minutes are recovered as
                 # terminal outcome_unknown (never re-execute: provider outcome
                 # may already be billed). Guarded so an older schema (pre
                 # migration 0009) does not fail the maintenance job; the DO

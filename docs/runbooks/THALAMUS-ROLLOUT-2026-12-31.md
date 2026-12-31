@@ -3,7 +3,9 @@
 **Status:** preparado, **não executado**. Nenhum comando de mutação,
 deploy, sync, migração ou backup em produção foi rodado nesta rodada.
 Todo passo marcado **[AUTORIZAÇÃO]** exige aprovação operacional explícita
-na mensagem vigente do operador.
+na mensagem vigente do operador. A investigação de causa raiz dos restarts de
+2026-12-30 está em
+[`THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md`](THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md).
 
 ## 1. Estado real observado (somente leitura, 2026-12-31)
 
@@ -40,7 +42,7 @@ na mensagem vigente do operador.
 1. **Thalamus Core imagem/schema**: Git tem PR #27 (migração 0008) e o PR atual de recuperação/FinOps (0009/0010); live ainda roda `sha-bc7ca57` (pré-#27) e não tem as migrações 0008+.
 2. **GitOps pendente**: sincronizar `thalamus-policy` (workflow `public-presence-copy`) e `thalamus-maintenance` (`timeZone`, `startingDeadlineSeconds` e recuperação de runs `executing` após 0009).
 3. **Gateways fora do GitOps**: ConfigMaps/deployments de Mint e Cauê são geridos manualmente; os ConfigMaps atuais precedem P0 completo e todo P1/P2. ConfigMaps antigos órfãos existem no namespace (`mint-deepseek-code-72hbf68ch8`, `g59ch6tt85`).
-4. **Confiabilidade do PostgreSQL**: restarts recorrentes por timeout de conexão no startup apontam instabilidade/limite de conexões/falha transitória no host `jaguar`; validar `pgbackrest info`, `max_connections`, logs do PostgreSQL e a NetworkPolicy antes da janela.
+4. **Confiabilidade do PostgreSQL e causa dos restarts**: a investigação read-only confirmou que os picos de restart coincidem com reboots dos hosts (`jaguar` 00:29, `tiger` 11:51, `altaica` 13:31 UTC de 2026-12-30) e que o PostgreSQL compartilhado em `jaguar` esgotou `max_connections = 200` (`SQLSTATE 53300` observado em `rbx-identity`, `langfuse` e `rbx-cms`), enquanto `thalamus-server`/`mint-policy` mascaram o erro real como timeout de 5 s do pool `r2d2` e saem com código 1. Antes da janela: confirmar origem dos reboots e logs do PostgreSQL, `pgbackrest info`/restore, conexões ativas por role e orçamento de conexões (PgBouncer/limites por serviço); ver [`THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md`](THALAMUS-RESTART-ROOT-CAUSE-2026-12-30.md).
 5. **HA**: gateways/PVCs e PostgreSQL são single-node (`tiger` e `jaguar`); ver `docs/runbooks/THALAMUS-SHARED-COORDINATION-ASSESSMENT.md`.
 
 ## 2. Compatibilidade entre versões
@@ -75,22 +77,27 @@ na mensagem vigente do operador.
    - copiar `routes.sqlite` de cada PVC para `routes.pre-rollout.sqlite` (comando de backup dentro do pod; requer autorização);
    - confirmar `pgbackrest info`/`check` em `jaguar` (runbook `docs/runbooks/PGBACKREST-BACKUP.md`) e gerar dump lógico pré-migração do banco `thalamus` como camada extra;
    - confirmar que `thalamus-maintenance` não está ativo durante a migração e registrar `schema_migrations` atual.
-3. **[AUTORIZAÇÃO]** Confirmar saúde do PostgreSQL (`jaguar`): conexões ativas, `max_connections`, ausência de restart/lock em andamento e logs; investigar os restarts de `mint-policy`/`thalamus-server` antes de prosseguir.
+3. **[AUTORIZAÇÃO]** Confirmar saúde do PostgreSQL (`jaguar`) e a causa dos restarts: conexões ativas por role/application, `max_connections`, ausência de restart/lock em andamento, logs de 2026-12-30 12:02–13:50 UTC, `pgbackrest info`/`check` e logs dos hosts para a origem dos reboots. Confirmar também que não há reboot/manutenção de nó programado para a janela de rollout. Não prosseguir enquanto o orçamento de conexões ou a manutenção de hosts representar risco de novo crash loop.
 4. Revisar autorização explícita para cada operação da Fase B/C (lista na seção 5).
 
 ### Fase B — Thalamus Core + PostgreSQL (ordem)
 
 **Gate de imagem:** o `newTag` deste PR é `sha-2861e61` (merge do PR #27, contém
-0008 e o código de sessão/run idempotente). As migrações 0009/0010 e o
-comportamento `run_outcome_unknown`/recuperação vêm do PR #28 do thalamus-core;
-antes da janela, faça merge do PR #28, aguarde o build `build-image`, e então
-atualize o `newTag` deste manifesto para o SHA do merge (ou execute a Fase B em
-duas etapas: 0008 + `sha-2861e61` agora, 0009/0010 + CronJob de recuperação
-depois). Nunca aplique `apps/prod/thalamus/deploy.yml` isolado com `kubectl
-apply -f`; use ArgoCD ou `kubectl apply -k apps/prod/thalamus`.
+0008 e o código de sessão/run idempotente). As migrações 0009/0010, o
+comportamento `run_outcome_unknown`/recuperação, o heartbeat/lease de runs e o
+probe direto de conexão PostgreSQL vêm do PR #28 do thalamus-core; antes da
+janela, faça merge do PR #28, aguarde o build `build-image`, e então atualize o
+`newTag` deste manifesto para o SHA do merge (ou execute a Fase B em duas
+etapas: 0008 + `sha-2861e61` agora, 0009/0010 + heartbeat + CronJob de
+recuperação depois). O heartbeat usa `THALAMUS_RUN_HEARTBEAT_SECONDS` (default
+60 s, limitado a metade de `THALAMUS_STALE_RUN_SECONDS`, default 900 s), então
+execuções longas legítimas não são varridas como `outcome_unknown`; o CronJob
+diário continua recuperando apenas leases sem heartbeat há mais de 15 min.
+Nunca aplique `apps/prod/thalamus/deploy.yml` isolado com `kubectl apply -f`;
+use ArgoCD ou `kubectl apply -k apps/prod/thalamus`.
 
 1. **[AUTORIZAÇÃO]** Aplicar migrações com credencial `thalamus_migrator` (nunca usar `thalamus_app` para DDL) via imagem nova `thalamus-migrate` / `THALAMUS_MIGRATE_DATABASE_URL`; como gate, verificar `schema_migrations` e confirmar `0008` **e**, se a imagem já incluir o PR #28, `0009`/`0010`, imediatamente antes do restart em janela de baixa carga. (Na primeira etapa, aplicar 0008; não sincronizar ainda o CronJob com recuperação se 0009 não estiver aplicada — o SQL tem guarda `DO`, mas o comportamento novo só existe com a imagem do PR #28.)
-2. **[AUTORIZAÇÃO]** Sincronizar o Application `thalamus` (manual sync, sem `--prune`) ou `kubectl apply -k apps/prod/thalamus`: imagem do SHA correspondente (ver gate acima), `deploy.yml` (probes 5s e imagem pinada), `thalamus-policy` (inclui `public-presence-copy`), `maintenance-cronjob.yml` (UTC + startingDeadlineSeconds + recuperação de `outcome_unknown`; o SQL só executa o UPDATE se `execution_claimed_at` existir).
+2. **[AUTORIZAÇÃO]** Sincronizar o Application `thalamus` (manual sync, sem `--prune`) ou `kubectl apply -k apps/prod/thalamus`: imagem do SHA correspondente (ver gate acima), `deploy.yml` (probes com folga secundária: readiness timeout 5 s, liveness timeout 2 s; imagem pinada), `thalamus-policy` (inclui `public-presence-copy`), `maintenance-cronjob.yml` (UTC + startingDeadlineSeconds + recuperação de `outcome_unknown`; o SQL só executa o UPDATE se `execution_claimed_at` existir e respeita o heartbeat).
 3. Verificar: pod 1/1, sem novos restarts; `/readyz` retorna `ready`, `durable_audit: true`, `audit_reachable: true`; `/healthz` 200; logs sem `fatal`; `ConfigMap/thalamus-policy` e `CronJob` sem diff funcional; ArgoCD `thalamus` deve ficar Synced (ou apenas drift de labels ignorado); executar um teste governado mínimo conforme política com credencial delegada (requer autorização de inferência) e verificar lifecycle/audit.
 4. Validar comportamento de run interrompido (somente com a imagem do PR #28): claim antigo é recuperado como `outcome_unknown` e retry recebe `409 run_outcome_unknown` sem chamada ao backend (teste local cobre; verificação em produção apenas sintética autorizada).
 
@@ -113,11 +120,13 @@ apply -f`; use ArgoCD ou `kubectl apply -k apps/prod/thalamus`.
 
 ## 5. Autorizações operacionais necessárias (não executadas)
 
+- Acesso read-only aos hosts (`journalctl`, `/var/log/apt`, `unattended-upgrades`) e ao PostgreSQL de `jaguar` (`pg_stat_activity`, `SHOW max_connections`, logs, `pgbackrest info`/`check`), para fechar a causa dos reboots e validar backup/conexões.
 - Leitura/uso de credenciais de migrador (`thalamus_migrator`) e execução de migrações 0008/0009/0010 no PostgreSQL de produção.
 - Criação/atualização de backups (YAML, dump PostgreSQL, cópia `routes.sqlite` dentro dos pods).
 - `kubectl apply`/ArgoCD sync de recursos em `thalamus` e `llm-gateway` (imagem, probes, policy, CronJob, ConfigMaps e Deployments dos gateways).
 - Restart/rollout de `thalamus-server`, `mint-deepseek` e `thalamus-caue`.
 - Testes sintéticos que gerem inferência real/cobrável ou acessem credenciais de provedores.
+- Mitigação de capacidade de conexões do PostgreSQL compartilhado (PgBouncer, limites por role/serviço ou ajuste de `max_connections` com memória medida), e política/janela de manutenção de nós com drain/PDB antes de novos reboots.
 - Alterações de secrets, DNS, kubeconfig, ou qualquer operação fora desta lista.
 
 ## 6. Próximos passos após o rollout
