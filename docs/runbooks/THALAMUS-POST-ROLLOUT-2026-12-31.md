@@ -158,11 +158,14 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
      `schema_migrations` (0001–0010), contagens de `audit_events`, `runs`,
      `run_ledger`, `sessions`, e uma linha de auditoria conhecida; registrar
      RTO/RPO e hash/ID do backup.
-   - **R2 (PITR):** restaurar para timestamp anterior e posterior a uma
-     transação marcadora sintética criada **apenas na instância descartável**
-     ou usando um backup full + WAL de um timestamp conhecido; verificar que
-     o estado corresponde ao alvo (`pg_controldata`/`recovery.signal`/consulta
-     de controle); registrar RPO observado (<= 60s de archive_timeout + cópia).
+   - **R2 (PITR):** selecionar um par de timestamps reais de transações de
+     produção (duas linhas de `audit_events` com `created_at` próximos), antes
+     do drill; restaurar dois alvos com `recovery_target_time` usando o WAL
+     arquivado da produção e verificar que a linha anterior existe e a
+     posterior está ausente no alvo mais antigo. Uma marcadora criada apenas
+     na instância descartável não entra no WAL arquivado e não exercita PITR.
+     Registrar evidência de `pg_controldata`/recuperação e RPO observado
+     (<= 60s de archive_timeout + cópia).
    - **R3 (off-site):** repetir R1 a partir do repo2 com a chave de restore
      (sem credenciais de produção no alvo); comparar checksum/contagens;
      apagar a instância/segredos temporários e anexar evidência redigida ao
