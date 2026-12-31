@@ -24,10 +24,10 @@ spec:
         runAsUser: 10001
       containers:
         - name: thalamus-server
-          # Explicitly pinned; kustomization.yml newTag overrides this in the
-          # normal ArgoCD/kustomize path so a raw manifest apply cannot pull
-          # a stale cached :latest digest.
-          image: ghcr.io/rbxrobotica/thalamus-core:sha-2861e61
+          # Pinned exclusively via kustomization.yml newTag (Pattern R: no
+          # hardcoded sha here). Always deploy via ArgoCD or
+          # `kubectl apply -k apps/prod/thalamus`, never raw `kubectl apply -f`.
+          image: ghcr.io/rbxrobotica/thalamus-core:latest
           imagePullPolicy: IfNotPresent
           args: ["/etc/thalamus/policy.json"]
           ports:
