@@ -170,6 +170,192 @@ requests or claim a financial hard cap based on the circuit breaker alone.
 
 See [ADR-0031](https://github.com/rbxrobotica/rbx-governance/blob/main/docs/adr/ADR-0031-ai-finops-and-inference-resilience.md).
 
+### Bounded admission, conversation isolation and auditable errors (P0.1–P0.5)
+
+Ingress logs a credential-free correlation event before authentication or
+admission. An incoming valid `X-Correlation-Id` or `X-Request-Id` is preserved;
+otherwise the bridge generates an opaque 32-hex identifier. Every inference and
+error response carries `X-Correlation-Id`, and structured errors include it in
+the JSON body. Telemetry records correlation, tenant/user identifiers, path,
+phase, reason, source, category, status, retry eligibility, `next_eligible_at`
+when known, dispatch occurrence, queue depth and queue wait. Prompt content,
+credentials and provider keys are never logged.
+
+Conversation identity is the logical thread/conversation, never historical item
+IDs. Supported thread headers are `session-id`, `session_id`, `x-session-id`,
+`x-codex-session-id`, `thread-id` and `x-codex-thread-id`; turn metadata may also
+supply `thread_id`, `conversation_id` or `session_id`. Otherwise a conversation
+ID or `previous_response_id` scopes the reservation. Parent and child/subagent
+threads therefore proceed independently even when they share inherited history
+or item IDs. Response/item identifiers remain ownership evidence for affinity:
+they are checked against the authenticated tenant and cross-tenant reads are
+rejected with `cross_tenant_access_denied`.
+
+Same-conversation transitions use FIFO local waiters plus a tenant-scoped
+SHA-256 lock filename under the affinity volume's `route-locks` directory; lock
+files are not sharded, avoiding false collisions. In durable mode, legacy P1
+unscoped affinity rows are lazily migrated on first authorized access, with
+ownership recorded for response/item keys. The conversation lock is acquired
+before an execution slot is requested, so waiting on a conversation never
+consumes one of the three execution slots, and locks and slots are released on
+every exit.
+
+All pending work shares one bounded FIFO pending accounting in `GracefulDrain`:
+requests waiting for a busy conversation reservation and requests waiting for
+execution capacity are both counted against the global queue limit and against
+tenant and per-tenant-user limits. Conversation waiters do not consume
+execution slots; once a conversation reservation is granted they transition to
+capacity waiters without losing their queue position or per-tenant/user count.
+A new request uses an immediate reservation/admission fast path only when no
+waiter ahead needs capacity; otherwise it is queued. This keeps independent
+conversations concurrent while preventing same-conversation contention from
+bypassing the global, tenant or user bounds.
+
+One monotonic admission deadline starts at ingress of `mediate` and covers both
+the conversation-reservation wait and the execution-capacity wait. The deadline
+is checked before granting a conversation reservation, before admitting a slot,
+and again immediately before any classifier or provider dispatch. `timeout=0`
+or an explicitly expired deadline is rejected even when a slot is free; expired
+or canceled requests return a structured local error with
+`dispatch_occurred: false`, release pending leases, conversation locks and
+execution slots, and never invoke policy dispatch/release, classifier or
+provider. Provider connect/processing timeouts remain independent and begin only
+after admission and dispatch. Per-tenant and per-tenant-user queue limits
+prevent one caller from occupying the whole queue. Disconnect polling while
+waiting for a conversation lock or capacity cancels the request before dispatch.
+`/readyz` reports 503 while draining. Configuration is read by the rendered
+bridge at startup:
+
+| Environment variable | Default | Meaning |
+|---|---|---|
+| `THALAMUS_MAX_QUEUE` | `32` | Maximum pending requests, including conversation-reservation and capacity waiters (three active slots are additional) |
+| `THALAMUS_ADMISSION_DEADLINE_SECONDS` | `30` | Monotonic end-to-end admission deadline covering conversation-reservation and capacity waits |
+| `THALAMUS_MAX_QUEUED_PER_TENANT` | `8` | Maximum pending requests for one tenant |
+| `THALAMUS_MAX_QUEUED_PER_USER` | `4` | Maximum pending requests for one tenant+user identity |
+| `THALAMUS_AFFINITY_DB` | unset | Durable affinity/callback/circuit/lock state path |
+
+Actionable failures use `{"type":"error","error":{...}}` with `code`/`reason`,
+human-readable `message`, `source` (`local`, `provider`, `policy`, `circuit`),
+`phase`, `category`, `status`, `retryable`, `dispatch_occurred`,
+`correlation_id`, and optional `provider_status`, `retry_after` and
+`next_eligible_at`. Local admission/conflict rejections are HTTP 429 with
+`source: local` and `dispatch_occurred: false`; distinct reasons include
+`local_admission_queue_full`, `local_admission_tenant_limit`,
+`local_admission_user_limit`, `local_admission_deadline_exceeded`,
+`session_reservation_conflict` and `local_service_draining`. A request whose
+unified admission deadline expires while blocked on a busy conversation
+reservation reports HTTP 429 `session_reservation_conflict` with `phase:
+reservation`; deadline expiry while waiting for capacity reports
+`local_admission_deadline_exceeded` with `phase: admission`; an already expired
+deadline rejected before reservation/dispatch reports
+`local_admission_deadline_exceeded`. Cancellation reports HTTP 499
+`client_cancelled`. Provider 429 is
+`provider_rate_limited` with `source: provider`, `dispatch_occurred: true`,
+`provider_status: 429` and `Retry-After` only when the provider supplied one.
+A skipped circuit is `circuit_open` with real eligibility time. Policy denials
+are mapped to `budget_denied`, `institutional_quota_denied` or `policy_denied`
+without echoing policy content. Invalid JSON/model requests return HTTP 400
+`invalid_request`. No local rejection invents `Retry-After` or creates provider
+spend.
+
+P0.1–P0.5 acceptance criteria covered by regression tests:
+
+1. Same-conversation saturation: with `THALAMUS_MAX_QUEUE=1`, one active
+   conversation request, a same-conversation waiter consumes the single pending
+   position, further same-conversation requests receive `local_admission_queue_full`
+   with `dispatch_occurred: false`, and no execution slot is consumed while
+   waiting for the conversation reservation.
+2. Global, tenant and tenant-scoped per-user pending limits apply equally to
+   conversation-reservation waiters and capacity waiters; releasing or
+   cancelling a waiter clears all counters.
+3. An expired monotonic deadline — including `acquire(timeout=0)` with a free
+   slot and the exact monotonic boundary — rejects as
+   `local_admission_deadline_exceeded`.
+4. Deadline expiry while waiting for a conversation reservation returns a
+   structured 429, releases the pending lease and leaves the lock available;
+   provider/classifier dispatch count is unchanged.
+5. Deadline expiry while waiting for execution capacity returns structured 429
+   `local_admission_deadline_exceeded`, releases pending lease and conversation
+   lock, and performs no dispatch (even for an `AUTO` request that would have
+   invoked the classifier).
+6. Cancellation during reservation wait and during capacity wait returns 499
+   `client_cancelled` with `dispatch_occurred: false`, clears pending/active
+   state, releases the conversation lock, and never dispatches the canceled
+   request. A real HTTP socket disconnect while queued is detected by the
+   cancellation polling and produces the same release/no-dispatch behavior.
+7. Provider and classifier failure paths after admission release execution
+   slots, pending state and conversation locks and allow a subsequent request
+   on the same conversation to succeed.
+8. Every rejected, expired or canceled request above has zero classifier or
+   provider dispatch; rejected work creates no policy dispatch/release,
+   monitored spend or billed spend.
+9. Independent conversations and parent/child subagents with shared history
+   proceed concurrently on both rendered profiles; same-conversation work
+   serializes under the unified reservation/admission flow.
+10. Integrated Mint and Cauê profiles rerun the multi-client load regression and
+    the P0.5 deadline/reservation/concurrency diagnostics.
+
+P0 evidence (run without paid inference):
+
+- `python3 -B -m unittest -v` — 38 tests pass (31 existing tests plus 7 new
+  P0.5 regression tests; all 31 earlier tests still pass). The earlier suite
+  covers each local 429 path, provider 429 vs circuit-open metadata, policy
+  budget/quota vs invalid request, tenant isolation and legacy migration,
+  shared-history subagents, same-thread serialization, cancellation before
+  dispatch, and no execution slot held while waiting a conversation lock.
+- Deterministic P0.5 diagnostics emitted by the suite on both Mint and Cauê:
+  - `p0_5_reservation_queue`: `max_queue=1 pending_reservation=1 rejected=1
+    dispatch=2 max_active=1` per profile.
+  - `p0_5_deadline_regression`: `reservation_expired=1 capacity_expired=1
+    rejected_dispatch=0` per profile.
+  - `p0_5_concurrency_regression`: `parent_child=2 independent=2 max_active=2`
+    per profile.
+- Simulated-provider load regression (`test_p0_4_...`) on both Mint and Cauê
+  profiles: Codex parent continuation, child/subagent with shared history,
+  five independent sessions and two Responses-compatible OpenCode fixture
+  sessions (nine accepted requests, simulated 200 ms provider delay). Observed
+  9 accepted / 9 provider dispatches / 9 releases, `max_active=3`, no duplicate
+  dispatch, no unexplained 429, and approximately 0.4 s maximum queue wait with
+  all responses HTTP 200. Queue depth/wait/outcome metrics are emitted in
+  `audit_event` JSON lines (`desktop_ingress`, `admission_queued`,
+  `admission_admitted`, `admission_rejected`, `inference_response`,
+  `provider_skipped`, `delivery_interrupted`).
+- Both rendered scripts compile after every change:
+  `python3 -B render.py mint /tmp/mint-gateway.py` and
+  `python3 -B render.py caue /tmp/caue-gateway.py`.
+
+Rollout and rollback for P0 require explicit operator approval and are separate
+from implementation approval:
+
+1. Back up the existing affinity SQLite database and both bridge ConfigMaps.
+   Render both profiles and run the full test suite; review the generated
+   single-file bridges against the live ConfigMap and deployment.
+2. Roll out during low load, one bridge at a time, using the existing replica
+   and strategy constraints. Verify `/readyz`, one known continued thread (legacy
+   affinity migration), a new classifier-routed turn, authenticated errors with
+   correlation IDs, a same-conversation saturation/deadline check showing
+   reservation waiters in `admission_queued` / `admission_rejected` with
+   `dispatch_occurred: false`, and that provider dispatch/release receipts match
+   accepted requests.
+3. Roll back by restoring the previous source and policy ConfigMaps and
+   restarting the respective deployment. Because the older bridge cannot read
+   tenant-scoped affinity rows, restore the pre-rollout affinity backup if
+   rollback must preserve affinity for sessions established before rollout;
+   otherwise expect pinned continuation sessions to require recovery/new threads.
+
+Unresolved risks / next gates: the OpenCode P0.4 case uses a simulated
+Responses-compatible client fixture; live OpenCode protocol conformance and
+client error rendering remain P3. Durable request identity/idempotency,
+exposure reservation/reconciliation and crash recovery remain P1; cross-node
+HA and coordinated storage remain P2. Local FIFO admission and file locks rely
+on one bridge's shared process/PVC semantics and are not a cross-node queue;
+conversation waiters are accounted in the local pending queue, while cross-node
+file-lock contention is still resolved by the lock file after local reservation
+waiting. In-flight disconnects after dispatch are still governed by provider
+observation and are never automatically redispatched; budget/quota
+classification depends on policy denial metadata containing stable budget/quota
+markers. Queue metrics are currently audit log events, not Prometheus counters.
+
 ## P2 — graceful termination and durable idempotency proposal
 
 The generated Mint and Cauê bridges handle SIGTERM/SIGINT by closing inference
