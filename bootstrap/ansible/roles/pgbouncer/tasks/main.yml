@@ -47,6 +47,17 @@
   no_log: true
   notify: Restart pgbouncer
 
+- name: Verify UFW is active before exposing PgBouncer
+  command: ufw status
+  register: pgbouncer_ufw_status
+  changed_when: false
+
+- name: Refuse to expose PgBouncer without an active firewall
+  assert:
+    that:
+      - "'Status: active' in pgbouncer_ufw_status.stdout"
+    fail_msg: "UFW is not active; refusing to bind PgBouncer on the public/cluster interface."
+
 - name: Allow k3s nodes to reach PgBouncer
   ufw:
     rule: allow

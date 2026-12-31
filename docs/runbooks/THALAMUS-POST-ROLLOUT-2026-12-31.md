@@ -183,7 +183,9 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   transaction pooling, `listen_port=6432`, `auth_type=scram-sha-256`, userlist
   0600 gerada do pass; limites iniciais `max_client_conn=120`,
   `default_pool_size=20`, `reserve_pool_size=5`, `max_db_connections=25`,
-  `server_idle_timeout=60`, `query_wait_timeout=5`, UFW somente IPs k3s;
+  `server_idle_timeout=60`, `query_wait_timeout=5`, `client_idle_timeout=0`,
+  keepalives 60/10/3, UFW assert ativo e somente IPs k3s; admin `pgbouncer`
+  usa pass `rbx/thalamus/pgbouncer-admin-password`;
   backend cap abaixo do role limit 60. Plano detalhado e matriz por serviço em
   `docs/runbooks/PGBOUNCER-GOVERNED-POOLING.md`.
 - Sequência: instalar PgBouncer em `jaguar` sem restart do PostgreSQL → validar
@@ -272,7 +274,8 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
 
 1. **GitOps/sync:** revisar e mergear os PRs desta rodada; autorizar ArgoCD
    manual sync sem prune de `llm-gateway` e `thalamus` (adoção dos gateways
-   no GitOps; atualização dos alertas).
+   no GitOps; atualização dos alertas). O sync dos gateways mudará os hashes
+   dos ConfigMaps e os probes de Cauê, causando rollout controlado.
 2. **Sessões OpenCode:** autorizar janela para configurar/ativar
    `rbx-agent-bridge`/provider Thalamus no OpenCode e executar **um** teste
    sintético mínimo (custo mínimo; sem retries) para validar o caminho
@@ -288,8 +291,10 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
    `archive_mode`, primeiro full backup, habilitação de timers, configuração
    off-site rsync.net e execução dos drills R1–R3 em alvo descartável/`bengal`
    com evidência redigida.
-5. **PgBouncer:** autorizar instalação/ativação do role `pgbouncer` em
-   `jaguar` (porta 6432/UFW somente IPs k3s), redirecionamento do Endpoint
+5. **PgBouncer:** autorizar a criação da senha de admin
+   `rbx/thalamus/pgbouncer-admin-password` no pass, instalação/ativação do role
+   `pgbouncer` em `jaguar` (porta 6432/UFW somente IPs k3s), validação de auth
+   SCRAM em ambiente descartável, redirecionamento do Endpoint
    `thalamus-postgres` para 6432, canário sintético e expansão faseada por
    banco/serviço após medição de pico.
 6. **Observabilidade:** autorizar deploy de `postgres_exporter`/exporter

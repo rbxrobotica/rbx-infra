@@ -25,6 +25,12 @@ spec:
       dnsPolicy: ClusterFirst
       restartPolicy: Always
       schedulerName: default-scheduler
+      # fsGroup lets the gateway user read the private secret (0440) and write
+      # the affinity PVC; Tailscale stays root only inside its own container.
+      securityContext:
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       # The Tailscale sidecar may terminate independently; this timeout bounds
       # the gateway's graceful drain but does not guarantee the sidecar stays
       # up for the whole drain (documented residual gap).
@@ -70,6 +76,15 @@ spec:
             limits:
               cpu: 300m
               memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 10001
+            runAsNonRoot: true
+            runAsUser: 10001
           terminationMessagePath: /dev/termination-log
           terminationMessagePolicy: File
           volumeMounts:
@@ -123,7 +138,7 @@ spec:
         - name: private
           secret:
             secretName: mint-desktop
-            defaultMode: 420
+            defaultMode: 288
             items:
               - key: deepseek
                 path: deepseek

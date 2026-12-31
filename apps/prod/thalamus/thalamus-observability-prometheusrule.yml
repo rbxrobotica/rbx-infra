@@ -107,6 +107,16 @@ spec:
             description: "No successful maintenance Job in 26 hours, or never succeeded after the initial grace period. Check CronJob suspension, schema preconditions and PostgreSQL reachability."
     - name: rbx.thalamus.desktop-gateways
       rules:
+        - alert: RBXDesktopGatewayPodsAbsent
+          expr: |
+            absent(kube_pod_status_ready{namespace="llm-gateway",pod=~"mint-deepseek-.*|thalamus-caue-.*"})
+          for: 2m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-desktop
+          annotations:
+            summary: "Desktop gateway pods are missing from monitoring"
+            description: "No Mint/Cauê pod readiness series is visible (for example during a Recreate gap or kube-state-metrics failure); verify break-glass ingress path and rollback."
         - alert: RBXDesktopGatewayPodNotReady
           expr: |
             max by (namespace, pod) (kube_pod_status_ready{namespace="llm-gateway",pod=~"mint-deepseek-.*|thalamus-caue-.*",condition="true"}) == 0
@@ -130,6 +140,26 @@ spec:
 
     - name: rbx.thalamus.node-capacity
       rules:
+        - alert: RBXNodeNotReady
+          expr: |
+            kube_node_status_condition{condition="Ready",status="true"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            rbx_workstream: capacity
+          annotations:
+            summary: "Cluster node is NotReady"
+            description: "A node has not reported Ready=true for 2 minutes. Check kubelet/etcd latency and node pressure; do not evict or restart control-plane nodes blindly."
+        - alert: RBXNodePressure
+          expr: |
+            kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure",status="true"} == 1
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: capacity
+          annotations:
+            summary: "Node reports resource pressure"
+            description: "A node reports MemoryPressure, DiskPressure or PIDPressure for 5 minutes; inspect workloads, logs and etcd fsync latency before scheduling more."
         - alert: RBXNodeCPUHigh
           expr: |
             100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90

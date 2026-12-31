@@ -160,10 +160,14 @@ goes to the audit repository, not here.
   instance (never production); verify `schema_migrations` 0001–0010, counts for
   `audit_events`, `runs`, `run_ledger`, `sessions`, and one known audit row;
   record backup ID, RTO and RPO.
-- **R2 PITR:** restore to a timestamp before and after a known marker (create
-  the marker only in the disposable fixture, or use an existing backup/WAL
-  timestamp); verify the state at target and record `pg_controldata`/recovery
-  evidence and observed RPO (archive_timeout is 60 s plus transfer).
+- **R2 PITR:** select a known pair of real production transaction timestamps
+  (for example two `audit_events` rows with `created_at` bracketing a short
+  interval) before the drill; restore two targets around them with
+  `recovery_target_time` from the archived production WAL and verify the first
+  row is present and the later row is absent at the earlier target. A marker
+  created only in a disposable instance is not in the production WAL and does
+  not exercise PITR. Record `pg_controldata`/recovery evidence and observed
+  RPO (archive_timeout 60 s plus transfer).
 - **R3 off-site restore:** repeat R1 from repo2 with a restore-only key after
   the rsync.net account exists; compare counts/hash; wipe the target and
   temporary secrets; retain redacted evidence. Do not declare PITR/HA until all

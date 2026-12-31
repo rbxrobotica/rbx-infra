@@ -4,7 +4,7 @@
 # cluster can validate governed pooling before the shared fleet is migrated.
 pgbouncer_listen_port: 6432
 # Bound to the host's cluster address plus loopback; UFW allows only k3s nodes.
-pgbouncer_listen_addresses: "{{ ansible_host | default('161.97.147.76') }},127.0.0.1"
+pgbouncer_listen_addresses: "{{ ansible_host }},127.0.0.1"
 pgbouncer_unix_socket_dir: /var/run/postgresql
 pgbouncer_config_path: /etc/pgbouncer/pgbouncer.ini
 pgbouncer_userlist_path: /etc/pgbouncer/userlist.txt
@@ -27,7 +27,10 @@ pgbouncer_max_db_connections: 25
 pgbouncer_server_idle_timeout: 60
 pgbouncer_server_lifetime: 3600
 pgbouncer_query_wait_timeout: 5
-pgbouncer_client_idle_timeout: 300
+pgbouncer_client_idle_timeout: 0
+pgbouncer_tcp_keepalives_idle: 60
+pgbouncer_tcp_keepalives_interval: 10
+pgbouncer_tcp_keepalives_count: 3
 pgbouncer_ignore_startup_parameters: extra_float_digits
 
 pgbouncer_databases:
@@ -39,3 +42,5 @@ pgbouncer_databases:
 pgbouncer_users:
   - name: thalamus_app
     password_pass_key: rbx/thalamus/db-password
+  - name: pgbouncer
+    password_pass_key: rbx/thalamus/pgbouncer-admin-password

@@ -27,12 +27,18 @@ servidor nunca ultrapassam o menor dos limites: `max_db_connections`, role
 - `[databases] thalamus = host=127.0.0.1 port=5432 dbname=thalamus
   pool_mode=transaction pool_size=20`.
 - `auth_type=scram-sha-256`, `auth_file=/etc/pgbouncer/userlist.txt` (0600,
-  gerado do pass `rbx/thalamus/db-password` em `delegate_to: localhost`, sem
-  segredo no Git).
+  gerado do pass `rbx/thalamus/db-password` e do admin
+  `rbx/thalamus/pgbouncer-admin-password` em `delegate_to: localhost`, sem
+  segredo no Git). Antes do canário, validar em ambiente descartável que a
+  versão do pacote Ubuntu aceita a senha em texto claro no `auth_file` para
+  SCRAM de cliente e servidor; o userlist usa 0600 e nunca é logado. O papel
+  inclui assert de UFW ativo antes de expor `:6432` e nega a execução se o
+  firewall estiver inativo.
 - Limites: `max_client_conn=120`, `default_pool_size=20`, `min_pool_size=2`,
   `reserve_pool_size=5`, `reserve_pool_timeout=1`, `max_db_connections=25`,
   `server_idle_timeout=60`, `server_lifetime=3600`, `query_wait_timeout=5`,
-  `client_idle_timeout=300`.
+  `client_idle_timeout=0` (não derrubar pools desktop ociosos),
+  `tcp_keepalives_idle=60/interval=10/count=3` (detecta clientes órfãos).
 - `pool_mode=transaction` exige que os clientes não usem estado de sessão,
   advisory locks de sessão ou prepared statements entre transações; o
   `thalamus-server` usa transações SQL curtas (migrações continuam diretas em
