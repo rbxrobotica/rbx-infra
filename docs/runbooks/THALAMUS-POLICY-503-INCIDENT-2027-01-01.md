@@ -134,6 +134,21 @@ a investigação.
    cobre probes ≥5 s, startupProbe, GitOps/configMapGenerator e os modelos
    permitidos. `test_router`, `test_p2_failover`, `test_rollout_check` e
    `test_gitops_render_sync` continuam verdes (92 testes no desktop-router).
+6. **Achado durante o próprio rollout (2027-01-01 12:42–14:04 UTC):** o PR #506
+   também trouxe probes `exec` Python para Mint/Cauê; sob a saturação de CPU
+   do `tiger` (PSI ~97%) cada probe virou um processo Python lento, consumindo
+   CPU e estourando timeout. O `thalamus-caue` (Recreate, réplica única) entrou
+   em restart loop e ficou sem endpoint por alguns minutos; o rollout do Mint
+   criou pods extras/Pending e o apiserver/etcd do `tiger` ficou lento. Ação
+   emergencial aplicada e refletida no GitOps: probes de `startup`/`readiness`
+   de Mint e Cauê trocadas para **`tcpSocket` nativo** (`desktop` 18192 no
+   Mint; `callback` 4000 no Cauê; a frente do Cauê é loopback-only), timeout
+   1 s, período 5 s; `/readyz` permanece para verificação autenticada/manual.
+   Cauê voltou 2/2 e Mint 2/2 com endpoints ativos; pods antigos/Pending foram
+   removidos. Lição: probes não devem executar Python em pods com request de
+   CPU baixo em nó saturado; `tcpSocket`/HTTP de kubelet não criam processos
+   no container. A estratégia `Recreate` de Cauê e a réplica única continuam
+   um risco de janela de indisponibilidade até o gate de capacidade N-1.
 
 ## 5. Segurança da sessão e FinOps
 
@@ -160,8 +175,11 @@ a investigação.
    de 5 s, `RollingUpdate maxUnavailable: 0/maxSurge: 1` e ConfigMaps
    hasheados. O sync criará um novo pod antes de terminar o antigo; se o
    cluster não tiver CPU para o surge, o rollout fica Pending em vez de gerar
-   outage (verificar capacidade antes). Validar `/readyz`/`/healthz`,
-   endpoints prontos, 0 restarts e ausência de eventos de timeout de probe.
+   outage (verificar capacidade antes; o P0 mostrou que o `tiger` saturado
+   pode tornar mounts/containers lentos e gerar atraso de apiserver/etcd).
+   Validar `/readyz`/`/healthz`, endpoints prontos, 0 restarts e ausência de
+   eventos de timeout de probe; para Mint/Cauê, usar probes `tcpSocket`
+   (`desktop`/`callback`) e evitar `exec` Python nesses pods.
 3. Sync de `llm-gateway` para Mint/Cauê com retry/circuit fix; verificar
    `/readyz` e logs; não executar inferência paga desnecessária.
 4. Rollback: reverter revisão/sync para a imagem/config anterior ou

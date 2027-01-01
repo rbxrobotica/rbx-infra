@@ -27,6 +27,11 @@ python3 -B infra/llm-gateway/desktop-router/render.py caue apps/prod/llm-gateway
 `caue-serve.json` is the Tailscale `serve.json` mounted at `/etc/ts-serve`;
 keep it in sync with the gateway's loopback port (`127.0.0.1:8080`).
 
+Startup/readiness probes use native `tcpSocket` (`desktop` for Mint, `callback`
+for Cauê), not exec-Python. On a CPU-starved node (`tiger` P0, 2027-01-01),
+spawning Python in probes timed out, accumulated CPU load and caused restart
+loops; keep `/readyz` for authenticated/manual checks and avoid exec probes.
+
 ## Rollout and rollback
 
 **Prerequisites:** apply only after the target bridge code version has passed
