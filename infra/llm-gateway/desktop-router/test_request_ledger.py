@@ -699,6 +699,104 @@ class RenderedP1Tests(unittest.TestCase):
         self.assertIn(retry_status, (200, 409))
         self.assertEqual(len(calls), 1)
 
+    def test_rendered_policy_connection_refused_is_pre_dispatch_503_and_no_circuit_poison(self):
+        namespace, server, calls, _ = self._gateway('mint')
+
+        def refused(_call):
+            raise ConnectionRefusedError(111, 'Connection refused')
+
+        namespace['policy_call'] = refused
+        headers = codex_headers(thread='thread-policy-refused', turn='turn-policy-refused')
+        headers['x-session-id'] = 'thread-policy-refused'
+        status, _, raw = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'must not dispatch'}, headers)
+        self.assertEqual(status, 503)
+        error = json.loads(raw)['error']
+        self.assertEqual(error['reason'], 'gateway_unavailable')
+        self.assertFalse(error['dispatch_occurred'])
+        self.assertEqual(calls, [])
+        snapshot = namespace['IDEMPOTENCY'].snapshot()
+        self.assertEqual(snapshot['requests'].get('not_executed'), 1)
+        self.assertEqual(snapshot['exposure_micros'], 0)
+        connection = sqlite3.connect(namespace['ROUTER'].database)
+        try:
+            state, failures = connection.execute(
+                "SELECT state, failures FROM circuits WHERE model='deepseek-flash'"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual((state, failures), ('closed', 0))
+
+    def test_rendered_policy_call_retries_only_connection_refused(self):
+        import uuid
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                namespace = {'__name__': 'test_gateway'}
+                exec(compile(render(profile), profile, 'exec'), namespace)
+                namespace['POLICY_RETRY_DELAYS'] = (0, 0)
+                audit_id = str(uuid.uuid4())
+                attempts = {'count': 0}
+
+                class Reply:
+                    status = 200
+
+                    def read(self, _limit):
+                        return json.dumps({
+                            'decision': 'Allow',
+                            'backend_content': json.dumps({'ok': True}),
+                            'post_call': {
+                                'status': 'Valid',
+                                'executable_by_agent': True,
+                                'schema_valid': True,
+                                'audit_id': audit_id,
+                            },
+                        }).encode()
+
+                class FakeConnection:
+                    def __init__(self, *_args, **_kwargs):
+                        pass
+
+                    def request(self, *_args, **_kwargs):
+                        attempts['count'] += 1
+                        if attempts['count'] == 1:
+                            raise ConnectionRefusedError(111, 'refused')
+
+                    def getresponse(self):
+                        return Reply()
+
+                    def close(self):
+                        pass
+
+                with patch.object(namespace['http'].client, 'HTTPConnection', FakeConnection):
+                    audit, outcome = namespace['policy_call']({'probe': True})
+                self.assertEqual(audit, audit_id)
+                self.assertEqual(outcome, {'ok': True})
+                self.assertEqual(attempts['count'], 2)
+
+                failing = {'count': 0}
+
+                class AlwaysRefused(FakeConnection):
+                    def request(self, *_args, **_kwargs):
+                        failing['count'] += 1
+                        raise ConnectionRefusedError(111, 'refused')
+
+                with patch.object(namespace['http'].client, 'HTTPConnection', AlwaysRefused):
+                    with self.assertRaises(ConnectionRefusedError):
+                        namespace['policy_call']({'probe': True})
+                self.assertEqual(failing['count'], namespace['POLICY_CONNECT_ATTEMPTS'])
+
+                reset = {'count': 0}
+
+                class ResetOnce(FakeConnection):
+                    def request(self, *_args, **_kwargs):
+                        reset['count'] += 1
+                        raise ConnectionResetError(104, 'reset')
+
+                with patch.object(namespace['http'].client, 'HTTPConnection', ResetOnce):
+                    with self.assertRaises(ConnectionResetError):
+                        namespace['policy_call']({'probe': True})
+                self.assertEqual(reset['count'], 1)
+
     def test_rendered_exposure_cap_denies_before_dispatch(self):
         namespace, server, calls, _ = self._gateway(
             'mint', THALAMUS_EXPOSURE_CAP_MICROS='1',

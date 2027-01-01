@@ -8,8 +8,10 @@ and content-hashed ConfigMaps for `mint-deepseek` (Mint) and `thalamus-caue`
 - the two `local-path` RWO PVCs `mint-deepseek-route-affinity` and
   `thalamus-caue-route-affinity` (bound to `tiger`; moving them to another node
   is the P2/shared-coordination work in ADR-0503);
-- the Thalamus policy pods (`mint-policy` / `caue-policy`), which are rolled
-  separately in the `thalamus` namespace.
+- the Thalamus policy pods (`mint-policy` / `caue-policy`), which are owned by
+  the `thalamus` overlay in `apps/prod/thalamus/desktop-policy.yml` (probes
+  5 s, startupProbe and policy ConfigMaps content-hashed) and must be synced
+  with that Application; see the 2027-01-01 policy 503 incident runbook.
 
 ## Source of truth and regeneration
 

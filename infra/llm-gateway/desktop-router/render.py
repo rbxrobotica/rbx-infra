@@ -317,6 +317,8 @@ def render(profile):
         IDEMPOTENCY.mark_dispatch_started(routing["ledger_request_id"],
                                           routing["attempt_id"],
                                           routing["ledger_owner"])
+    if routing is not None:
+        routing["dispatch_started"] = True
     tokens = None
     billing = {"cost_basis": "unknown", "cost_micros_estimate": None, "monitored_cost_micros": None, "monitored_cost_currency": "USD"}
     provider_status = None
@@ -659,14 +661,22 @@ def governed_attempt(path, body, details=None):
     try:
         result = mediate_fixed(path, body, details)
     except PermissionError as exc:
+        dispatched = bool(details.get("dispatch_started"))
         if getattr(exc, "reason_code", None) != "coordination_lease_lost":
-            ROUTER.circuits.finish(model, generation, 403)
+            # Local policy refusals/failures before dispatch must not poison
+            # the provider circuit; after dispatch the outcome is unknown.
+            ROUTER.circuits.finish(model, generation,
+                                   UNKNOWN_OUTCOME if dispatched else 403)
         if ledger_request:
             IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner,
                                        UNKNOWN_OUTCOME, error=True)
         raise
     except Exception:
-        ROUTER.circuits.finish(model, generation, UNKNOWN_OUTCOME)
+        dispatched = bool(details.get("dispatch_started"))
+        # Pre-dispatch failures (for example policy Service endpoint refusal)
+        # did not reach the provider and must not open its circuit breaker.
+        ROUTER.circuits.finish(model, generation,
+                               UNKNOWN_OUTCOME if dispatched else 403)
         if ledger_request:
             IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner,
                                        UNKNOWN_OUTCOME, error=True)

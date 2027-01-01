@@ -56,6 +56,16 @@ spec:
           annotations:
             summary: "A Thalamus policy pod has no available replica"
             description: "Mint or Cauê policy has zero available replicas; desktop gateway calls requiring that policy will fail closed."
+        - alert: RBXThalamusPolicyNotReady
+          expr: |
+            kube_pod_status_ready{namespace="thalamus",pod=~"(mint|caue)-policy-.*",condition="true"} == 0
+          for: 30s
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-availability
+          annotations:
+            summary: "A Thalamus policy pod is NotReady"
+            description: "Mint or Cauê policy readiness failed (probe timeout or durable audit/DB reachability). A single policy pod NotReady removes the only Service endpoint and can cause Mint/Cauê HTTP 503 before provider dispatch; inspect kubelet probe events, node CPU/load and /readyz."
         - alert: RBXThalamusMaintenanceFailed
           expr: |
             (

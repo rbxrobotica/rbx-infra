@@ -4,6 +4,13 @@ Thalamus inline mediated mode (master plan §4). Single institutional LLM
 endpoint; LiteLLM is an internal backend only. No public ingress for the
 pilot — cluster-internal callers only.
 
+The overlay also owns the desktop policy Deployments `mint-policy` and
+`caue-policy` (`desktop-policy.yml` and `policies/*.json`). Their `/readyz`
+probes use a bounded 5 s timeout and 10 s period; the 2027-01-01 P0 incident
+showed that the previous 1 s probe flapped under `tiger` CPU contention,
+removed the only policy endpoint and caused Mint HTTP 503 before provider
+dispatch. See `docs/runbooks/THALAMUS-POLICY-503-INCIDENT-2027-01-01.md`.
+
 ## Prerequisites (done in Phase 2, 2026-07-17)
 
 - Jaguar database `thalamus`, roles `thalamus_app` / `thalamus_migrator`,

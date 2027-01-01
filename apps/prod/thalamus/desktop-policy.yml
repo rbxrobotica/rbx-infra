@@ -1,0 +1,210 @@
+# Desktop policy Deployments (Mint and Cauê). They run the same pinned
+# thalamus-core image as thalamus-server and must keep /readyz probes bounded
+# for PostgreSQL latency and host CPU contention; a 1s timeout flapped under
+# tiger load on 2027-01-01 and removed the only policy endpoint, causing Mint
+# to return HTTP 503 gateway_unavailable before any provider dispatch.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mint-policy
+  labels:
+    app: mint-policy
+    app.kubernetes.io/part-of: thalamus
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: mint-policy
+  template:
+    metadata:
+      labels:
+        app: mint-policy
+        app.kubernetes.io/part-of: thalamus
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: thalamus
+          image: ghcr.io/rbxrobotica/thalamus-core:latest
+          imagePullPolicy: IfNotPresent
+          args: ["/etc/thalamus/policy.json"]
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          env:
+            - name: THALAMUS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: thalamus-db
+                  key: database-url
+            - name: THALAMUS_DURABLE_AUDIT
+              value: "on"
+            - name: LITELLM_ENDPOINT
+              value: http://mint-callback.llm-gateway.svc.cluster.local:4000
+            - name: THALAMUS_RBX_API
+              value: "off"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+          resources:
+            requests:
+              cpu: 30m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/thalamus
+              readOnly: true
+      volumes:
+        - name: policy
+          configMap:
+            name: mint-desktop-policy
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: caue-policy
+  labels:
+    app: caue-policy
+    app.kubernetes.io/part-of: thalamus
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: caue-policy
+  template:
+    metadata:
+      labels:
+        app: caue-policy
+        app.kubernetes.io/part-of: thalamus
+    spec:
+      automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: ghcr-pull-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: thalamus
+          image: ghcr.io/rbxrobotica/thalamus-core:latest
+          imagePullPolicy: IfNotPresent
+          args: ["/etc/thalamus/policy.json"]
+          ports:
+            - containerPort: 8080
+              name: http
+              protocol: TCP
+          env:
+            - name: THALAMUS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: thalamus-db
+                  key: database-url
+            - name: THALAMUS_DURABLE_AUDIT
+              value: "on"
+            - name: LITELLM_ENDPOINT
+              value: http://thalamus-caue-callback.llm-gateway.svc.cluster.local:4000
+            - name: THALAMUS_RBX_API
+              value: "off"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 2
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+              scheme: HTTP
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+          volumeMounts:
+            - name: policy
+              mountPath: /etc/thalamus
+              readOnly: true
+      volumes:
+        - name: policy
+          configMap:
+            name: caue-desktop-policy

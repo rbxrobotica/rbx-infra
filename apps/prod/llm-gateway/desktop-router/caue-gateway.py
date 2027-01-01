@@ -16,6 +16,8 @@ import uuid
 
 POLICY = "caue-policy.thalamus.svc.cluster.local"
 POLICY_PORT = 8080
+POLICY_CONNECT_ATTEMPTS = 3
+POLICY_RETRY_DELAYS = (0.25, 0.5)
 PORT = 8080
 BACK = 4000
 KEYS = Path("/run/mint")
@@ -177,12 +179,24 @@ def verify_bearer(auth_header):
 
 
 def policy_call(request):
-    with contextlib.closing(http.client.HTTPConnection(POLICY, POLICY_PORT, timeout=232)) as conn:
-        conn.request("POST", "/v1/call", encode(request), {"Content-Type": "application/json"})
-        reply = conn.getresponse()
-        if reply.status != 200:
-            raise ConnectionError
-        doc = json.loads(reply.read(MAX_REPLY * 2))
+    payload = encode(request)
+    headers = {"Content-Type": "application/json"}
+    for attempt in range(1, POLICY_CONNECT_ATTEMPTS + 1):
+        try:
+            with contextlib.closing(http.client.HTTPConnection(POLICY, POLICY_PORT, timeout=232)) as conn:
+                conn.request("POST", "/v1/call", payload, headers)
+                reply = conn.getresponse()
+                if reply.status != 200:
+                    raise ConnectionError
+                doc = json.loads(reply.read(MAX_REPLY * 2))
+            break
+        except ConnectionRefusedError:
+            if attempt >= POLICY_CONNECT_ATTEMPTS:
+                raise
+            # A refused TCP connect happens before the policy request is sent;
+            # retrying this pre-dispatch call cannot duplicate a provider call.
+            print("audit_event", json.dumps({"attempt": attempt, "event": "policy_connect_retry"}), flush=True)
+            time.sleep(POLICY_RETRY_DELAYS[attempt - 1])
     post = doc.get("post_call") or {}
     if (doc.get("decision") != "Allow" or doc.get("backend_error")
             or post.get("status") != "Valid" or not post.get("executable_by_agent")
@@ -310,6 +324,8 @@ def mediate_fixed(path, body, routing=None):
         IDEMPOTENCY.mark_dispatch_started(routing["ledger_request_id"],
                                           routing["attempt_id"],
                                           routing["ledger_owner"])
+    if routing is not None:
+        routing["dispatch_started"] = True
     tokens = None
     billing = {"cost_basis": "unknown", "cost_micros_estimate": None, "monitored_cost_micros": None, "monitored_cost_currency": "USD"}
     provider_status = None
@@ -4274,14 +4290,22 @@ def governed_attempt(path, body, details=None):
     try:
         result = mediate_fixed(path, body, details)
     except PermissionError as exc:
+        dispatched = bool(details.get("dispatch_started"))
         if getattr(exc, "reason_code", None) != "coordination_lease_lost":
-            ROUTER.circuits.finish(model, generation, 403)
+            # Local policy refusals/failures before dispatch must not poison
+            # the provider circuit; after dispatch the outcome is unknown.
+            ROUTER.circuits.finish(model, generation,
+                                   UNKNOWN_OUTCOME if dispatched else 403)
         if ledger_request:
             IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner,
                                        UNKNOWN_OUTCOME, error=True)
         raise
     except Exception:
-        ROUTER.circuits.finish(model, generation, UNKNOWN_OUTCOME)
+        dispatched = bool(details.get("dispatch_started"))
+        # Pre-dispatch failures (for example policy Service endpoint refusal)
+        # did not reach the provider and must not open its circuit breaker.
+        ROUTER.circuits.finish(model, generation,
+                               UNKNOWN_OUTCOME if dispatched else 403)
         if ledger_request:
             IDEMPOTENCY.settle_attempt(ledger_request, ledger_attempt, ledger_owner,
                                        UNKNOWN_OUTCOME, error=True)

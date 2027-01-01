@@ -7,9 +7,17 @@ resources:
   - policy-config.yml
   - postgres-svc.yml
   - deploy.yml
+  - desktop-policy.yml
   - svc.yml
   - network-policy.yml
   - thalamus-observability-prometheusrule.yml
+configMapGenerator:
+  - name: mint-desktop-policy
+    files:
+      - policy.json=policies/mint-desktop-policy.json
+  - name: caue-desktop-policy
+    files:
+      - policy.json=policies/caue-desktop-policy.json
 images:
   - name: ghcr.io/rbxrobotica/thalamus-core
     newTag: sha-4c82e49
