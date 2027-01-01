@@ -1,0 +1,153 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thalamus-caue
+  namespace: llm-gateway
+  labels:
+    app: thalamus-caue
+    app.kubernetes.io/name: thalamus-caue
+    app.kubernetes.io/part-of: llm-gateway
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  progressDeadlineSeconds: 600
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: thalamus-caue
+  template:
+    metadata:
+      labels:
+        app: thalamus-caue
+    spec:
+      serviceAccountName: thalamus-caue
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      # fsGroup lets the gateway user read the private secret (0440) and write
+      # the affinity PVC; Tailscale stays root only inside its own container.
+      securityContext:
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # The Tailscale sidecar may terminate independently; this timeout bounds
+      # the gateway's graceful drain but does not guarantee the sidecar stays
+      # up for the whole drain (documented residual gap).
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: gateway
+          image: docker.io/library/python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - /app/gateway.py
+          env:
+            - name: THALAMUS_AFFINITY_DB
+              value: /var/lib/thalamus-affinity/routes.sqlite
+          ports:
+            - name: callback
+              containerPort: 4000
+              protocol: TCP
+          startupProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/readyz", timeout=3).close()'
+            failureThreshold: 24
+            periodSeconds: 5
+            successThreshold: 1
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/readyz", timeout=3).close()'
+            failureThreshold: 3
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 300m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            runAsGroup: 10001
+            runAsNonRoot: true
+            runAsUser: 10001
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          volumeMounts:
+            - name: code
+              mountPath: /app
+              readOnly: true
+            - name: private
+              mountPath: /run/mint
+              readOnly: true
+            - name: route-affinity
+              mountPath: /var/lib/thalamus-affinity
+        - name: tailscale
+          image: ghcr.io/tailscale/tailscale:stable@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TS_KUBE_SECRET
+              value: thalamus-caue-ts-state
+            - name: TS_AUTHKEY
+              valueFrom:
+                secretKeyRef:
+                  name: thalamus-caue-tailscale
+                  key: TS_AUTHKEY
+            - name: TS_HOSTNAME
+              value: thalamus-caue
+            - name: TS_USERSPACE
+              value: "true"
+            - name: TS_SERVE_CONFIG
+              value: /etc/ts-serve/serve.json
+            - name: TS_STATE_DIR
+              value: /var/lib/tailscale
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          volumeMounts:
+            - name: code
+              mountPath: /etc/ts-serve
+              readOnly: true
+            - name: ts-state
+              mountPath: /var/lib/tailscale
+      volumes:
+        - name: code
+          configMap:
+            name: thalamus-caue-code
+            defaultMode: 420
+        - name: private
+          secret:
+            secretName: mint-desktop
+            defaultMode: 288
+            items:
+              - key: deepseek
+                path: deepseek
+              - key: openai
+                path: openai
+              - key: mistral
+                path: mistral
+        - name: ts-state
+          emptyDir: {}
+        - name: route-affinity
+          persistentVolumeClaim:
+            claimName: thalamus-caue-route-affinity

@@ -1,0 +1,31 @@
+{
+  "listen": "0.0.0.0:8080",
+  "policies": [
+    {
+      "id": "caue-desktop-deepseek",
+      "tenant": "rbx",
+      "product": "caue-desktop",
+      "workflow": "coding",
+      "permitted_backends": [
+        {
+          "id": "deepseek-flash",
+          "backend_type": "Model"
+        },
+        {
+          "id": "gpt-6-luna",
+          "backend_type": "Model"
+        },
+        {
+          "id": "mistral-5-nano",
+          "backend_type": "Model"
+        }
+      ],
+      "max_tokens": 1048576,
+      "max_latency_ms": 225000,
+      "context_grants": [],
+      "redaction_rules": [],
+      "audit_required": true,
+      "risk_threshold": "High"
+    }
+  ]
+}

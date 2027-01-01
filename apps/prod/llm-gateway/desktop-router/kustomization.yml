@@ -1,0 +1,34 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Desktop bridges Mint and Cauê. Secrets and the two local-path affinity PVCs
+# remain out-of-band prerequisites (see README.md); this overlay owns the
+# Deployments, Services, PDB/NetworkPolicies and content-hashed ConfigMaps.
+namespace: llm-gateway
+
+resources:
+  - mint-deepseek-deploy.yml
+  - mint-desktop-services.yml
+  - mint-desktop-pdb.yml
+  - mint-deepseek-network-policy.yml
+  - mint-desktop-ssh-ingress.yml
+  - thalamus-caue-serviceaccount.yml
+  - thalamus-caue-deploy.yml
+  - thalamus-caue-callback-service.yml
+
+configMapGenerator:
+  - name: mint-deepseek-code
+    files:
+      - gateway.py=mint-gateway.py
+    options:
+      labels:
+        app.kubernetes.io/name: mint-deepseek
+        app.kubernetes.io/part-of: llm-gateway
+  - name: thalamus-caue-code
+    files:
+      - gateway.py=caue-gateway.py
+      - serve.json=caue-serve.json
+    options:
+      labels:
+        app.kubernetes.io/name: thalamus-caue
+        app.kubernetes.io/part-of: llm-gateway

@@ -1,0 +1,30 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mint-desktop-ssh-ingress
+  namespace: llm-gateway
+  labels:
+    app.kubernetes.io/name: mint-deepseek
+    app.kubernetes.io/part-of: llm-gateway
+spec:
+  podSelector:
+    matchLabels:
+      app: mint-deepseek
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 158.220.116.31/32
+        - ipBlock:
+            cidr: 173.212.246.8/32
+        - ipBlock:
+            cidr: 5.189.178.212/32
+        # Observed node-originated Service traffic after Flannel SNAT.
+        - ipBlock:
+            cidr: 10.42.6.0/32
+        - ipBlock:
+            cidr: 10.42.8.0/32
+      ports:
+        - protocol: TCP
+          port: 18192

@@ -31,12 +31,19 @@ ACTIVE_ATTEMPT_STATES = frozenset(('reserved', 'dispatched'))
 UNSETTLED_EXPOSURE_STATES = frozenset(('reserved', 'unknown'))
 DEFAULT_LEASE_SECONDS = 600.0
 DEFAULT_RESPONSE_RETENTION_SECONDS = 900.0
-PRICE_BOOK_VERSION = 'thalamus-conservative-2026-12-30-v1'
+PRICE_BOOK_VERSION = 'thalamus-conservative-2026-12-31-v2'
 TARIFFS = {
     # rates are micros per million tokens: input, cached_input, cache_write, output
     'deepseek-flash': ((300000, 6000, 300000, 1200000), 32768, 'deepseek-peak-ceiling-2026-12-29'),
     'gpt-6-luna': (
         (250000, 20000, 250000, 750000), 32768, 'openai-long-context-ceiling-2026-12-29'),
+    # Official Mistral standard global pricing fetched 2026-12-31:
+    # https://docs.mistral.ai/inference/pricing ($0.105 input, $0.0125 cached
+    # input, $0.30 output per million tokens). No cache-write rate is
+    # published, so cache writes are conservatively charged at the input rate.
+    # Regional (EU) inference is +10% and needs a separate tariff snapshot.
+    'mistral-5-nano': (
+        (105000, 12500, 105000, 300000), 32768, 'mistral-standard-2026-12-31'),
 }
 OUTPUT_TOKEN_DEFAULT = 32768
 
@@ -116,13 +123,42 @@ def _codex_key(headers, path, fingerprint):
     return 'codex-' + hashlib.sha256(material).hexdigest()
 
 
+def _opencode_key(headers, path, fingerprint):
+    """Derive a retry-safe identity for OpenCode named sessions.
+
+    OpenCode 2.6.7 sends session aliases but no request id; its retries reuse
+    the byte-identical body and only change trace headers. Derive the key from
+    the validated session + canonical request payload so a retry replays the
+    same ledger record and a new turn gets a new record. Only explicit
+    OpenCode headers are considered; Codex and anonymous requests are not
+    affected.
+    """
+    values = []
+    for field in ('x-opencode-session-id', 'x-opencode-session', 'x-session-affinity'):
+        value = _header(headers, field)
+        if value is not None:
+            values.append(value)
+    if not values:
+        return None
+    if any(not isinstance(value, str)
+           or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value)
+           for value in values) or len(set(values)) != 1:
+        raise LedgerDenied('invalid_request', 'Conflicting or invalid OpenCode session headers',
+                           status=400, phase='validation', category='validation')
+    material = _canonical({
+        'client': 'opencode', 'session': values[0], 'path': path,
+        'fingerprint': fingerprint,
+    })
+    return 'opencode-' + hashlib.sha256(material).hexdigest()
+
+
 def identify_request(headers, path, body):
     """Return a stable logical request identity, or None for ephemeral calls.
 
     Explicit Idempotency-Key / X-Idempotency-Key headers are authoritative and
-    compared against the payload fingerprint by the ledger. Codex clients use
-    a derived per-request identity because their wire retry headers identify
-    the thread/conversation, not the individual model call.
+    compared against the payload fingerprint by the ledger. Codex and OpenCode
+    clients use derived per-request identities because their wire retry
+    headers identify the session/conversation, not the individual model call.
     """
     explicit = _header(headers, 'idempotency-key')
     if explicit is None:
@@ -148,6 +184,10 @@ def identify_request(headers, path, body):
     derived = _codex_key(headers, path, fingerprint)
     if derived:
         return {'key': derived, 'source': 'codex_turn_metadata',
+                'fingerprint': fingerprint}
+    opencode = _opencode_key(headers, path, fingerprint)
+    if opencode:
+        return {'key': opencode, 'source': 'opencode_session',
                 'fingerprint': fingerprint}
     return None
 

@@ -1,0 +1,192 @@
+# Kubernetes-visible health and recovery alerts for Thalamus and desktop bridges.
+# Connection-level, circuit/retry/disconnect, outcome_unknown and monitored-cost
+# signals currently live in PostgreSQL/ledger and structured audit logs; their
+# exporter/recording layer is specified in docs/runbooks/THALAMUS-POST-ROLLOUT-2026-12-31.md
+# and must not be inferred from the KSM signals below.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rbx-thalamus-observability
+  namespace: thalamus
+  labels:
+    release: kube-prometheus-stack
+    app.kubernetes.io/name: thalamus
+    app.kubernetes.io/part-of: thalamus
+spec:
+  groups:
+    - name: rbx.thalamus.availability
+      rules:
+        - alert: RBXThalamusServerRestarts
+          expr: |
+            increase(kube_pod_container_status_restarts_total{namespace="thalamus",pod=~"thalamus-server-.*"}[15m]) > 1
+          for: 5m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-availability
+          annotations:
+            summary: "Thalamus server restarted repeatedly"
+            description: "thalamus-server restarted more than once in 15 minutes. Check startup logs for fatal DB/audit errors and whether node/control-plane pressure caused the restart."
+        - alert: RBXThalamusPolicyRestarts
+          expr: |
+            increase(kube_pod_container_status_restarts_total{namespace="thalamus",pod=~"(mint|caue)-policy-.*"}[15m]) > 1
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-availability
+          annotations:
+            summary: "Thalamus policy pod restarted repeatedly"
+            description: "A Thalamus policy pod restarted more than once in 15 minutes. Check PostgreSQL role connection slots, keepalive, and node pressure before restarting anything."
+        - alert: RBXThalamusServerUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{namespace="thalamus",deployment="thalamus-server"} < 1
+          for: 5m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-availability
+          annotations:
+            summary: "Thalamus server has no available replica"
+            description: "Thalamus server has reported zero available replicas for 5 minutes. The governed endpoint is unavailable."
+        - alert: RBXThalamusPolicyUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{namespace="thalamus",deployment=~"mint-policy|caue-policy"} < 1
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-availability
+          annotations:
+            summary: "A Thalamus policy pod has no available replica"
+            description: "Mint or Cauê policy has zero available replicas; desktop gateway calls requiring that policy will fail closed."
+        - alert: RBXThalamusPolicyNotReady
+          expr: |
+            kube_pod_status_ready{namespace="thalamus",pod=~"(mint|caue)-policy-.*",condition="true"} == 0
+          for: 30s
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-availability
+          annotations:
+            summary: "A Thalamus policy pod is NotReady"
+            description: "Mint/Cauê policy readiness failed (probe timeout or audit/DB reachability); one ready pod is required for desktop calls. Inspect probe events, node load and /readyz."
+        - alert: RBXThalamusMaintenanceFailed
+          expr: |
+            (
+              (kube_job_status_failed{namespace="thalamus"} > 0)
+              and on(namespace, job_name)
+              kube_job_owner{namespace="thalamus", owner_kind="CronJob", owner_name="thalamus-maintenance", owner_is_controller="true"}
+            )
+            unless on(namespace, job_name)
+            (
+              kube_job_created{namespace="thalamus"}
+              < on(namespace) group_left()
+              kube_cronjob_status_last_successful_time{namespace="thalamus", cronjob="thalamus-maintenance"}
+            )
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-recovery
+          annotations:
+            summary: "Thalamus maintenance CronJob failed"
+            description: "The daily retention/budget/run-recovery CronJob failed. Inspect the Job error; do not assume stale runs were recovered or budgets reset."
+        - alert: RBXThalamusMaintenanceMissing
+          expr: absent(kube_cronjob_info{namespace="thalamus",cronjob="thalamus-maintenance"})
+          for: 20m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-recovery
+          annotations:
+            summary: "Thalamus maintenance CronJob is missing"
+            description: "The CronJob is absent or kube-state-metrics cannot report it; retention and stale-run recovery are not scheduled."
+        - alert: RBXThalamusMaintenanceOverdue
+          expr: |
+            (
+              (time() - kube_cronjob_status_last_successful_time{namespace="thalamus",cronjob="thalamus-maintenance"} > 93600)
+              and on(namespace, cronjob)
+              (kube_cronjob_status_last_successful_time{namespace="thalamus",cronjob="thalamus-maintenance"} > 0)
+            )
+            or
+            (
+              (time() - kube_cronjob_created{namespace="thalamus",cronjob="thalamus-maintenance"} > 93600)
+              unless on(namespace, cronjob)
+              (kube_cronjob_status_last_successful_time{namespace="thalamus",cronjob="thalamus-maintenance"} > 0)
+            )
+          for: 5m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-recovery
+          annotations:
+            summary: "Thalamus maintenance has not succeeded in 26 hours"
+            description: "No successful maintenance Job in 26 hours, or never succeeded after the initial grace period. Check CronJob suspension, schema preconditions and PostgreSQL reachability."
+    - name: rbx.thalamus.desktop-gateways
+      rules:
+        - alert: RBXDesktopGatewayPodsAbsent
+          expr: |
+            absent(kube_pod_status_ready{namespace="llm-gateway",pod=~"mint-deepseek-.*|thalamus-caue-.*"})
+          for: 2m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-desktop
+          annotations:
+            summary: "Desktop gateway pods are missing from monitoring"
+            description: "No Mint/Cauê pod readiness series is visible (for example during a Recreate gap or kube-state-metrics failure); verify break-glass ingress path and rollback."
+        - alert: RBXDesktopGatewayPodNotReady
+          expr: |
+            max by (namespace, pod) (kube_pod_status_ready{namespace="llm-gateway",pod=~"mint-deepseek-.*|thalamus-caue-.*",condition="true"}) == 0
+          for: 10m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-desktop
+          annotations:
+            summary: "A desktop bridge pod is not ready"
+            description: "Mint or Cauê bridge has a pod not ready for 10 minutes. Inspect /readyz, PVC availability and Tailscale sidecar status; admission fails closed."
+        - alert: RBXDesktopGatewayRestarts
+          expr: |
+            increase(kube_pod_container_status_restarts_total{namespace="llm-gateway",pod=~"mint-deepseek-.*|thalamus-caue-.*"}[15m]) > 2
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-desktop
+          annotations:
+            summary: "A desktop bridge pod restarted repeatedly"
+            description: "Mint or Cauê bridge restarted more than twice in 15 minutes; inspect local PVC/storage, readiness and node pressure."
+
+    - name: rbx.thalamus.node-capacity
+      rules:
+        - alert: RBXNodeNotReady
+          expr: |
+            kube_node_status_condition{condition="Ready",status="true"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            rbx_workstream: capacity
+          annotations:
+            summary: "Cluster node is NotReady"
+            description: "A node has not reported Ready=true for 2 minutes. Check kubelet/etcd latency and node pressure; do not evict or restart control-plane nodes blindly."
+        - alert: RBXNodePressure
+          expr: |
+            kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure",status="true"} == 1
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: capacity
+          annotations:
+            summary: "Node reports resource pressure"
+            description: "A node reports MemoryPressure, DiskPressure or PIDPressure for 5 minutes; inspect workloads, logs and etcd fsync latency before scheduling more."
+        - alert: RBXNodeCPUHigh
+          expr: |
+            100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 90
+          for: 15m
+          labels:
+            severity: warning
+            rbx_workstream: capacity
+          annotations:
+            summary: "Node CPU utilization is above 90%"
+            description: "A node has been above 90% CPU for 15 minutes. Check pod pressure, etcd/kubelet latency and N-1 capacity before placing more replicas."
+        - alert: RBXNodeMemoryAvailableLow
+          expr: |
+            (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) < 0.08
+          for: 10m
+          labels:
+            severity: warning
+            rbx_workstream: capacity
+          annotations:
+            summary: "Node memory availability is below 8%"
+            description: "A node has less than 8% available memory for 10 minutes. Check requests/limits, probes and OOM risk."

@@ -1,0 +1,76 @@
+"""Regression guards for the desktop policy Deployments and probes.
+
+Incident 2027-01-01: mint-policy readiness used a 1s timeout under tiger CPU
+contention; the pod was removed from Service endpoints and Mint returned 503
+before provider dispatch. Both desktop policies must remain in GitOps with
+bounded 5s probes, startup probes and content-hashed policy ConfigMaps.
+"""
+import json
+from pathlib import Path
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[3]
+THALAMUS = ROOT / "apps/prod/thalamus"
+
+
+class PolicyGitOpsProbeTests(unittest.TestCase):
+    def test_kustomization_owns_both_policy_deployments_and_policy_config(self):
+        kustomization = yaml.safe_load((THALAMUS / "kustomization.yml").read_text())
+        self.assertIn("desktop-policy.yml", kustomization["resources"])
+        generators = {item["name"]: item for item in kustomization["configMapGenerator"]}
+        self.assertIn("mint-desktop-policy", generators)
+        self.assertIn("caue-desktop-policy", generators)
+        for name in ("mint-desktop-policy", "caue-desktop-policy"):
+            self.assertIn("policy.json=", " ".join(generators[name]["files"]))
+        images = {item["name"]: item for item in kustomization.get("images", [])}
+        self.assertIn("ghcr.io/rbxrobotica/thalamus-core", images)
+        tag = images["ghcr.io/rbxrobotica/thalamus-core"].get("newTag", "")
+        self.assertRegex(tag, r"^sha-[0-9a-f]{7,}$")
+
+    def test_policy_deployments_have_bounded_probes_and_durable_audit(self):
+        docs = [doc for doc in yaml.safe_load_all(
+            (THALAMUS / "desktop-policy.yml").read_text()) if doc]
+        deployments = {doc["metadata"]["name"]: doc for doc in docs
+                       if doc.get("kind") == "Deployment"}
+        self.assertEqual(set(deployments), {"mint-policy", "caue-policy"})
+        for name, deployment in deployments.items():
+            with self.subTest(deployment=name):
+                spec = deployment["spec"]["template"]["spec"]
+                container = spec["containers"][0]
+                readiness = container["readinessProbe"]
+                liveness = container["livenessProbe"]
+                startup = container["startupProbe"]
+                self.assertEqual(readiness["httpGet"]["path"], "/readyz")
+                self.assertEqual(readiness["timeoutSeconds"], 5)
+                self.assertGreaterEqual(readiness["periodSeconds"], 10)
+                self.assertEqual(readiness["failureThreshold"], 3)
+                self.assertEqual(liveness["httpGet"]["path"], "/healthz")
+                self.assertEqual(liveness["timeoutSeconds"], 5)
+                self.assertEqual(startup["httpGet"]["path"], "/healthz")
+                self.assertEqual(startup["timeoutSeconds"], 5)
+                env = {item["name"]: item.get("value") for item in container["env"]}
+                self.assertEqual(env["THALAMUS_DURABLE_AUDIT"], "on")
+                self.assertEqual(env["THALAMUS_RBX_API"], "off")
+                self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
+                self.assertIn("ghcr-pull-secret", [item["name"] for item in spec["imagePullSecrets"]])
+                self.assertEqual(container["image"],
+                                 "ghcr.io/rbxrobotica/thalamus-core:latest")
+                strategy = deployment["spec"]["strategy"]
+                self.assertEqual(strategy["type"], "RollingUpdate")
+                self.assertEqual(strategy["rollingUpdate"]["maxUnavailable"], 0)
+                self.assertEqual(strategy["rollingUpdate"]["maxSurge"], 1)
+
+    def test_policy_json_grants_same_desktop_models(self):
+        for name in ("mint-desktop-policy.json", "caue-desktop-policy.json"):
+            doc = json.loads((THALAMUS / "policies" / name).read_text())
+            self.assertEqual(len(doc["policies"]), 1)
+            models = [item["id"] for item in doc["policies"][0]["permitted_backends"]]
+            self.assertEqual(models, ["deepseek-flash", "gpt-6-luna", "mistral-5-nano"])
+            self.assertTrue(doc["policies"][0]["audit_required"])
+            self.assertEqual(doc["listen"], "0.0.0.0:8080")
+
+
+if __name__ == "__main__":
+    unittest.main()

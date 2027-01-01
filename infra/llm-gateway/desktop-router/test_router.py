@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 from router import (AUTO, DEEPSEEK, LUNA, MISTRAL, CIRCUIT_OPEN, UNKNOWN_OUTCOME,
                     CircuitBreaker, GatewayDenied, ProviderResponse, RouteState,
-                    classify, policy_denied, route_request, semantic_classify)
+                    classify, cost_observation, policy_denied, route_request,
+                    semantic_classify)
 from render import render
 
 
@@ -57,6 +58,34 @@ class RouterTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             route_request({'model':AUTO,'previous_response_id':'foreign'}, None, {DEEPSEEK,LUNA}, RouteState(), limited)
 
+    def test_mistral_usage_uses_official_tariff_snapshot(self):
+        data = json.dumps({
+            'choices': [{'message': {'content': 'bounded'}}],
+            'usage': {
+                'prompt_tokens': 1000000,
+                'completion_tokens': 100000,
+                'prompt_tokens_details': {'cached_tokens': 200000},
+            },
+        }).encode()
+        observed = cost_observation(data, 'application/json', MISTRAL)
+        self.assertEqual(observed['input_tokens'], 1000000)
+        self.assertEqual(observed['cached_input_tokens'], 200000)
+        self.assertEqual(observed['output_tokens'], 100000)
+        self.assertEqual(observed['cost_basis'], 'mistral-standard-2026-12-31')
+        self.assertEqual(observed['monitored_cost_micros'], 116500)
+        self.assertEqual(observed['monitored_cost_tariff'], 'mistral-standard-2026-12-31')
+        responses_data = json.dumps({
+            'output': [{'type': 'message', 'content': [{'type': 'output_text', 'text': 'general'}]}],
+            'usage': {'input_tokens': 1000, 'output_tokens': 200,
+                      'input_tokens_details': {'cached_tokens': 100}},
+        }).encode()
+        responses_observed = cost_observation(
+            responses_data, 'application/json', MISTRAL)
+        self.assertEqual(responses_observed['input_tokens'], 1000)
+        self.assertEqual(responses_observed['cached_input_tokens'], 100)
+        self.assertEqual(responses_observed['output_tokens'], 200)
+        self.assertEqual(responses_observed['monitored_cost_micros'], 156)
+
     def test_automatic_effort_for_complex_tasks(self):
         from router import normalized
         self.assertEqual(normalized({'input':'Analise incidente de produção','reasoning':{'effort':'low'}}, LUNA)['reasoning']['effort'],'high')
@@ -67,6 +96,7 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(desktop_thread({'session-id':'thread-1'}),'thread-1')
         self.assertEqual(desktop_thread({'thread-id':'thread-2'}),'thread-2')
         self.assertEqual(desktop_thread({'x-codex-turn-metadata':'{"thread_id":"thread-3"}'}),'thread-3')
+        self.assertEqual(desktop_thread({'x-opencode-session-id':'ses_opencode_1'}),'ses_opencode_1')
         self.assertIsNone(desktop_thread({'x-codex-turn-metadata':'{"turn_id":"turn-4"}'}))
 
     def test_codex_app_receipts_do_not_create_false_continuation(self):

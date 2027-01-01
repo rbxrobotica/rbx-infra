@@ -498,7 +498,8 @@ def continued(req):
 
 def desktop_thread(headers):
     """Resolve the client correlation header without retaining request metadata."""
-    for field in ('session_id', 'session-id', 'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
+    for field in ('session_id', 'session-id', 'x-opencode-session-id', 'x-opencode-session',
+                  'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
         value = headers.get(field)
         if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
             return value
@@ -1217,25 +1218,38 @@ def cost_observation(data, kind, model):
     except (ValueError, KeyError, TypeError, AttributeError):
         return {'cost_basis': 'unknown', 'cost_micros_estimate': None, 'monitored_cost_micros': None, 'monitored_cost_currency': 'USD'}
     if model == MISTRAL:
-        inp, out = usage.get('prompt_tokens'), usage.get('completion_tokens')
-        observation = {'cost_basis': 'unknown', 'cost_micros_estimate': None, 'monitored_cost_micros': None, 'monitored_cost_currency': 'USD'}
-        if type(inp) is int and inp >= 0 and type(out) is int and out >= 0:
-            observation.update(input_tokens=inp, output_tokens=out)
-        return observation
-    inp = usage.get('input_tokens')
-    out = usage.get('output_tokens')
-    cached = details.get('cached_tokens', 0)
-    written = details.get('cache_write_tokens', 0)
-    if any(type(value) is not int or value < 0 for value in (inp, out, cached, written)) or cached + written > inp:
-        return {'cost_basis': 'unknown', 'cost_micros_estimate': None, 'monitored_cost_micros': None, 'monitored_cost_currency': 'USD'}
-    if model == DEEPSEEK:
-        rates = (300000, 6000, 300000, 1200000)
-        price_basis = 'deepseek-peak-ceiling-2026-12-29'
-    elif model == LUNA:
-        rates = (100000, 10000, 125000, 500000) if inp <= 272000 else (200000, 20000, 250000, 750000)
-        price_basis = 'openai-standard-2026-12-29'
+        # Mistral Chat Completions reports prompt/completion tokens; accept
+        # Responses-style input/output keys too so a runtime change cannot
+        # silently erase monitored cost. Cached tokens may be nested under
+        # prompt_tokens_details (or input_tokens_details).
+        inp = usage.get('prompt_tokens') if 'prompt_tokens' in usage else usage.get('input_tokens')
+        out = usage.get('completion_tokens') if 'completion_tokens' in usage else usage.get('output_tokens')
+        prompt_details = (usage.get('prompt_tokens_details')
+                          or usage.get('input_tokens_details') or {})
+        if not isinstance(prompt_details, dict):
+            prompt_details = {}
+        cached = prompt_details.get('cached_tokens', 0)
+        written = 0
+        if (type(inp) is not int or inp < 0 or type(out) is not int or out < 0
+                or type(cached) is not int or cached < 0 or cached > inp):
+            return {'cost_basis': 'unknown', 'cost_micros_estimate': None, 'monitored_cost_micros': None, 'monitored_cost_currency': 'USD'}
+        rates = (105000, 12500, 105000, 300000)
+        price_basis = 'mistral-standard-2026-12-31'
     else:
-        raise ValueError('unknown priced model')
+        inp = usage.get('input_tokens')
+        out = usage.get('output_tokens')
+        cached = details.get('cached_tokens', 0)
+        written = details.get('cache_write_tokens', 0)
+        if any(type(value) is not int or value < 0 for value in (inp, out, cached, written)) or cached + written > inp:
+            return {'cost_basis': 'unknown', 'cost_micros_estimate': None, 'monitored_cost_micros': None, 'monitored_cost_currency': 'USD'}
+        if model == DEEPSEEK:
+            rates = (300000, 6000, 300000, 1200000)
+            price_basis = 'deepseek-peak-ceiling-2026-12-29'
+        elif model == LUNA:
+            rates = (100000, 10000, 125000, 500000) if inp <= 272000 else (200000, 20000, 250000, 750000)
+            price_basis = 'openai-standard-2026-12-29'
+        else:
+            raise ValueError('unknown priced model')
     numerator = sum(count * rate for count, rate in zip((inp-cached-written, cached, written, out), rates))
     return {'input_tokens': inp, 'cached_input_tokens': cached, 'cache_write_tokens': written,
             'output_tokens': out, 'cost_basis': price_basis, 'cost_micros_estimate': (numerator+999999)//1000000,
@@ -1312,6 +1326,13 @@ def _route_request(req, thread, available, state, execute, classifier, *,
         classification, source = classifier(text, route_id) if classifier else (classify(text), 'rules')
         return classification
     candidates, reason, keys = state.plan(req, thread, available, classify_fresh, tenant=tenant)
+    # Record only routing metadata, never prompts, request content or headers.
+    # This makes affinity pinning versus fresh classification auditable without
+    # changing the established affinity/continuity policy.
+    log_event('route_selected', route_id=route_id, correlation_id=correlation_id,
+              requested_model=AUTO, route_class=reason, classifier_source=source,
+              candidate_models=list(candidates),
+              selected_model=candidates[0] if candidates else None)
     if not candidates:
         return local_error(503, 'no_eligible_provider', phase='routing',
                            correlation_id=correlation_id, retryable=False,

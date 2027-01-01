@@ -1,0 +1,131 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mint-deepseek
+  namespace: llm-gateway
+  labels:
+    app: mint-deepseek
+    app.kubernetes.io/name: mint-deepseek
+    app.kubernetes.io/part-of: llm-gateway
+spec:
+  replicas: 2
+  revisionHistoryLimit: 10
+  progressDeadlineSeconds: 600
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: mint-deepseek
+  template:
+    metadata:
+      labels:
+        app: mint-deepseek
+    spec:
+      automountServiceAccountToken: false
+      dnsPolicy: ClusterFirst
+      enableServiceLinks: false
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      terminationGracePeriodSeconds: 630
+      securityContext:
+        fsGroup: 10001
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bridge
+          image: docker.io/library/python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/bin/python
+            - -I
+            - -B
+            - /opt/mint/gateway.py
+          env:
+            - name: THALAMUS_AFFINITY_DB
+              value: /var/lib/thalamus-affinity/routes.sqlite
+          ports:
+            - name: desktop
+              containerPort: 18192
+              protocol: TCP
+            - name: callback
+              containerPort: 4000
+              protocol: TCP
+          startupProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - 'import socket; [socket.create_connection(("127.0.0.1", p), 1).close() for p in (18192, 4000)]'
+            failureThreshold: 24
+            periodSeconds: 5
+            successThreshold: 1
+            timeoutSeconds: 3
+          readinessProbe:
+            exec:
+              command:
+                - python3
+                - -c
+                - 'import socket, urllib.request; urllib.request.urlopen("http://127.0.0.1:18192/readyz", timeout=2).close(); socket.create_connection(("127.0.0.1", 4000), 1).close()'
+            failureThreshold: 1
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 15
+          livenessProbe:
+            tcpSocket:
+              port: desktop
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 1
+            failureThreshold: 3
+            successThreshold: 1
+          resources:
+            requests:
+              cpu: 15m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          terminationMessagePath: /dev/termination-log
+          terminationMessagePolicy: File
+          volumeMounts:
+            - name: code
+              mountPath: /opt/mint
+              readOnly: true
+            - name: private
+              mountPath: /run/mint
+              readOnly: true
+            - name: route-affinity
+              mountPath: /var/lib/thalamus-affinity
+      volumes:
+        - name: code
+          configMap:
+            name: mint-deepseek-code
+            defaultMode: 420
+        - name: private
+          secret:
+            secretName: mint-desktop
+            defaultMode: 288
+            items:
+              - key: deepseek
+                path: deepseek
+              - key: client
+                path: client
+              - key: openai
+                path: openai
+              - key: mistral
+                path: mistral
+        - name: route-affinity
+          persistentVolumeClaim:
+            claimName: mint-deepseek-route-affinity
