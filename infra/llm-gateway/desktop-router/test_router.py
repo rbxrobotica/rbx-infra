@@ -96,6 +96,7 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(desktop_thread({'session-id':'thread-1'}),'thread-1')
         self.assertEqual(desktop_thread({'thread-id':'thread-2'}),'thread-2')
         self.assertEqual(desktop_thread({'x-codex-turn-metadata':'{"thread_id":"thread-3"}'}),'thread-3')
+        self.assertEqual(desktop_thread({'x-opencode-session-id':'ses_opencode_1'}),'ses_opencode_1')
         self.assertIsNone(desktop_thread({'x-codex-turn-metadata':'{"turn_id":"turn-4"}'}))
 
     def test_codex_app_receipts_do_not_create_false_continuation(self):

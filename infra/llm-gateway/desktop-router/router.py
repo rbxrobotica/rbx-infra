@@ -498,7 +498,8 @@ def continued(req):
 
 def desktop_thread(headers):
     """Resolve the client correlation header without retaining request metadata."""
-    for field in ('session_id', 'session-id', 'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
+    for field in ('session_id', 'session-id', 'x-opencode-session-id', 'x-opencode-session',
+                  'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
         value = headers.get(field)
         if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
             return value

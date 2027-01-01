@@ -1118,7 +1118,8 @@ def continued(req):
 
 def desktop_thread(headers):
     """Resolve the client correlation header without retaining request metadata."""
-    for field in ('session_id', 'session-id', 'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
+    for field in ('session_id', 'session-id', 'x-opencode-session-id', 'x-opencode-session',
+                  'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
         value = headers.get(field)
         if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
             return value
@@ -2125,13 +2126,42 @@ def _codex_key(headers, path, fingerprint):
     return 'codex-' + hashlib.sha256(material).hexdigest()
 
 
+def _opencode_key(headers, path, fingerprint):
+    """Derive a retry-safe identity for OpenCode named sessions.
+
+    OpenCode 2.6.7 sends session aliases but no request id; its retries reuse
+    the byte-identical body and only change trace headers. Derive the key from
+    the validated session + canonical request payload so a retry replays the
+    same ledger record and a new turn gets a new record. Only explicit
+    OpenCode headers are considered; Codex and anonymous requests are not
+    affected.
+    """
+    values = []
+    for field in ('x-opencode-session-id', 'x-opencode-session', 'x-session-affinity'):
+        value = _header(headers, field)
+        if value is not None:
+            values.append(value)
+    if not values:
+        return None
+    if any(not isinstance(value, str)
+           or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value)
+           for value in values) or len(set(values)) != 1:
+        raise LedgerDenied('invalid_request', 'Conflicting or invalid OpenCode session headers',
+                           status=400, phase='validation', category='validation')
+    material = _canonical({
+        'client': 'opencode', 'session': values[0], 'path': path,
+        'fingerprint': fingerprint,
+    })
+    return 'opencode-' + hashlib.sha256(material).hexdigest()
+
+
 def identify_request(headers, path, body):
     """Return a stable logical request identity, or None for ephemeral calls.
 
     Explicit Idempotency-Key / X-Idempotency-Key headers are authoritative and
-    compared against the payload fingerprint by the ledger. Codex clients use
-    a derived per-request identity because their wire retry headers identify
-    the thread/conversation, not the individual model call.
+    compared against the payload fingerprint by the ledger. Codex and OpenCode
+    clients use derived per-request identities because their wire retry
+    headers identify the session/conversation, not the individual model call.
     """
     explicit = _header(headers, 'idempotency-key')
     if explicit is None:
@@ -2157,6 +2187,10 @@ def identify_request(headers, path, body):
     derived = _codex_key(headers, path, fingerprint)
     if derived:
         return {'key': derived, 'source': 'codex_turn_metadata',
+                'fingerprint': fingerprint}
+    opencode = _opencode_key(headers, path, fingerprint)
+    if opencode:
+        return {'key': opencode, 'source': 'opencode_session',
                 'fingerprint': fingerprint}
     return None
 

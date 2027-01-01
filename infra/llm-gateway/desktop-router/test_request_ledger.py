@@ -56,6 +56,25 @@ class RequestIdentityTests(unittest.TestCase):
             self.assertEqual(caught.exception.reason_code, 'invalid_idempotency_key')
             self.assertEqual(caught.exception.status, 400)
 
+    def test_opencode_session_retry_is_stable_and_new_turn_distinct(self):
+        headers = {
+            'x-opencode-session-id': 'ses_opencode_1',
+            'x-opencode-session': 'ses_opencode_1',
+            'x-session-affinity': 'ses_opencode_1',
+        }
+        first = identify_request(headers, '/responses', body(text='a'))
+        retry = identify_request(headers, '/responses', body(text='a'))
+        next_turn = identify_request(headers, '/responses', body(text='b'))
+        self.assertEqual(first['source'], 'opencode_session')
+        self.assertEqual(first, retry)
+        self.assertNotEqual(first['key'], next_turn['key'])
+        self.assertNotEqual(first['fingerprint'], next_turn['fingerprint'])
+        with self.assertRaises(LedgerDenied) as caught:
+            identify_request({**headers, 'x-opencode-session-id': 'ses_opencode_2'},
+                             '/responses', body())
+        self.assertEqual(caught.exception.reason_code, 'invalid_request')
+        self.assertIsNone(identify_request({'x-other-session': 'x'}, '/responses', body()))
+
     def test_codex_retry_is_stable_but_tool_calls_are_distinct(self):
         headers = codex_headers()
         first = identify_request(headers, '/responses', body(text='run tool'))
@@ -657,6 +676,28 @@ class RenderedP1Tests(unittest.TestCase):
         snapshot = namespace['IDEMPOTENCY'].snapshot()
         self.assertEqual(snapshot['requests'], {})
         self.assertEqual(snapshot['exposure_micros'], 0)
+
+    def test_rendered_opencode_session_is_ledgered_and_retry_safe(self):
+        namespace, server, calls, _ = self._gateway('mint')
+        headers = {
+            'x-opencode-session-id': 'ses_opencode_rendered',
+            'x-opencode-session': 'ses_opencode_rendered',
+            'x-session-affinity': 'ses_opencode_rendered',
+            'x-session-id': 'ses_opencode_rendered',
+        }
+        status, response_headers, _ = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'opencode governed'}, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(calls), 1)
+        self.assertIn('x-idempotency-request-id', response_headers)
+        snapshot = namespace['IDEMPOTENCY'].snapshot()
+        self.assertEqual(snapshot['requests'].get('completed'), 1)
+        self.assertGreater(snapshot['exposure_micros'], 0)
+        # Byte-identical retry replays/refuses and must not dispatch again.
+        retry_status, _, _ = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'opencode governed'}, headers)
+        self.assertIn(retry_status, (200, 409))
+        self.assertEqual(len(calls), 1)
 
     def test_rendered_exposure_cap_denies_before_dispatch(self):
         namespace, server, calls, _ = self._gateway(

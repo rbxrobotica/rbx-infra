@@ -87,8 +87,27 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
 - Validação local sem gasto: `opencode-cli models` lista os providers diretos e
   `thalamus/thalamus-auto`; teste isolado com mock HTTP confirmou que o
   OpenCode 2.6.7 resolve `{file:...}` e envia `POST /responses` com Bearer token
-  do arquivo, sem chamada real a provedor/Mint e sem logar segredo. Nenhuma
-  inferência paga nova foi executada.
+  do arquivo, sem logar segredo.
+- **Validação governada real (sintética, autorizada nesta rodada):** em
+  2026-12-31, `opencode-cli run --standalone --title ... --model
+  thalamus/thalamus-auto "Responda somente OK, sem ferramentas."` em
+  `XDG_DATA/STATE` isolados fez **uma** chamada `POST /responses` ao Mint
+  loopback e retornou `OK` (HTTP 200). Auditoria do Mint: classifier
+  `mistral-5-nano` status 200 (`62ac5d3e-4bfa-4a2e-b371-699e220ba4b9`) e
+  execução `gpt-6-luna` status 200
+  (`3c9f3684-02ff-4afc-9190-89258e9d2b08`), sem chamada direta a provedor e sem
+  alterar a sessão ativa. Nenhuma migração de sessão foi feita.
+- **Achado da validação real (governança/FinOps):** como o OpenCode envia
+  headers de sessão (`x-opencode-session-id`, `x-opencode-session`,
+  `x-session-id`, `x-session-affinity`) mas não `Idempotency-Key`/metadados
+  Codex, o Mint em produção tratou a chamada como **ephemeral**: roteou e
+  auditou, mas não criou reserva no ledger de exposição/request ledger. O PR
+  #506 agora deriva identidade `opencode_session` dos headers validados +
+  fingerprint canônico (retry idempotente, novo turno distinto, headers
+  conflitantes rejeitados), com testes. **Ainda não está implantado em
+  produção**: requer sync/deploy e repetição de uma chamada sintética antes de
+  confiar em OpenCode governado para limites de exposição/budget; a chamada já
+  feita não consumiu budget da campanha e não tem custo medido no ledger.
 - Sessões reais: **7** em `opencode.db`, sem subagentes (`parent_id` nulo em
   todas). Snapshot de exportação FinOps de 2026-12-31:
   `client_reported_cost_total_micros = 1.323.545` (USD 1,323545 reportado pelo
@@ -103,10 +122,36 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   `monitored_cost`, `billed_cost`, `reconciled_cost` e `billing_variance`
   (todos `null`); `reconciliation_status=unreconciled`. Documento e limites em
   `docs/runbooks/OPENCODE-DIRECT-FINOPS.md`; teste unitário adicionado ao CI.
-- Ação pendente (autorização separada): validar uma chamada sintética mínima
-  pelo caminho governado real e, se desejado, provisionar credencial/perfil
-  dedicado do OpenCode no lugar do token desktop compartilhado; preservar a
-  sessão ativa.
+- Ações pendentes (autorização separada): deployar o fix de identidade
+  `opencode_session` no Mint e repetir uma chamada sintética para confirmar
+  ledger/exposure cap; provisionar credencial/perfil dedicado do OpenCode no
+  lugar do token desktop compartilhado; preservar a sessão ativa.
+
+### Afinidade adaptativa (ADR-0505 + Verentir)
+
+- ADR-0505 formaliza afinidade adaptativa: manter conversa como âncora de
+  continuidade/cache; permitir reavaliação governada em fronteiras de tarefa
+  com classificação Mistral Nano de contexto compacto, critérios econômicos
+  objetivos (custo do classificador, custo de transferência/perda de cache,
+  turnos restantes, histerese) e anti-thrashing (dwell mínimo, cooldown, máximo
+  de switches, sem troca em tool loop/compactação/baixa confiança, sem retorno
+  oscilante ao modelo anterior). Eventos duros (indisponibilidade, política,
+  budget, capacidade) podem trocar para candidato elegível; sem candidato,
+  fail-closed normal.
+- **Não há migração silenciosa:** pins existentes e sessões ativas permanecem;
+  o modo adaptativo será opt-in e inicialmente **shadow** (recomendação
+  auditada sem alterar dispatch), após autorização. Nenhuma mudança de
+  roteamento foi aplicada nesta rodada.
+- Verentir preparou `adaptive-affinity.md` e o simulador offline
+  `demo/desktop-router/affinity_policy.py` (+7 testes): classificação compacta
+  Mistral 1.500/64 tokens custa ~USD 0,000177 (4.000/128 ~USD 0,000458;
+  reserva cap ~USD 0,001798); exemplos de break-even DeepSeek→Mistral ~1 turno
+  com 20k tokens/2k output vs ~8 turnos com 100k; DeepSeek→Luna em 300k tokens
+  tem economia negativa no preço long-context; trace sintético ilustrativo
+  mostrou pinned USD 0,03168 vs adaptativo USD 0,01832 com 1 switch (não é
+  evidência de qualidade nem promessa de savings). Fases A (offline), B
+  (shadow, sem chamadas extras) e C (A/B live exige budget separado) descritas;
+  qualidade/custo serão medidos pelo Verentir antes de qualquer promoção.
 
 ## 2. Saturação do Tiger, kubelet/etcd e capacidade N-1
 
@@ -164,11 +209,12 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   `kube-reserved=500m/2Gi` + `system-reserved=250m/512Mi` = **750m/2,5 GiB por
   worker** quando ativadas.
 - Baseline atual + HA: ~7,93+1,2 = **9,13 CPU/17,14 GiB**. Com **2 workers
-  dedicados 8 CPU/16 GiB** adicionados aos 2 atuais (4 CPU/8 GiB): pool bruto
-  24 CPU/48 GiB; perdendo um nó 8/16, N-1 bruto 16 CPU/32 GiB; após reservas
-  em 3 sobreviventes (2,25 CPU/7,5 GiB), utilizável **13,75 CPU/24,5 GiB** —
-  sobram ~4,62 CPU/7,36 GiB; uma reserva de crescimento RBX de 30% (~2,4
-  CPU/4,5 GiB) ainda cabe com ~2,2 CPU/2,8 GiB de margem.
+  dedicados 8 CPU/16 GiB** adicionados aos 2 atuais (4 CPU/8 GiB; o plano
+  público equivalente oferece 8 CPU/24 GiB, excedendo o mínimo): pool bruto
+  24 CPU/64 GiB; perdendo um nó 8/24, N-1 bruto 16 CPU/40 GiB; após reservas
+  em 3 sobreviventes (2,25 CPU/7,5 GiB), utilizável **13,75 CPU/32,5 GiB** —
+  sobram ~4,62 CPU/15,36 GiB; uma reserva de crescimento RBX de 30% (~2,4
+  CPU/4,5 GiB) ainda cabe com ~2,2 CPU/10,86 GiB de margem.
 - Adicionar apenas **2 workers 4 CPU/8 GiB** (pool de 4 nós) dá N-1 bruto
   12 CPU/24 GiB, mas após reservas o utilizável (9,75 CPU/16,5 GiB) fica
   abaixo dos ~17,14 GiB atuais+HA; esse tamanho exigiria redução de workloads,
@@ -185,6 +231,18 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   2 vCPU/4 GiB cada, SSD de baixa latência, separado do etcd do k3s e de
   `jaguar`), com pgBackRest local/off-site; não contar esses nós como N-1 de
   apps. Gate deve medir antes de comprar e incluir custo/aprovação.
+- **Comparação técnico-econômica** em
+  `docs/runbooks/THALAMUS-INFRA-EXPANSION-COMPARISON-2026-12-31.md` (preços
+  públicos Contabo de 2026-12-31, EUR sem VAT, modalidade 24 meses, câmbio
+  ilustrativo EUR 1 = USD 1,0585): reutilizar máquinas RBX não fecha N-1
+  (bengal continua fora; jaguar dedicado; sumatrae em manutenção); pacote
+  recomendado com 2 workers apps Core VPS 8 equivalente (8/24/150GB NVMe,
+  2×€12,70), 3 nós PostgreSQL HA Performance Plus 4 (4/8/150GB NVMe,
+  3×€10,80), 3 membros DCS Core VPS 4 (3×€5,76) e rsync.net Standard 800GB
+  (USD 12/mês) custa **€86,42 ≈ USD 91,47/mês** de infraestrutura sem VAT,
+  antes de operação estimada em 4–8 h/mês (€200–400/mês a €50/h ilustrativo).
+  Alternativa com workers Performance Plus 8: €117,02 ≈ USD 123,86/mês.
+  Revalidar contrato/fatura/VAT/câmbio e horas reais antes de comprar.
 - Proteger o control-plane: não rodar 57 pods de workload no mesmo nó do
   etcd; monitorar `slow fdatasync`, latência de apiserver/etcd, PSI e leases
   do kubelet; manter um nó por vez em manutenção (`cordon`/`drain`, quórum
@@ -307,7 +365,7 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   (verificação manual de `/readyz`); rollback por revert do commit/sync e
   restauração do `routes.pre-rollout.sqlite` somente com réplicas paradas.
 
-## 6. ADR-0503/ADR-0504 e HA efetiva
+## 6. ADR-0503/0504/0505 e HA efetiva
 
 - ADR-0503 atualizada (PR no `rbx-governance`) com evidência pós-rollout:
   N-1 inexistente, fórmula de dimensionamento N-1 com reservas e crescimento
@@ -325,6 +383,13 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   `thalamus/thalamus-auto` via Mint loopback com seleção explícita e sem fallback
   silencioso, mantém o launcher governado-only do `rbx-agent-bridge` intacto e
   separa custo reportado pelo cliente de billed/reconciled.
+- ADR-0505 criada (PR no `rbx-governance`) para afinidade adaptativa:
+  continuidade/cache como padrão, classificação Mistral compacta em fronteiras
+  de tarefa, critérios objetivos de troca (K/P_transfer/S_turn/turnos
+  restantes/histerese), anti-thrashing, hard triggers, auditoria sem conteúdo,
+  shadow mode e nenhuma migração silenciosa de pinos/sessões existentes. O
+  protocolo de avaliação e o simulador offline estão no Verentir
+  (`adaptive-affinity.md`, `affinity_policy.py`, 7 testes).
 - Nenhuma alteração de produção de HA foi aplicada; as ADRs permanecem
   Proposed/draft até ratificação/autorização das fases.
 
@@ -377,6 +442,16 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   `unpriced-model`. A tarifa é snapshot de exposição/monitoramento, não
   evidência de faturamento; aprovação explícita do operador para a campanha e
   para liberar os 600.000 micros da cota Mistral continua pendente.
+- **Aplicabilidade validada (2026-12-31):** a credencial Mistral montada no
+  Mint chamou `GET https://api.mistral.ai/v1/models` com HTTP 200 (71 modelos,
+  incluindo `mistral-5-nano`); o endpoint é **global** (`api.mistral.ai`, sem
+  upcharge regional; `api.eu/api.us` são +10% e exigem snapshot próprio); o
+  classificador usa Chat Completions síncrono Standard (`service_tier` ausente
+  → `standard_only`; Priority exige entitlement e Batch é assíncrono com 50%
+  de desconto, não usados). A chamada sintética governada do OpenCode teve
+  classifier `mistral-5-nano` HTTP 200, confirmando credencial/modelo/modalidade.
+  Mistral 5 Nano é **Public Preview**, então disponibilidade/tarifa devem ser
+  rechecadas antes da campanha; isso valida tarifa/acesso, não fatura.
 - Plano de budget atualizado em
   `verentir/openspec/changes/desktop-model-routing-evaluation/budget.md`:
   teto proposto `budget_limit = 5,000,000 micros USD (USD 5.00)`, executável
@@ -388,11 +463,17 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
   autorização explícita.
 - **Validação com provedores simulados:** rodados `test_router`,
   `test_request_ledger`, `test_p2_failover`, `test_rollout_check` e
-  `test_gitops_render_sync` no desktop-router (85 testes OK; incluem exposure
+  `test_gitops_render_sync` no desktop-router (87 testes OK; incluem exposure
   cap compartilhado, atomicidade concorrente, fail-closed unpriced, idempotência,
-  não-retry de `outcome_unknown` e fallback) e `test_governed` do Verentir
-  (4 testes OK; mock de budget/lease negado antes de qualquer chamada). A
-  simulação contra o endpoint governado real permanece pendente de autorização.
+  não-retry de `outcome_unknown`, fallback e identidade `opencode_session`),
+  `test_governed` do Verentir (4 testes OK; mock de budget/lease negado antes
+  de qualquer chamada), `test_affinity_policy` (7 testes OK; modelo de custo,
+  cache/transferência, break-even, anti-thrashing e simulação) e
+  `test_budget_math` (1 teste OK; pior caso de reservas vs alocações e teto
+  executável 3,6M/5,0M). A chamada
+  sintética real do OpenCode foi feita via Mint (ver seção 1); repetir após
+  deploy do fix de ledger e antes de qualquer campanha que dependa de exposure
+  cap.
 - **Conciliação FinOps do OpenCode direto:** `scripts/export-opencode-client-cost.py`
   lê `~/.local/share/opencode/opencode.db` em modo read-only e exporta
   `client_reported_cost_micros`/`observed_usage` do cliente; `monitored_cost`,
@@ -408,21 +489,25 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
    no GitOps; atualização dos alertas). O sync dos gateways mudará os hashes
    dos ConfigMaps e os probes de Cauê, causando rollout controlado.
 2. **Sessões OpenCode:** o provider adicional `thalamus/thalamus-auto` já foi
-   configurado localmente com backup e validado por mock, preservando os
-   providers diretos e a sessão ativa. Autorizar **um** teste sintético mínimo
-   (custo mínimo; sem retries) pelo caminho governado real via Mint/Thalamus e,
-   se aprovado, provisionar credencial/perfil dedicado do OpenCode (hoje usa o
-   token desktop compartilhado); não alterar a sessão em curso sem janela.
-3. **Capacidade/N-1:** autorizar contratação/ingresso de **2 worker nodes
+   configurado localmente com backup, validado por mock e por **uma chamada
+   sintética real** via Mint (ver seção 1), preservando providers diretos e a
+   sessão ativa. Autorizar deploy/sync do fix de identidade `opencode_session`
+   (PR #506) e **uma** nova chamada sintética para confirmar request ledger/
+   exposure cap; provisionar credencial/perfil dedicado do OpenCode no lugar do
+   token desktop compartilhado, sem alterar a sessão ativa.
+3. **Capacidade/N-1 e HA:** autorizar contratação/ingresso de **2 worker nodes
    8 CPU/16 GiB** (ou equivalente comprovado; 2×4/8 não fecha N-1 com reservas
    e HA planejados) em domínios de falha adequados, com inventário/taints;
-   manter `bengal` taintado/fora do pool de produção conforme ADR-0010 (usar
-   apenas como alvo descartável de restore/PITR e canários stateless
-   tolerados); autorizar PostgreSQL HA dedicado (3 nós de banco + DCS etcd
-   dedicado de 3 membros) em orçamento separado; autorizar ativação de
-   reservas `kube-reserved/system-reserved` em `tiger`/`altaica` somente após
-   a folga; autorizar manutenção de nós com `cordon`/`drain`/PDB e um nó por
-   vez.
+   baseline econômico Core VPS 8 equivalente (~€25,40/mês sem VAT) ou
+   Performance Plus 8 (~€56/mês) — ver comparação técnico-econômica; manter
+   `bengal` taintado/fora do pool de produção conforme ADR-0010 (apenas alvo
+   descartável de restore/PITR e canários stateless tolerados); autorizar
+   PostgreSQL HA dedicado (3 nós de banco + DCS etcd dedicado de 3 membros,
+   estimativa recomendada ~€49,68/mês sem VAT) em orçamento separado;
+   autorizar ativação de reservas `kube-reserved/system-reserved` em
+   `tiger`/`altaica` somente após a folga; autorizar manutenção de nós com
+   `cordon`/`drain`/PDB e um nó por vez. Validar preços/fatura/VAT/câmbio e
+   horas reais de operação antes de contratar.
 4. **pgBackRest/WAL/PITR:** autorizar criação da pass key
    `rbx/backup/pgbackrest-cipher` (custódia dupla), execução do playbook
    `pgbackrest.yml` em `jaguar`, restart controlado do PostgreSQL para ativar
@@ -442,11 +527,14 @@ governado e campanha Verentir) estão listadas nas autorizações consolidadas.
    e alertas de conexões/circuit/retry/disconnect/outcome_unknown/monitored
    cost; alertas KSM já estão no PR.
 7. **Verentir/FinOps:** aprovar explicitamente o budget de USD 5.00 e o
-   snapshot tarifário oficial `mistral-standard-2026-12-31` já implementado
-   (global standard; sem regional +10%); congelar casos/rubricas/thresholds;
-   autorizar a simulação no endpoint governado e só depois a campanha real,
-   mantendo o teto executável de **USD 3,60** (apenas execução DeepSeek/Luna)
-   até a aprovação explícita do snapshot Mistral (que libera classificação +
-   execução Mistral, USD 5,00). A conciliação de custo do OpenCode direto
-   permanece separada
+   snapshot tarifário oficial `mistral-standard-2026-12-31` já implementado e
+   validado para a credencial/região global/modalidade Standard Chat
+   Completions (revalidar Public Preview antes da campanha); congelar
+   casos/rubricas/thresholds; autorizar a simulação no endpoint governado e só
+   depois a campanha real, mantendo o teto executável de **USD 3,60** (apenas
+   execução DeepSeek/Luna) até a aprovação explícita do snapshot Mistral (que
+   libera classificação + execução Mistral, USD 5,00). Autorizar a fase B
+   (shadow) da afinidade adaptativa no Verentir/Thalamus, sem chamadas extras e
+   sem migrar sessões; qualquer fase C live exige budget separado. A
+   conciliação de custo do OpenCode direto permanece separada
    (`client_reported_cost`/`observed_usage`) de `billed_cost`/`reconciled_cost`.
