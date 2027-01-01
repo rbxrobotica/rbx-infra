@@ -43,6 +43,8 @@ spec:
             - python3
             - /app/gateway.py
           env:
+            - name: TMPDIR
+              value: /tmp
             - name: THALAMUS_AFFINITY_DB
               value: /var/lib/thalamus-affinity/routes.sqlite
           ports:
@@ -94,6 +96,9 @@ spec:
             - name: private
               mountPath: /run/mint
               readOnly: true
+            # OpenSSL uses private temporary files to verify JWT signatures.
+            - name: auth-temp
+              mountPath: /tmp
             - name: route-affinity
               mountPath: /var/lib/thalamus-affinity
         - name: tailscale
@@ -146,6 +151,10 @@ spec:
                 path: openai
               - key: mistral
                 path: mistral
+        - name: auth-temp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
         - name: ts-state
           emptyDir: {}
         - name: route-affinity

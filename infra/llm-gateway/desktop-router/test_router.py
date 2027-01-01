@@ -440,6 +440,22 @@ class P0Tests(unittest.TestCase):
             exec(compile(render(profile), profile, 'exec'), namespace)
         return namespace
 
+    def test_caue_signature_verification_handles_unavailable_temp(self):
+        import base64
+        import subprocess
+        namespace = self._env('caue')
+        def segment(obj):
+            return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip('=')
+        token = '.'.join((segment({'alg': 'RS256', 'kid': 'test'}),
+                          segment({'iss': namespace['ISSUER'], 'exp': time.time() + 60,
+                                   'aud': namespace['PROJECT_ID'], 'sub': namespace['ALLOWED_SUB']}),
+                          'c2ln'))
+        namespace['get_jwk_pem'] = lambda *_args, **_kwargs: b'public-key'
+        for failure in (FileNotFoundError(), subprocess.TimeoutExpired('openssl', 5)):
+            with patch.object(namespace['tempfile'], 'TemporaryDirectory', side_effect=failure):
+                self.assertEqual(namespace['verify_bearer']('Bearer ' + token)[0], 503)
+        self.assertEqual(namespace['AUTH_CACHE'], {})
+
     def _start(self, namespace, profile):
         if profile == 'caue':
             namespace['verify_bearer'] = lambda _auth: (200, 'ok')

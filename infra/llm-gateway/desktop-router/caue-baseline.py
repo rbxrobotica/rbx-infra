@@ -169,7 +169,11 @@ def verify_bearer(auth_header):
     if not pem:
         return 401, "unknown_kid"
     signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
-    if not verify_rs256(signing_input, sig_bytes, pem):
+    try:
+        valid_signature = verify_rs256(signing_input, sig_bytes, pem)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 503, "signature_verification_unavailable:" + type(exc).__name__
+    if not valid_signature:
         return 401, "bad_sig"
 
     with AUTH_LOCK:
