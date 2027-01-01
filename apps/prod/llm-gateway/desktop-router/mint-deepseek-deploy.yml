@@ -56,26 +56,26 @@ spec:
             - name: callback
               containerPort: 4000
               protocol: TCP
+          # Native TCP probes avoid spawning Python inside a CPU-starved
+          # container; exec-Python readiness probes caused a probe storm and
+          # startup timeouts on tiger during the 2027-01-01 P0 rollout. The
+          # authenticated /readyz endpoint remains available for manual checks.
           startupProbe:
-            exec:
-              command:
-                - python3
-                - -c
-                - 'import socket; [socket.create_connection(("127.0.0.1", p), 1).close() for p in (18192, 4000)]'
+            tcpSocket:
+              port: desktop
+            initialDelaySeconds: 2
             failureThreshold: 24
             periodSeconds: 5
             successThreshold: 1
-            timeoutSeconds: 3
+            timeoutSeconds: 1
           readinessProbe:
-            exec:
-              command:
-                - python3
-                - -c
-                - 'import socket, urllib.request; urllib.request.urlopen("http://127.0.0.1:18192/readyz", timeout=2).close(); socket.create_connection(("127.0.0.1", 4000), 1).close()'
-            failureThreshold: 1
-            periodSeconds: 10
+            tcpSocket:
+              port: desktop
+            initialDelaySeconds: 2
+            failureThreshold: 3
+            periodSeconds: 5
             successThreshold: 1
-            timeoutSeconds: 15
+            timeoutSeconds: 1
           livenessProbe:
             tcpSocket:
               port: desktop

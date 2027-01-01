@@ -62,6 +62,22 @@ class PolicyGitOpsProbeTests(unittest.TestCase):
                 self.assertEqual(strategy["rollingUpdate"]["maxUnavailable"], 0)
                 self.assertEqual(strategy["rollingUpdate"]["maxSurge"], 1)
 
+    def test_bridge_startup_and_readiness_probes_use_native_tcp(self):
+        for name, expected_port in (
+                ("mint-deepseek-deploy.yml", "desktop"),
+                ("thalamus-caue-deploy.yml", "callback")):
+            with self.subTest(deployment=name):
+                deployment = yaml.safe_load(
+                    (ROOT / "apps/prod/llm-gateway/desktop-router" / name).read_text())
+                container = deployment["spec"]["template"]["spec"]["containers"][0]
+                for field in ("startupProbe", "readinessProbe"):
+                    probe = container[field]
+                    self.assertNotIn("exec", probe)
+                    self.assertEqual(probe["tcpSocket"]["port"], expected_port)
+                    self.assertLessEqual(probe["timeoutSeconds"], 2)
+                self.assertNotIn("python3", json.dumps(container["startupProbe"]))
+                self.assertNotIn("python3", json.dumps(container["readinessProbe"]))
+
     def test_policy_json_grants_same_desktop_models(self):
         for name in ("mint-desktop-policy.json", "caue-desktop-policy.json"):
             doc = json.loads((THALAMUS / "policies" / name).read_text())

@@ -49,26 +49,26 @@ spec:
             - name: callback
               containerPort: 4000
               protocol: TCP
+          # The front listener is loopback-only for Tailscale isolation, so the
+          # native TCP probe targets the callback port (same process, 0.0.0.0).
+          # Avoid exec-Python probes: under CPU starvation they caused probe
+          # storms, startup timeouts and a restart loop on tiger (P0 2027-01-01).
           startupProbe:
-            exec:
-              command:
-                - python3
-                - -c
-                - 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/readyz", timeout=3).close()'
+            tcpSocket:
+              port: callback
+            initialDelaySeconds: 2
             failureThreshold: 24
             periodSeconds: 5
             successThreshold: 1
-            timeoutSeconds: 5
+            timeoutSeconds: 1
           readinessProbe:
-            exec:
-              command:
-                - python3
-                - -c
-                - 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8080/readyz", timeout=3).close()'
+            tcpSocket:
+              port: callback
+            initialDelaySeconds: 2
             failureThreshold: 3
-            periodSeconds: 10
+            periodSeconds: 5
             successThreshold: 1
-            timeoutSeconds: 5
+            timeoutSeconds: 1
           resources:
             requests:
               cpu: 50m
