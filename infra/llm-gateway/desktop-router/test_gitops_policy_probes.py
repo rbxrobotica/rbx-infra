@@ -78,6 +78,18 @@ class PolicyGitOpsProbeTests(unittest.TestCase):
                 self.assertNotIn("python3", json.dumps(container["startupProbe"]))
                 self.assertNotIn("python3", json.dumps(container["readinessProbe"]))
 
+    def test_caue_jwt_verification_has_writable_bounded_temp_volume(self):
+        deployment = yaml.safe_load((ROOT / "apps/prod/llm-gateway/desktop-router"
+                                     / "thalamus-caue-deploy.yml").read_text())
+        spec = deployment["spec"]["template"]["spec"]
+        gateway = spec["containers"][0]
+        self.assertTrue(gateway["securityContext"]["readOnlyRootFilesystem"])
+        self.assertEqual(spec["securityContext"]["fsGroup"], 10001)
+        self.assertIn({"name": "TMPDIR", "value": "/tmp"}, gateway["env"])
+        self.assertIn({"name": "auth-temp", "mountPath": "/tmp"}, gateway["volumeMounts"])
+        volume = next(item for item in spec["volumes"] if item["name"] == "auth-temp")
+        self.assertEqual(volume["emptyDir"], {"medium": "Memory", "sizeLimit": "16Mi"})
+
     def test_policy_json_grants_same_desktop_models(self):
         for name in ("mint-desktop-policy.json", "caue-desktop-policy.json"):
             doc = json.loads((THALAMUS / "policies" / name).read_text())
