@@ -82,7 +82,7 @@ a investigação.
   endpoint por readiness.
 - **Kubernetes/nó:** `tiger` permaneceu `Ready`; sem eviction/restart dos pods
   de policy ou Mint. Eventos kubelet: `mint-policy` readiness
-  `context deadline exceeded` (x123 em 8h); `caue-policy` idem (x? no mesmo
+  `context deadline exceeded` (x123 em 8h); `caue-policy` idem (mesmo período)
   período); Mint liveness `dial tcp ...:18192 i/o timeout` (x3 em 6h18m). O
   pico de CPU do `tiger` coincide com a falha.
 - **Circuit breaker:** a tabela `circuits` registrou

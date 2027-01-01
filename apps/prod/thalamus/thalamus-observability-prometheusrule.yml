@@ -65,7 +65,7 @@ spec:
             rbx_workstream: thalamus-availability
           annotations:
             summary: "A Thalamus policy pod is NotReady"
-            description: "Mint or Cauê policy readiness failed (probe timeout or durable audit/DB reachability). A single policy pod NotReady removes the only Service endpoint and can cause Mint/Cauê HTTP 503 before provider dispatch; inspect kubelet probe events, node CPU/load and /readyz."
+            description: "Mint/Cauê policy readiness failed (probe timeout or audit/DB reachability); one ready pod is required for desktop calls. Inspect probe events, node load and /readyz."
         - alert: RBXThalamusMaintenanceFailed
           expr: |
             (
