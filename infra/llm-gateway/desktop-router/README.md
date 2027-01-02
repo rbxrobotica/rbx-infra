@@ -463,7 +463,10 @@ cost and delivery/audit anomalies without prompts or credentials
   (default 134217728 / 128 MiB), and a single response by 12 MiB; a response
   that does not fit becomes `completed_no_replay` with a
   `response_replay_skipped` audit event instead of evicting another or
-  filling the PVC. Expired or corrupted ciphertext is purged, never delivered,
+  filling the PVC. Expired ciphertext is purged in bounded, isolated
+  transactions (4 rows per request); a purge I/O error logs
+  `response_purge_failed` and never blocks new inference or makes an expired
+  row replayable. Expired or corrupted ciphertext is purged, never delivered,
   and the request becomes `completed_no_replay`; reuse returns 409
   `idempotency_response_unavailable` rather than dispatching again. Replayed
   responses avoid admission and provider dispatch and include
@@ -519,8 +522,8 @@ conflict, encrypted replay/expiry/corruption, replay across process restart,
 crash before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish,
 cancellation after policy authorization before provider dispatch, and rendered
-Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 75 tests
-(89 with `test_p2_failover.py`, 106 including rollout/GitOps suites).
+Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 76 tests
+(90 with `test_p2_failover.py`, 107 including rollout/GitOps suites).
 
 ## P2 — graceful termination and rollout patch
 

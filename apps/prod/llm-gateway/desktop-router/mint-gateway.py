@@ -2646,13 +2646,42 @@ class RequestLedger:
                     'limit_micros=excluded.limit_micros,currency=excluded.currency,period=excluded.period',
                     (str(scope), micros, currency, period))
 
-    def _purge_locked(self, conn, now):
-        conn.execute(
-            "UPDATE request_ledger SET response_enc=NULL, response_stored=0, "
-            "response_expires=NULL, state=CASE WHEN state='completed' "
-            "THEN 'completed_no_replay' ELSE state END "
-            'WHERE response_expires IS NOT NULL AND response_expires <= ?',
-            (now,))
+    def _purge_expired_responses(self, now=None, limit=4):
+        """Purge expired response ciphertext in bounded, isolated transactions.
+
+        A single bulk UPDATE clearing many large WAL-mode BLOB rows produced a
+        sqlite3 disk I/O error in production on 2027-01-02 (expired rows ~35 MB),
+        turning every new request into HTTP 503 gateway_unavailable. Limit the
+        work per request and isolate each row update; a purge failure is logged
+        and never blocks new inference/ledger writes (expired rows remain
+        non-replayable because response_expires <= now is checked on read).
+        """
+        now = self.clock() if now is None else now
+        try:
+            with self._transaction() as conn:
+                rows = conn.execute(
+                    'SELECT request_id FROM request_ledger '
+                    'WHERE response_expires IS NOT NULL AND response_expires <= ? '
+                    'ORDER BY response_expires, request_id LIMIT ?',
+                    (now, max(1, int(limit)))).fetchall()
+        except sqlite3.Error as exc:
+            _log('response_purge_failed', error=type(exc).__name__, phase='select')
+            return 0
+        purged = 0
+        for (request_id,) in rows:
+            try:
+                with self._transaction() as conn:
+                    purged += conn.execute(
+                        "UPDATE request_ledger SET response_enc=NULL, response_stored=0, "
+                        "response_expires=NULL, state=CASE WHEN state='completed' "
+                        "THEN 'completed_no_replay' ELSE state END "
+                        'WHERE request_id=? AND response_expires IS NOT NULL '
+                        'AND response_expires <= ?', (request_id, now)).rowcount
+            except sqlite3.Error as exc:
+                _log('response_purge_failed', error=type(exc).__name__,
+                     request_id=request_id, phase='update')
+                break
+        return purged
 
     def _attempts(self, conn, request_id):
         rows = conn.execute(
@@ -2741,8 +2770,8 @@ class RequestLedger:
         now = self.clock() if now is None else now
         request_id = hashlib.sha256(f'{tenant}\0{client}\0{key}'.encode('utf-8')).hexdigest()
         owner = secrets.token_hex(16)
+        self._purge_expired_responses(now)
         with self._transaction() as conn:
-            self._purge_locked(conn, now)
             row = conn.execute(
                 'SELECT request_id,fingerprint,state,owner,lease_expires,response_status,'
                 'response_kind,response_enc,response_expires,response_stored,dispatch_started '
@@ -3129,6 +3158,7 @@ class RequestLedger:
         data = result[2]
         reason = getattr(result, 'reason', None)
         provider_status = getattr(result, 'provider_status', None)
+        self._purge_expired_responses(now)
         with self._transaction() as conn:
             if not self._owns_active_request_locked(conn, request_id, owner, now):
                 return None
@@ -3143,7 +3173,6 @@ class RequestLedger:
                 state = 'completed_no_replay'
                 if (self.replay_enabled and self.vault is not None
                         and isinstance(data, (bytes, bytearray)) and len(data) <= MAX_RESPONSE_BYTES):
-                    self._purge_locked(conn, now)
                     stored_bytes = conn.execute(
                         'SELECT COALESCE(SUM(LENGTH(response_enc)),0) FROM request_ledger '
                         'WHERE response_enc IS NOT NULL').fetchone()[0]

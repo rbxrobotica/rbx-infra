@@ -247,6 +247,41 @@ class RequestLedgerTests(unittest.TestCase):
         self.assertIsNone(row['attempts'][0]['route_class'])
         self.assertIsNone(row['attempts'][0]['attempt_index'])
 
+    def test_expired_response_purge_is_bounded_and_non_blocking(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
+                             response_retention_seconds=1)
+        expired_ids = []
+        for index in range(6):
+            admission = self.admit(ledger, key=f'expired-{index:04d}')
+            ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                                   f'att-{index}', 'deepseek-flash', body(), 'route')
+            ledger.mark_dispatch_started(admission.request_id, f'att-{index}',
+                                         admission.owner)
+            ledger.settle_attempt(admission.request_id, f'att-{index}', admission.owner,
+                                  200, {'monitored_cost_micros': 5}, provider_status=200)
+            ledger.finish_result(admission.request_id, admission.owner,
+                                 RouteResult(200, 'application/json',
+                                             f'{{"id":"resp_{index}"}}'.encode()))
+            expired_ids.append(admission.request_id)
+        self.clock.advance(5)
+        fresh = self.admit(ledger, key='fresh-request-0001')
+        self.assertEqual(fresh.outcome, 'new')
+        purged = sum(1 for request_id in expired_ids
+                     if ledger.lookup(request_id)['response_stored'] == 0)
+        self.assertEqual(purged, 4)
+        # Reusing any remaining expired key is still a terminal replay failure,
+        # never a new dispatch; further requests purge the rest.
+        remaining = expired_ids[4]
+        reused = ledger.begin('rbx', 'mint', 'explicit:expired-0004',
+                              self.fp(), key_source='header')
+        self.assertEqual(reused.outcome, 'replay_unavailable')
+        self.assertGreaterEqual(
+            sum(1 for request_id in expired_ids
+                if ledger.lookup(request_id)['response_stored'] == 0), 5)
+        with patch.object(ledger, '_transaction',
+                          side_effect=sqlite3.OperationalError('simulated disk I/O error')):
+            self.assertEqual(ledger._purge_expired_responses(self.clock()), 0)
+
     def test_response_store_limit_fails_closed_without_redispatch(self):
         ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
                              response_store_limit_bytes=32)

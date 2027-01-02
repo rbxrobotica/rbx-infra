@@ -84,7 +84,7 @@ US$ 0,003734 (3.734 micros), mas a resposta não foi entregue nem retida
 
 `cd infra/llm-gateway/desktop-router && python3 -B -m unittest test_router
 test_request_ledger test_p2_failover test_gitops_render_sync
-test_gitops_policy_probes test_rollout_check` — **106 testes OK**.
+test_gitops_policy_probes test_rollout_check` — **107 testes OK**.
 
 Novos testes relevantes:
 
@@ -131,6 +131,17 @@ Novos testes relevantes:
   micros). Um terceiro envio idêntico retornou HTTP 200 com
   `X-Idempotency-Replayed: true`, corpo idêntico byte a byte,
   `dispatch_occurred=false` e `delivery_attempts=2`, sem novo dispatch.
+- **Incidente de purge após ativação (2027-01-02):** após ~15 min de retenção,
+  `_purge_locked` tentou limpar 18 respostas expiradas (~35 MiB de ciphertext)
+  em um único `UPDATE` em modo WAL e retornou `sqlite3.OperationalError: disk
+  I/O error`; como o purge rodava dentro de `begin`, novos requests `/responses`
+  passaram a retornar HTTP 503 `gateway_unavailable` sem dispatch. O purge foi
+  corrigido para lotes limitados (4 linhas por request), cada linha em
+  transação isolada, com falha registrada em `response_purge_failed` e sem
+  bloquear o ledger (linha expirada continua explicitamente não-replayable por
+  `response_expires <= now`). A produção foi recuperada com purge individual
+  das linhas expiradas; teste de regressão cobre lote limitado, reuso terminal
+  e falha de I/O simulada.
 - Compactação: contrato exercitado com payload compactado distinto sob os
   mesmos headers de thread/sessão (nova chave, novo dispatch) e retry
   idêntico do payload compactado (mesma chave/replay); comportamento é o
