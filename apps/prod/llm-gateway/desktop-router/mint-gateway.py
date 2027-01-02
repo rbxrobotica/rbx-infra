@@ -181,10 +181,20 @@ def mediate_fixed(path, body, routing=None):
     if model not in MODELS_ALLOWED and not (path == CLASSIFIER_PATH and model == MISTRAL):
         raise PermissionError
     client = "codex" if path == CLASSIFIER_PATH else PATHS[path]
-    meta = {"operation": client, "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k != "lease_guard"}}
+    meta = {"operation": client, "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k not in ("lease_guard", "cancel_check")}}
+    if routing and routing.get("cancel_check") is not None and routing["cancel_check"]():
+        raise GatewayDenied("client_cancelled",
+                            "Client disconnected before provider dispatch",
+                            status=499, source="local", phase="pre_dispatch",
+                            retryable=False, category="cancelled")
     start, dispatch = check_phase({**meta, "phase": "dispatch"}, payload=(path, body))
     if not dispatch:
         raise PermissionError
+    if routing and routing.get("cancel_check") is not None and routing["cancel_check"]():
+        raise GatewayDenied("client_cancelled",
+                            "Client disconnected before provider dispatch",
+                            status=499, source="local", phase="pre_dispatch",
+                            retryable=False, category="cancelled")
     if routing and routing.get("lease_guard") is not None and not routing["lease_guard"].still_owned():
         raise GatewayDenied("coordination_lease_lost",
                             "Conversation coordination lease was lost before dispatch",
@@ -1028,7 +1038,7 @@ def desktop_thread(headers):
     # Codex can reuse the outer session header for a child agent. The turn
     # metadata identifies the actual thread, matching the request ledger.
     raw = headers.get('x-codex-turn-metadata')
-    if isinstance(raw, str) and len(raw) <= 4096:
+    if isinstance(raw, str) and len(raw) <= 8192:
         try:
             metadata = json.loads(raw)
             for field in ('thread_id', 'conversation_id', 'session_id'):
@@ -1038,7 +1048,8 @@ def desktop_thread(headers):
         except ValueError:
             pass
     for field in ('session_id', 'session-id', 'x-opencode-session-id', 'x-opencode-session',
-                  'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
+                  'x-session-id', 'x-session-affinity', 'x-codex-session-id',
+                  'thread-id', 'x-codex-thread-id'):
         value = headers.get(field)
         if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
             return value
@@ -1285,6 +1296,18 @@ class RouteState:
         entry = object()
         reason = None
         waiters = None
+        local_active = False
+        handle = None
+        lease_token = None
+
+        def release_local():
+            nonlocal local_active
+            if local_active:
+                with self.condition:
+                    self.active.discard(scoped)
+                    self.condition.notify_all()
+                local_active = False
+
         with self.condition:
             existing = self.lock_waiters.get(scoped)
             if immediate:
@@ -1296,6 +1319,7 @@ class RouteState:
                     reason = 'busy'
                 else:
                     self.active.add(scoped)
+                    local_active = True
             else:
                 waiters = self.lock_waiters.setdefault(scoped, deque())
                 waiters.append(entry)
@@ -1309,6 +1333,7 @@ class RouteState:
                             break
                         if scoped not in self.active and waiters[0] is entry:
                             self.active.add(scoped)
+                            local_active = True
                             waiters.popleft()
                             if not waiters:
                                 self.lock_waiters.pop(scoped, None)
@@ -1340,8 +1365,47 @@ class RouteState:
                 yield LockResult(True)
                 return
             path = self.lock_dir / self.fingerprint(scoped)
-            with contextlib.ExitStack() as stack:
-                handle = stack.enter_context(path.open('ab'))
+            handle = path.open('ab')
+            while True:
+                if cancel_check and cancel_check():
+                    reason = 'cancelled'
+                    break
+                if explicit_deadline and time.monotonic() >= deadline:
+                    reason = 'deadline'
+                    break
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if immediate:
+                        reason = 'busy'
+                        break
+                    if remaining <= 0:
+                        reason = 'busy'
+                        break
+                    time.sleep(min(0.02, remaining))
+            if reason is None:
+                if cancel_check and cancel_check():
+                    reason = 'cancelled'
+                elif explicit_deadline and time.monotonic() >= deadline:
+                    reason = 'deadline'
+            if reason is not None:
+                # Release local ownership and close the descriptor before
+                # yielding a failed lock. The caller's ExitStack may keep this
+                # context manager alive until the request completes; deferring
+                # cleanup to the generator finalizer left ``self.active`` set
+                # and self-deadlocked the retry path for the full deadline
+                # (incident correlation 2353e6cb..., 2027-01-01).
+                if handle is not None:
+                    try:
+                        handle.close()
+                    finally:
+                        handle = None
+                release_local()
+                yield LockResult(False, reason)
+                return
+            if self.coordination is not None:
                 while True:
                     if cancel_check and cancel_check():
                         reason = 'cancelled'
@@ -1349,62 +1413,55 @@ class RouteState:
                     if explicit_deadline and time.monotonic() >= deadline:
                         reason = 'deadline'
                         break
-                    try:
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        remaining = deadline - time.monotonic()
-                        if immediate:
-                            reason = 'busy'
-                            break
-                        if remaining <= 0:
-                            reason = 'busy'
-                            break
-                        time.sleep(min(0.02, remaining))
-                if reason is None:
-                    if cancel_check and cancel_check():
-                        reason = 'cancelled'
-                    elif explicit_deadline and time.monotonic() >= deadline:
-                        reason = 'deadline'
-                if reason is not None:
-                    yield LockResult(False, reason)
-                    return
-                lease_token = None
-                if self.coordination is not None:
-                    while True:
-                        if cancel_check and cancel_check():
-                            reason = 'cancelled'
-                            break
-                        if explicit_deadline and time.monotonic() >= deadline:
-                            reason = 'deadline'
-                            break
-                        lease_token = self.coordination.try_acquire_conversation(scoped)
-                        if lease_token is not None:
-                            break
-                        remaining = deadline - time.monotonic()
-                        if immediate or remaining <= 0:
-                            reason = 'busy'
-                            break
-                        time.sleep(min(0.02, remaining))
-                if reason is not None:
-                    yield LockResult(False, reason)
-                    return
-                lease_check = None
-                if lease_token is not None:
-                    lease_check = (
-                        lambda: self.coordination.owns_conversation(scoped, lease_token))
-                try:
-                    yield LockResult(True, lease_check=lease_check)
-                finally:
+                    lease_token = self.coordination.try_acquire_conversation(scoped)
                     if lease_token is not None:
-                        try:
-                            self.coordination.release_conversation(scoped, lease_token)
-                        except sqlite3.Error:
-                            pass
+                        break
+                    remaining = deadline - time.monotonic()
+                    if immediate or remaining <= 0:
+                        reason = 'busy'
+                        break
+                    time.sleep(min(0.02, remaining))
+            if reason is not None:
+                if lease_token is not None:
+                    try:
+                        self.coordination.release_conversation(scoped, lease_token)
+                    except sqlite3.Error:
+                        pass
+                    lease_token = None
+                if handle is not None:
+                    try:
+                        handle.close()
+                    finally:
+                        handle = None
+                release_local()
+                yield LockResult(False, reason)
+                return
+            lease_check = None
+            if lease_token is not None:
+                lease_check = (
+                    lambda: self.coordination.owns_conversation(scoped, lease_token))
+            try:
+                yield LockResult(True, lease_check=lease_check)
+            finally:
+                if lease_token is not None:
+                    try:
+                        self.coordination.release_conversation(scoped, lease_token)
+                    except sqlite3.Error:
+                        pass
+                    lease_token = None
         finally:
-            with self.condition:
-                self.active.discard(scoped)
-                self.condition.notify_all()
+            if lease_token is not None:
+                try:
+                    self.coordination.release_conversation(scoped, lease_token)
+                except sqlite3.Error:
+                    pass
+                lease_token = None
+            if handle is not None:
+                try:
+                    handle.close()
+                finally:
+                    handle = None
+            release_local()
 
     @contextlib.contextmanager
     def reserve(self, keys, tenant='rbx', timeout=0.0, cancel_check=None):
@@ -3199,6 +3256,8 @@ class SharedCoordination:
         # release must never touch another live process's tokens.
         self._prefix = f'{self.instance_id}:{secrets.token_hex(8)}:'
         self._lock = threading.RLock()
+        self._live = set()
+        self._live_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
         self._memory = None
@@ -3256,6 +3315,19 @@ class SharedCoordination:
     def _new_token(self):
         return self._prefix + secrets.token_hex(8)
 
+    def _track(self, token):
+        with self._live_lock:
+            self._live.add(token)
+
+    def _untrack(self, token):
+        with self._live_lock:
+            self._live.discard(token)
+
+    @staticmethod
+    def _chunks(values, size=256):
+        for index in range(0, len(values), size):
+            yield values[index:index + size]
+
     def _owned_by_me(self, owner):
         return isinstance(owner, str) and owner.startswith(self._prefix)
 
@@ -3287,22 +3359,44 @@ class SharedCoordination:
     def renew(self, now=None):
         """Extend unexpired leases owned by this instance; called by heartbeat.
 
-        An already-expired lease is never resurrected: after a pause longer
-        than the TTL the instance must re-acquire capacity and fail closed on
-        any in-flight fencing check instead of reviving stale ownership.
+        Only tokens still tracked as live by this process are renewed. A row
+        that escaped its request without being released (for example after a
+        bug or interrupted cleanup) is therefore allowed to expire instead of
+        being kept alive forever by the heartbeat as an orphan lock. An
+        already-expired lease is never resurrected: after a pause longer than
+        the TTL the instance must re-acquire capacity and fail closed on any
+        in-flight fencing check instead of reviving stale ownership.
         """
         now = self.clock() if now is None else now
         expires = now + self.lease_seconds
         prefix_length = len(self._prefix)
+        with self._live_lock:
+            tokens = sorted(self._live)
+        if not tokens:
+            return 0
+        slots = conversations = 0
+        live = set()
         with self._transaction() as conn:
-            slots = conn.execute(
-                'UPDATE shared_slots SET expires=? '
-                'WHERE substr(owner,1,?)=? AND expires > ?',
-                (expires, prefix_length, self._prefix, now)).rowcount
-            conversations = conn.execute(
-                'UPDATE shared_conversations SET expires=? '
-                'WHERE substr(owner,1,?)=? AND expires > ?',
-                (expires, prefix_length, self._prefix, now)).rowcount
+            for chunk in self._chunks(tokens):
+                marks = ','.join('?' for _ in chunk)
+                slots += conn.execute(
+                    f'UPDATE shared_slots SET expires=? WHERE token IN ({marks}) '
+                    'AND substr(owner,1,?)=? AND expires > ?',
+                    (expires, *chunk, prefix_length, self._prefix, now)).rowcount
+                conversations += conn.execute(
+                    f'UPDATE shared_conversations SET expires=? WHERE owner IN ({marks}) '
+                    'AND substr(owner,1,?)=? AND expires > ?',
+                    (expires, *chunk, prefix_length, self._prefix, now)).rowcount
+                live.update(row[0] for row in conn.execute(
+                    f'SELECT token FROM shared_slots WHERE token IN ({marks}) '
+                    'AND expires > ?', (*chunk, now)))
+                live.update(row[0] for row in conn.execute(
+                    f'SELECT owner FROM shared_conversations WHERE owner IN ({marks}) '
+                    'AND expires > ?', (*chunk, now)))
+        stale = set(tokens) - live
+        if stale:
+            with self._live_lock:
+                self._live.difference_update(stale)
         return slots + conversations
 
     def owns_conversation(self, scope, token, now=None):
@@ -3337,6 +3431,7 @@ class SharedCoordination:
                 'VALUES (?,?,?,?,?,?)',
                 (token, self._prefix + 'slot', tenant, user, now,
                  now + self.lease_seconds))
+        self._track(token)
         return token
 
     def release_slot(self, token, now=None):
@@ -3346,6 +3441,7 @@ class SharedCoordination:
             deleted = conn.execute(
                 'DELETE FROM shared_slots WHERE token=? AND substr(owner,1,?)=?',
                 (token, len(self._prefix), self._prefix)).rowcount
+        self._untrack(token)
         return bool(deleted)
 
     def try_acquire_conversation(self, scope, now=None):
@@ -3365,6 +3461,7 @@ class SharedCoordination:
                 'INSERT INTO shared_conversations(scope,owner,acquired_at,expires) '
                 'VALUES (?,?,?,?)',
                 (scope, token, now, now + self.lease_seconds))
+        self._track(token)
         return token
 
     def release_conversation(self, scope, token, now=None):
@@ -3374,6 +3471,7 @@ class SharedCoordination:
             deleted = conn.execute(
                 'DELETE FROM shared_conversations WHERE scope=? AND owner=?',
                 (scope, token)).rowcount
+        self._untrack(token)
         return bool(deleted)
 
     def expire_stale(self, now=None):
@@ -4208,6 +4306,10 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
     started = time.monotonic()
     deadline = started + DRAIN.admission_deadline
     scope = conversation_scope(req, thread) or ("request:" + correlation_id)
+    log_event("conversation_scope", correlation_id=correlation_id, tenant=tenant,
+              scope_kind=scope.split(":", 1)[0],
+              scope_hash=hashlib.sha256((tenant + "\0" + scope).encode()).hexdigest(),
+              thread_present=bool(thread))
     with contextlib.ExitStack() as stack:
         rejected = DRAIN.precheck(tenant, user, deadline=deadline,
                                   cancel_check=cancel_check,
@@ -4302,7 +4404,8 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                            "requested_model": DEEPSEEK, "route_class": "explicit", "attempt": 1,
                            "correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                            "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                           "ledger_tenant": tenant, "lease_guard": lock}
+                           "ledger_tenant": tenant, "lease_guard": lock,
+                           "cancel_check": cancel_check}
                 try:
                     result = governed_attempt(path, body, details)
                 except PermissionError as exc:
@@ -4315,7 +4418,8 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                 merged = dict(details)
                 merged.update({"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                                 "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                                "ledger_tenant": tenant, "lease_guard": lock})
+                                "ledger_tenant": tenant, "lease_guard": lock,
+                                "cancel_check": cancel_check})
                 return governed_attempt(path, encode(payload), merged)
             classifier_available = available | ({MISTRAL} if (KEYS / "mistral").is_file() else set())
             def classifier(text, route_id):
@@ -4323,7 +4427,8 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                     merged = dict(details)
                     merged.update({"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                                     "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                                    "ledger_tenant": tenant, "lease_guard": lock})
+                                    "ledger_tenant": tenant, "lease_guard": lock,
+                                    "cancel_check": cancel_check})
                     return governed_attempt(CLASSIFIER_PATH, encode(payload), merged)
                 return semantic_classify(text, classifier_available, classify_call, route_id)
             try:

@@ -183,11 +183,15 @@ credentials and provider keys are never logged.
 
 Conversation identity is the logical thread/conversation, never historical item
 IDs. Supported thread headers are `session-id`, `session_id`, `x-session-id`,
-`x-codex-session-id`, `thread-id` and `x-codex-thread-id`; turn metadata may also
-supply `thread_id`, `conversation_id` or `session_id`. Otherwise a conversation
-ID or `previous_response_id` scopes the reservation. Parent and child/subagent
-threads therefore proceed independently even when they share inherited history
-or item IDs. Response/item identifiers remain ownership evidence for affinity:
+`x-session-affinity`, `x-opencode-session-id`, `x-opencode-session`,
+`x-codex-session-id`, `thread-id` and `x-codex-thread-id`; Codex turn metadata
+(`x-codex-turn-metadata`, up to 8192 bytes) takes precedence and may supply
+`thread_id`, `conversation_id` or `session_id`. Otherwise a conversation ID or
+`previous_response_id` scopes the reservation. Parent and child/subagent
+threads therefore proceed independently even when they share inherited history,
+item IDs or the outer Codex session header. The gateway emits a content-free
+`conversation_scope` audit event (`scope_kind`, tenant and scope hash) to
+correlate waiters and holders without logging raw thread IDs or headers. Response/item identifiers remain ownership evidence for affinity:
 they are checked against the authenticated tenant and cross-tenant reads are
 rejected with `cross_tenant_access_denied`.
 
@@ -249,7 +253,9 @@ reservation`; deadline expiry while waiting for capacity reports
 `local_admission_deadline_exceeded` with `phase: admission`; an already expired
 deadline rejected before reservation/dispatch reports
 `local_admission_deadline_exceeded`. Cancellation reports HTTP 499
-`client_cancelled`. Provider 429 is
+`client_cancelled`; disconnect detection is also rechecked after policy
+authorization and immediately before provider dispatch, so a client leaving
+during a policy callback does not incur provider spend. Provider 429 is
 `provider_rate_limited` with `source: provider`, `dispatch_occurred: true`,
 `provider_status: 429` and `Retry-After` only when the provider supplied one.
 A skipped circuit is `circuit_open` with real eligibility time. Policy denials
@@ -476,12 +482,13 @@ audit events. Lease duration is `THALAMUS_REQUEST_LEASE_SECONDS` (default 600).
 Back up the affinity SQLite database before rollout/rollback. The ledger shares
 the existing single-node `local-path` RWO PVC, so cross-replica coordination is
 limited to processes on the same node until the P2 storage/HA work. Tests:
-`test_request_ledger.py` covers explicit and Codex identity, payload conflict,
-encrypted replay/expiry/corruption, replay across process restart, crash
-before/after dispatch, lease loss, transport ambiguity, reconciliation,
-concurrent cap atomicity, stale-owner fencing on settle/release/finish, and
-rendered Mint/Cauê gateways with a simulated provider; the P0/P1 subset is
-59 tests (72 with `test_p2_failover.py`).
+`test_request_ledger.py` covers explicit, Codex and OpenCode identity, payload
+conflict, encrypted replay/expiry/corruption, replay across process restart,
+crash before/after dispatch, lease loss, transport ambiguity, reconciliation,
+concurrent cap atomicity, stale-owner fencing on settle/release/finish,
+cancellation after policy authorization before provider dispatch, and rendered
+Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 68 tests
+(82 with `test_p2_failover.py`, 98 including rollout/GitOps suites).
 
 ## P2 — graceful termination and rollout patch
 
@@ -504,10 +511,15 @@ acquires an expiring shared lease in addition to the local file lock. Leases
 carry an owner token scoped by a per-process nonce (with `THALAMUS_INSTANCE_ID`
 as label, generated when unset) so even duplicate instance labels never share
 renewal/release ownership, and are renewed by a heartbeat while the process is
-alive. A
+alive. The heartbeat renews only tokens still tracked as live by that process,
+so a leaked row is allowed to expire instead of becoming a permanently renewed
+orphan lock. A
 crashed replica's slots and conversation leases therefore become available
 after at most `THALAMUS_LEASE_TTL_SECONDS` (default 30) without any replica
-releasing another replica's token. Shared storage errors reject admission with
+releasing another replica's token. `reserve_scope` releases local ownership
+and closes the lock descriptor before returning a failed acquisition; holding
+it until caller context teardown previously caused a 30-second self-deadlock
+on cross-replica contention (2027-01-01 incident `2353e6cb...`). Shared storage errors reject admission with
 HTTP 503 `local_storage_unavailable` before dispatch and release any local
 capacity. SQLite transaction contention keeps the existing bounded polling
 loop, so a full shared capacity waits until the request deadline or until a

@@ -105,6 +105,19 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(desktop_thread(parent), 'parent')
         self.assertEqual(desktop_thread(child), 'child')
         self.assertEqual(desktop_thread({'session-id':'parent', 'x-codex-turn-metadata':'invalid'}), 'parent')
+        # Multiple children of one parent remain isolated by their own thread_id.
+        children = [
+            {'session-id':'parent', 'x-codex-turn-metadata':json.dumps({'thread_id':f'child-{n}'})}
+            for n in range(3)
+        ]
+        self.assertEqual([desktop_thread(item) for item in children],
+                         ['child-0', 'child-1', 'child-2'])
+        # OpenCode session affinity is also a supported conversation header.
+        self.assertEqual(desktop_thread({'x-session-affinity':'ses_affinity_1'}), 'ses_affinity_1')
+        # Metadata up to the ledger limit is accepted (was silently truncated at 4096).
+        padded = {'thread_id': 'thread-long-meta', 'padding': 'x' * 5000}
+        self.assertEqual(desktop_thread({'x-codex-turn-metadata': json.dumps(padded)}),
+                         'thread-long-meta')
 
 
     def test_codex_app_receipts_do_not_create_false_continuation(self):
@@ -227,6 +240,37 @@ class RouterTests(unittest.TestCase):
                     self.assertFalse(other)
             with b.reserve(['thread:x']) as other:
                 self.assertTrue(other)
+
+    def test_cross_replica_immediate_busy_does_not_self_deadlock_waiter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = str(Path(directory) / 'db.sqlite')
+            holder, waiter = RouteState(database), RouteState(database)
+            held = holder.reserve_scope('thread:shared', tenant='rbx', timeout=0,
+                                        deadline=time.monotonic() + 5, immediate=True)
+            self.assertTrue(held.__enter__())
+            try:
+                with contextlib.ExitStack() as stack:
+                    first = stack.enter_context(waiter.reserve_scope(
+                        'thread:shared', tenant='rbx', timeout=0,
+                        deadline=time.monotonic() + 5, immediate=True))
+                    self.assertFalse(first)
+                    self.assertEqual(first.reason, 'busy')
+                    # The failed immediate acquisition must not leave the
+                    # waiter's local active set held while its context stays
+                    # on the caller's ExitStack. Release the remote holder and
+                    # verify the queued acquisition proceeds promptly.
+                    held.__exit__(None, None, None)
+                    started = time.monotonic()
+                    second = stack.enter_context(waiter.reserve_scope(
+                        'thread:shared', tenant='rbx', timeout=2,
+                        deadline=time.monotonic() + 2))
+                    self.assertTrue(second)
+                    self.assertLess(time.monotonic() - started, 0.5)
+            finally:
+                try:
+                    held.__exit__(None, None, None)
+                except Exception:
+                    pass
 
     def test_classifier_priority_and_fallback(self):
         for failing, expected in ((set(), MISTRAL), ({MISTRAL}, LUNA), ({MISTRAL,LUNA}, 'rules')):

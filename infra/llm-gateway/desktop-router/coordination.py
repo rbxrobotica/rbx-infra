@@ -43,6 +43,8 @@ class SharedCoordination:
         # release must never touch another live process's tokens.
         self._prefix = f'{self.instance_id}:{secrets.token_hex(8)}:'
         self._lock = threading.RLock()
+        self._live = set()
+        self._live_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
         self._memory = None
@@ -100,6 +102,19 @@ class SharedCoordination:
     def _new_token(self):
         return self._prefix + secrets.token_hex(8)
 
+    def _track(self, token):
+        with self._live_lock:
+            self._live.add(token)
+
+    def _untrack(self, token):
+        with self._live_lock:
+            self._live.discard(token)
+
+    @staticmethod
+    def _chunks(values, size=256):
+        for index in range(0, len(values), size):
+            yield values[index:index + size]
+
     def _owned_by_me(self, owner):
         return isinstance(owner, str) and owner.startswith(self._prefix)
 
@@ -131,22 +146,44 @@ class SharedCoordination:
     def renew(self, now=None):
         """Extend unexpired leases owned by this instance; called by heartbeat.
 
-        An already-expired lease is never resurrected: after a pause longer
-        than the TTL the instance must re-acquire capacity and fail closed on
-        any in-flight fencing check instead of reviving stale ownership.
+        Only tokens still tracked as live by this process are renewed. A row
+        that escaped its request without being released (for example after a
+        bug or interrupted cleanup) is therefore allowed to expire instead of
+        being kept alive forever by the heartbeat as an orphan lock. An
+        already-expired lease is never resurrected: after a pause longer than
+        the TTL the instance must re-acquire capacity and fail closed on any
+        in-flight fencing check instead of reviving stale ownership.
         """
         now = self.clock() if now is None else now
         expires = now + self.lease_seconds
         prefix_length = len(self._prefix)
+        with self._live_lock:
+            tokens = sorted(self._live)
+        if not tokens:
+            return 0
+        slots = conversations = 0
+        live = set()
         with self._transaction() as conn:
-            slots = conn.execute(
-                'UPDATE shared_slots SET expires=? '
-                'WHERE substr(owner,1,?)=? AND expires > ?',
-                (expires, prefix_length, self._prefix, now)).rowcount
-            conversations = conn.execute(
-                'UPDATE shared_conversations SET expires=? '
-                'WHERE substr(owner,1,?)=? AND expires > ?',
-                (expires, prefix_length, self._prefix, now)).rowcount
+            for chunk in self._chunks(tokens):
+                marks = ','.join('?' for _ in chunk)
+                slots += conn.execute(
+                    f'UPDATE shared_slots SET expires=? WHERE token IN ({marks}) '
+                    'AND substr(owner,1,?)=? AND expires > ?',
+                    (expires, *chunk, prefix_length, self._prefix, now)).rowcount
+                conversations += conn.execute(
+                    f'UPDATE shared_conversations SET expires=? WHERE owner IN ({marks}) '
+                    'AND substr(owner,1,?)=? AND expires > ?',
+                    (expires, *chunk, prefix_length, self._prefix, now)).rowcount
+                live.update(row[0] for row in conn.execute(
+                    f'SELECT token FROM shared_slots WHERE token IN ({marks}) '
+                    'AND expires > ?', (*chunk, now)))
+                live.update(row[0] for row in conn.execute(
+                    f'SELECT owner FROM shared_conversations WHERE owner IN ({marks}) '
+                    'AND expires > ?', (*chunk, now)))
+        stale = set(tokens) - live
+        if stale:
+            with self._live_lock:
+                self._live.difference_update(stale)
         return slots + conversations
 
     def owns_conversation(self, scope, token, now=None):
@@ -181,6 +218,7 @@ class SharedCoordination:
                 'VALUES (?,?,?,?,?,?)',
                 (token, self._prefix + 'slot', tenant, user, now,
                  now + self.lease_seconds))
+        self._track(token)
         return token
 
     def release_slot(self, token, now=None):
@@ -190,6 +228,7 @@ class SharedCoordination:
             deleted = conn.execute(
                 'DELETE FROM shared_slots WHERE token=? AND substr(owner,1,?)=?',
                 (token, len(self._prefix), self._prefix)).rowcount
+        self._untrack(token)
         return bool(deleted)
 
     def try_acquire_conversation(self, scope, now=None):
@@ -209,6 +248,7 @@ class SharedCoordination:
                 'INSERT INTO shared_conversations(scope,owner,acquired_at,expires) '
                 'VALUES (?,?,?,?)',
                 (scope, token, now, now + self.lease_seconds))
+        self._track(token)
         return token
 
     def release_conversation(self, scope, token, now=None):
@@ -218,6 +258,7 @@ class SharedCoordination:
             deleted = conn.execute(
                 'DELETE FROM shared_conversations WHERE scope=? AND owner=?',
                 (scope, token)).rowcount
+        self._untrack(token)
         return bool(deleted)
 
     def expire_stale(self, now=None):

@@ -624,6 +624,55 @@ class RenderedP1Tests(unittest.TestCase):
                 self.assertEqual(snapshot['requests'].get('outcome_unknown'), 1)
                 self.assertEqual(snapshot['requests'].get('completed'), 3)
 
+    def test_rendered_cancel_after_policy_authorization_never_dispatches(self):
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                namespace, server, calls, _ = self._gateway(profile)
+                original = namespace['policy_call']
+                started = threading.Event()
+                proceed = threading.Event()
+
+                def policy(call):
+                    metadata = json.loads(call['prompt'])
+                    if metadata.get('phase') == 'dispatch':
+                        started.set()
+                        proceed.wait(3)
+                    return original(call)
+
+                namespace['policy_call'] = policy
+                payload = {'model': 'deepseek-flash', 'input': 'cancel after policy'}
+                raw_body = json.dumps(payload).encode()
+                identity = identify_request({'Idempotency-Key': 'cancel-request-0001'},
+                                            '/responses', raw_body)
+                cancelled = [False]
+                outcome = {}
+
+                def run():
+                    try:
+                        outcome['value'] = namespace['mediate'](
+                            '/responses', raw_body, thread='cancel-thread',
+                            correlation_id='cancel-corr-0001', tenant='rbx',
+                            user='cancel-user', cancel_check=lambda: cancelled[0],
+                            idempotency=identity)
+                    except BaseException as exc:
+                        outcome['error'] = exc
+
+                worker = threading.Thread(target=run)
+                worker.start()
+                self.assertTrue(started.wait(2))
+                cancelled[0] = True
+                proceed.set()
+                worker.join(3)
+                self.assertFalse(worker.is_alive())
+                error = outcome.get('error')
+                self.assertIsInstance(error, PermissionError)
+                self.assertEqual(getattr(error, 'reason_code', None), 'client_cancelled')
+                self.assertEqual(getattr(error, 'status', None), 499)
+                self.assertEqual(calls, [])
+                snapshot = namespace['IDEMPOTENCY'].snapshot()
+                self.assertEqual(snapshot['requests'].get('not_executed'), 1)
+                self.assertEqual(snapshot['exposure_micros'], 0)
+
     def test_rendered_denial_and_rejection_release_or_block_without_dispatch(self):
         namespace, server, calls, state = self._gateway('mint')
         original_policy = namespace['policy_call']
