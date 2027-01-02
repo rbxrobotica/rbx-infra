@@ -1,0 +1,46 @@
+# Altaica to Bengal placement pilot
+
+**Hold for operator review.** Only the [pricing web Deployment](../../../apps/prod/md-prec-kulinaryos/md-prec-kulinaryos-deploy.yml) changes scheduling in this proposal. Its [Argo application](../../../gitops/app-of-apps/md-prec-kulinaryos-prod.yml) follows main with automated pruning and self-healing. Treat merging as a production action. Leave this PR in draft during instability. No cordon, drain, taint removal, data transfer or manual sync is part of this plan.
+
+## Observations on 2026-12-18 UTC
+
+| Time | Evidence | Implication |
+|---|---|---|
+| 22:34 | Both pricing pods on Altaica, 18 and 28 MiB, 8 and 5m CPU, 50m/64Mi requested each. Both static Strategos and Briefing landing replicas also on Altaica, 4 MiB each. | Three pairs share a host failure domain. Only the pricing pair participates in the first change. |
+| 22:34 | Bengal Ready, 4 cores, 8,126,444 Ki allocatable, pilot taint, no node pressure flags. Baseline 30m/96Mi requests. 2,880 Ready observations over 24h. | Sufficient nominal capacity for a small stateless trial. This says nothing about application image pull, CNI or ingress on the worker. |
+| 22:37 | Altaica MemAvailable 242,464 KiB, memory PSI some avg60 27.65%, underlying filesystem about 25.3 GiB free. | Ready alone hides stalls. |
+| 22:43:50 | Altaica requests 3955m/7884Mi out of 4000m/8131776Ki. | About 45m/57Mi unreserved. The first extra 50m/64Mi pod cannot fit there at this reading. |
+| 22:30:38–22:45:38 | Prometheus shows 500s on all three API servers, 504s and etcd get/update errors on Altaica and Tiger. Scrape failures on both, with a gap of about 231s on Altaica. | No continuous clean 15 minutes. The counts from these partial series are unsuitable for a precise error rate. |
+| 22:45 | Altaica memory PSI some/full avg60 46.79%/20.41%, I/O PSI some avg60 65.22%. | Keep the release closed. |
+| 22:48:29–22:49:29 | Linux sda sector deltas give 5,883.8 MiB reads, 24.7 MiB writes. Bitcoin container cgroup io.stat on the same device gives 86.0 MiB reads and no measurable writes. | Roughly 1.5% of reads in this sample. This does not assign indirect reclaim or explain every spike. |
+| 22:49:49–22:50:49 | Of 10,791.5 MiB disk reads in a second minute, the kubepods subtree accounted for 8,186.8 MiB and k3s.service for 2,363.9 MiB. Examples within the former include ClickHouse 852.2, Traefik 415.4, metrics-server 398.1, cert-manager 359.9 and Langfuse worker 342.7 MiB. | Shared host contention. Do not sum parent and child counters. |
+| 22:50:49–22:51:13 | Direct checks from each voter agreed on Sumatrae as leader and passed read probes. From Altaica the local API readiness check took 6,432 ms and returned 500 on etcd, between successful samples from Sumatrae and Tiger. | Intermittent failure with quorum observed. A single green retry is insufficient. |
+| 22:51:25–22:51:55 | Altaica vmstat deltas over 30s gave 2,703,159 file refaults, 133,759 major faults and 3,656,682 pages scanned by direct reclaim and kswapd. The device read 23,598,400 sectors (11.25 GiB). | Strong evidence of memory reclaim and file cache churn. Counters overlap and do not establish a single root cause. Correlate these deltas with PSI and API latency after any approved relief. |
+
+Read-only sources were Kubernetes node/pod status and requests, Metrics API, Prometheus, existing logs with fields reduced before display, host PSI, cgroup counters and volume disk usage. Measurements at different times are separate snapshots. No Secret value or transaction data is required. The readiness check and the [pilot criteria](../../adr/ADR-0010-bengal-ubuntu-2604-pilot.md) must be checked again in the actual window.
+
+## Bitcoin and payment state
+
+[Bitcoin Core](../../../apps/prod/rbx-payments/bitcoind-statefulset.yml) is the pruned mainnet node used by the payment stack. Version 27.1, pruning target 50,000 MiB, dbcache 300 MiB, 40 connections. The cache setting is not a process memory limit. At 22:34 the pod used 1,432 MiB and 37m CPU against 1Gi/500m requests and 3Gi/2 CPU limits. Over 24h, the sampled working-set peak was about 1,625 MiB, CPU p95 about 69m and restarts zero. About 1,405 MiB was anonymous RSS at 22:45 and the current cgroup showed zero OOM kills. The last 500 log lines contained 112 UpdateTip entries with no matching error or fatal markers. This indicates chain activity. The sample does not certify external tip freshness, payment settlement or wallet recovery.
+
+The [local volumes](https://kubernetes.io/docs/concepts/storage/volumes/#local) are node-bound with Delete reclaim policy. The Bitcoin claim requested 60Gi and occupied 63,776,026,624 bytes by du (59.4 GiB). Do not infer a hard quota or 0.6 GiB of remaining disk from this request. The local BTCPay and NBXplorer claims requested 5Gi and 10Gi. NBXplorer and the server share a claim. Inventory their PostgreSQL dependency, RPC and ZMQ paths before any move. Changing a selector alone would strand the existing claim. Never delete or prune it to make scheduling succeed.
+
+Keep payments off the pilot. For a later dedicated stateful move, first qualify a persistent destination and restore an encrypted, consistent database and application backup in isolation. Document custody and recovery of any keys separately. Obtain a maintenance window, pause consumers and writes, stop the writer cleanly, protect the original PVs from reclamation, take and verify the final copy, and provision **distinct** target claims. Verify the chain, index, cross-service reachability and payment reconciliation without public traffic or dual writers. Approve cutover separately. Preserve the original claims for rollback. If the target accepted writes, reconcile them before reopening the source.
+
+## Sequence and capacity
+
+| Independent review | Desired final split with both hosts eligible | Reduction of requests on Altaica | Observed memory of one replica |
+|---|---|---|---|
+| 1. md-prec-kulinaryos | 1 + 1 | 50m/64Mi | 18–28 MiB |
+| 2. [strategos-site](strategos-site.patch) | 1 + 1 | 50m/64Mi | 4 MiB |
+| 3. [rbx-landing-briefing-btc](rbx-landing-briefing-btc.patch) | 1 + 1 | 50m/64Mi | 4 MiB |
+
+The two patches here are inert review inputs outside Argo paths. Validate each against the then-current main with `git apply --check` and render its Kustomization in an isolated checkout. Use separate PRs and observation windows. The existing Strategos UI and Bitcoin backend are excluded. No current image, service, DNS or route changes. All three stages together would shift 150m/192Mi in requests and about 26–36 MiB of observed working set if demand stayed similar. Bengal baseline plus all three at the intended split is 180m/288Mi. Recalculate alongside any Iteruno changes (#438). The reserve gained does not resolve current memory and I/O pressure. Review the larger Langfuse web option separately in #439. Its database network rule is specific to Jaguar. Do not copy it to Bengal or move its worker, ClickHouse or ZooKeeper here.
+
+## Before, during and after each stage
+
+1. Require 15 continuous minutes of fresh scrapes, API readiness and etcd health on all three voters, no 5xx, failed storage operations or leader churn. Require stable memory and I/O, no recent OOM, no competing promotion, no current pod failures, two Ready original replicas and working service probes. The pricing replicas had 5 and 9 restarts in the prior day. Establish a fresh quiet baseline first.
+2. Verify worker hardening and pilot review, worker readiness, hostname and exact taint, registry access, ingress connectivity, allocatable requests including other reserved work, API support for [revision-aware topology spread](https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/) and a viable rollback target. Run `python3 -B scripts/validate-bengal-pilot.py` offline. It checks the rendered first stage, not live availability.
+3. Obtain explicit approval before merging. With two eligible hosts, hostname spread counts **each revision** separately. Bengal is preferred. One additional pod at a time, zero allowed unavailable, 30 seconds minimum Ready before replacing a healthy original. Verify actual placement. A released Altaica slot can be taken by other workloads. If one domain disappears or is tainted, the split is no longer guaranteed and scheduling may stall.
+4. On the approved rollout, check pod readiness, endpoints, restart deltas, image identity, /health on port 3000 for pricing or /healthz on 8080 for either landing, and external HTTPS. Compare host requests, MemAvailable, memory and I/O PSI, API errors and etcd for 15 minutes against the baseline. Stop on failed probes, missing endpoints, unexpected placement, Pending, registry/network failure, elevated pressure or API/etcd regression. No automatic second stage.
+5. Freeze further promotions and escalate if unhealthy. Before an approved revert, verify a schedulable non-pilot slot and surge capacity for the old manifest. Reverting the scheduling policy alone does not guarantee placement back on Altaica. Revert only the affected PR, including its corresponding guard for stage one, confirm the rendered previous configuration and verify two Ready replicas and traffic again.
