@@ -7,6 +7,9 @@ resources:
   - merovelis-site-deploy.yml
   - merovelis-site-svc.yml
   - merovelis-site-ingress.yml
+  - talamus-site-deploy.yml
+  - talamus-site-svc.yml
+  - talamus-site-ingress.yml
   - institutional-externalsecrets.yml
   - institutional-deploy.yml
   - institutional-svc.yml
@@ -25,3 +28,5 @@ images:
   - name: ghcr.io/rbxrobotica/rbx-ia-br
     newTag: sha-07676e0
     digest: sha256:0bd2e2a049a8d2447b640a3f7d4bd6f95e9dfdb3d569db501871ac84bba58490
+  - name: ghcr.io/rbxrobotica/talamus-site
+    newTag: sha-71732f3

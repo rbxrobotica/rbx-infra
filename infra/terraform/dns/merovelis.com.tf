@@ -72,6 +72,15 @@ resource "powerdns_record" "briefingbtc_merovelis_com" {
   records = [var.k3s_ingress_ip]
 }
 
+# Public Tálamus product site (apps/prod/merovelis).
+resource "powerdns_record" "talamus_merovelis_com" {
+  zone    = powerdns_zone.merovelis_com.name
+  name    = "talamus.merovelis.com."
+  type    = "A"
+  ttl     = 3600
+  records = [var.k3s_ingress_ip]
+}
+
 # --- Email: root domain (merovelis.com) ---
 # Inbound lands on the Mailcow server (lince) as an alias domain of
 # rbxsystems.ch. Outbound relays through Postmark, as for rbxsystems.ch.

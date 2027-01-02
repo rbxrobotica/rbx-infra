@@ -1,0 +1,30 @@
+# Public Tálamus product site. DNS is managed by the Merovelis DNS module.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: talamus-site
+  namespace: merovelis
+  labels:
+    app.kubernetes.io/name: talamus-site
+    app.kubernetes.io/component: frontend
+    app.kubernetes.io/part-of: merovelis
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    traefik.ingress.kubernetes.io/router.middlewares: merovelis-redirect-https@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - talamus.merovelis.com
+      secretName: talamus-site-merovelis-com-tls
+  rules:
+    - host: talamus.merovelis.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: talamus-site
+                port:
+                  number: 80
