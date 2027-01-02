@@ -124,7 +124,7 @@ Novos testes relevantes:
   idêntico do payload compactado (mesma chave/replay); comportamento é o
   mesmo para Codex e OpenCode.
 
-### Produção (sem inferência paga)
+### Produção
 
 - Rollout P0 do PR #510 validado: Mint 2/2 e Cauê 1/1 Ready, endpoints ativos,
   ArgoCD `llm-gateway` e `thalamus` `Synced/Healthy` na revisão `1bf828e`.
@@ -135,6 +135,20 @@ Novos testes relevantes:
   mesmo thread em outro turno repetiu `acb6df5d...`. O log
   `conversation_scope` novo está ativo sem registrar ID de thread nem
   conteúdo.
+- **Rollout do código P1 (PR #511, revisão `57be095`, 2027-01-02):** Mint 2/2
+  e Cauê 1/1 Ready, endpoints ativos, migração aditiva do SQLite aplicada,
+  ArgoCD `llm-gateway` `Synced/Healthy`; replay permaneceu desligado
+  (`completed_no_replay`, sem chave montada). `/readyz` passou a expor
+  `delivery_states` (`unknown=700` histórico no Mint, `unknown=45` no Cauê;
+  após o smoke, `delivered=2`).
+- **Smoke real concorrente em produção (2027-01-02):** Codex CLI 0.177.1 e
+  OpenCode CLI 2.6.7, em perfis temporários isolados, enviaram
+  `thalamus-auto` simultaneamente via Mint loopback e retornaram `OK` (HTTP
+  200). Request IDs `b9056160...` (`codex_turn_metadata`) e `c4cb644a...`
+  (`opencode_session`); cada um teve classificador Mistral e execução
+  Luna com provider status 200, `response_delivery` `delivered=true`, sem
+  retry/duplicata. Exposição monitorada aumentou **1.993 micros**
+  (US$ 0,001993 de custo monitorado; não é custo faturado).
 
 ## 5. Ativação em produção (requer aprovação operacional — PENDENTE)
 

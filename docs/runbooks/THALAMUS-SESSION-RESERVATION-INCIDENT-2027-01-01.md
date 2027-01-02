@@ -133,6 +133,24 @@ mudar retries de cliente neste rollout.
    SQLite não requer migração destrutiva (tabelas aditivas/leitura
    compatível).
 
+## 6.1 Resultado do rollout (2027-01-02)
+
+- PR #509 e PR #510 mergeados; código `57be095` (P1 #511 inclui o mesmo
+  contrato de identidade/cancelamento) aplicado em Mint/Cauê via ConfigMaps
+  hasheados e Deployments; Mint 2/2 e Cauê 1/1 Ready, 0 restarts, endpoints
+  ativos; ArgoCD `llm-gateway` e `thalamus` `Synced/Healthy`.
+- A validação em produção com headers sintéticos mistos (mesmo `session-id`
+  externo, threads distintas em `x-codex-turn-metadata`) confirmou escopos
+  separados no log `conversation_scope` (`acb6df5d...` pai vs `64d60e5b...`
+  filha; mesmo pai em outro turno repetiu `acb6df5d...`), HTTP 403
+  `unknown_continuation` local, `dispatch_occurred=false` e exposição zero.
+- Concorrência com clientes reais foi validada localmente no gateway
+  renderizado com provedor/policy simulados (Codex CLI 0.177.1 incluindo
+  `exec fork`, OpenCode CLI 2.6.7; 4 clientes simultâneos, 14 dispatches/14
+  entregas, 0 rejeições/duplicatas) e com smoke real concorrente mínimo em
+  produção (2 requisições, custo monitorado US$ 0,001993). Ver
+  `THALAMUS-RESPONSE-RECOVERY.md` para a matriz P1.
+
 ## 7. Riscos residuais
 
 - A coordenação de conversa ainda é local ao escopo do processo + SQLite
