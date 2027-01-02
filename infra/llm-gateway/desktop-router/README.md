@@ -538,6 +538,11 @@ defines the alerts; see `docs/runbooks/THALAMUS-FINOPS-OBSERVABILITY.md`. Expire
   attempts are never erased). `lookup` and `snapshot` expose redacted states, attempt accounting
   and total unsettled/settled exposure for auditing without request content.
 
+The rendered gateway files are >256KiB; the generated ConfigMaps carry
+`argocd.argoproj.io/sync-options: Replace=true` because kubectl client-side
+apply's last-applied-configuration annotation is limited to 262144 bytes (see
+`docs/ARGOCD-BEST-PRACTICES.md` and incident evidence 2027-01-02).
+
 Operational notes: replay is enabled in production with per-profile mounted
 Secrets (`mint-response-vault`/`caue-response-vault`, values never committed),
 900 s retention and 128 MiB store limit; activation, rotation and

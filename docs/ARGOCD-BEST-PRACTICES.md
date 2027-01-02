@@ -22,6 +22,32 @@ syncOptions:
   - RespectIgnoreDifferences=true  # Required when using ignoreDifferences
 ```
 
+### Large ConfigMaps (>256KiB)
+
+`kubectl apply`/client-side apply stores the last applied object in the
+`kubectl.kubernetes.io/last-applied-configuration` annotation, whose value is
+limited to 262144 bytes. Generated ConfigMaps above that size (for example the
+Thalamus rendered gateways, ~267KiB in 2027-01-02) fail sync with
+`metadata.annotations: Too long: may not be more than 262144 bytes` and can
+leave Deployments mounting missing ConfigMaps if old ConfigMaps are pruned.
+
+Use a per-resource ArgoCD annotation in the Kustomize `configMapGenerator`
+options instead of global ServerSideApply:
+
+```yaml
+configMapGenerator:
+  - name: example-code
+    files:
+      - gateway.py=gateway.py
+    options:
+      annotations:
+        argocd.argoproj.io/sync-options: Replace=true
+```
+
+This uses `kubectl replace` only for that resource (no last-applied annotation)
+and preserves ServerSideApply being forbidden elsewhere. Keep generated data
+under the 1MiB ConfigMap limit and add a size/regression test.
+
 ### When to Use ignoreDifferences
 
 Use `ignoreDifferences` for fields that are:

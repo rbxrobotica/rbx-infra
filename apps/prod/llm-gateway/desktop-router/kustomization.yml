@@ -18,6 +18,10 @@ resources:
   - thalamus-desktop-metrics-prometheusrule.yml
 
 configMapGenerator:
+  # Both rendered gateways exceed the 256KiB kubectl client-side apply
+  # last-applied-configuration annotation limit. Per-resource Replace=true
+  # avoids that annotation for these generated ConfigMaps only (ServerSideApply
+  # remains forbidden by docs/ARGOCD-BEST-PRACTICES.md).
   - name: mint-deepseek-code
     files:
       - gateway.py=mint-gateway.py
@@ -25,6 +29,8 @@ configMapGenerator:
       labels:
         app.kubernetes.io/name: mint-deepseek
         app.kubernetes.io/part-of: llm-gateway
+      annotations:
+        argocd.argoproj.io/sync-options: Replace=true
   - name: thalamus-caue-code
     files:
       - gateway.py=caue-gateway.py
@@ -33,3 +39,5 @@ configMapGenerator:
       labels:
         app.kubernetes.io/name: thalamus-caue
         app.kubernetes.io/part-of: llm-gateway
+      annotations:
+        argocd.argoproj.io/sync-options: Replace=true
