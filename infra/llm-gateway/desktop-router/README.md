@@ -499,12 +499,12 @@ different tenants or profiles never collide.
   attempts are never erased). `lookup` and `snapshot` expose redacted states, attempt accounting
   and total unsettled/settled exposure for auditing without request content.
 
-Operational notes: replay remains disabled unless explicitly enabled with a
-mounted secret; production key provisioning and activation require operator
-approval per ADR-0031 (procedure and reconciliation commands in
-`docs/runbooks/THALAMUS-RESPONSE-RECOVERY.md`). The ledger key is never logged
-and responses never appear in audit events. Lease duration is
-`THALAMUS_REQUEST_LEASE_SECONDS` (default 600).
+Operational notes: replay is enabled in production with per-profile mounted
+Secrets (`mint-response-vault`/`caue-response-vault`, values never committed),
+900 s retention and 128 MiB store limit; activation, rotation and
+reconciliation procedures are in `docs/runbooks/THALAMUS-RESPONSE-RECOVERY.md`.
+The ledger key is never logged and responses never appear in audit events.
+Lease duration is `THALAMUS_REQUEST_LEASE_SECONDS` (default 600).
 Back up the affinity SQLite database before rollout/rollback. The ledger shares
 the existing single-node `local-path` RWO PVC, so cross-replica coordination is
 limited to processes on the same node until the P2 storage/HA work. Tests:
