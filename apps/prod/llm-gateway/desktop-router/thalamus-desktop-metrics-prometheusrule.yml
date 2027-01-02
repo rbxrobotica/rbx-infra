@@ -44,7 +44,10 @@ spec:
             rbx_workstream: thalamus-storage
           annotations:
             summary: "Thalamus desktop SQLite file above 800MiB"
-            description: "The ledger SQLite file is approaching the 1GiB PVC. Review freelist/stored ciphertext, response store limit and backup/restore or migration gates in THALAMUS-LEDGER-STORAGE.md."
+            description: >-
+              The ledger SQLite file is approaching the 1GiB PVC. Review
+              freelist/stored ciphertext, response store limit and
+              backup/restore or migration gates in THALAMUS-LEDGER-STORAGE.md.
         - alert: RBXThalamusDesktopWALLarge
           expr: |
             thalamus_storage_wal_bytes{kubernetes_namespace="llm-gateway"} > 67108864
@@ -67,7 +70,10 @@ spec:
             rbx_workstream: thalamus-resilience
           annotations:
             summary: "Thalamus desktop response replay/key unavailable"
-            description: "Replay is disabled or the vault key is missing in production. New responses become completed_no_replay and client retries cannot recover; inspect response-vault Secret and /readyz."
+            description: >-
+              Replay is disabled or the vault key is missing in production.
+              New responses become completed_no_replay and client retries
+              cannot recover; inspect response-vault Secret and /readyz.
         - alert: RBXThalamusDesktopUnknownOutcome
           expr: |
             thalamus_request_states{kubernetes_namespace="llm-gateway",state="outcome_unknown"} > 0
