@@ -29,6 +29,54 @@ spec:
         app.kubernetes.io/name: iteruno
     spec:
       automountServiceAccountToken: false
+      # Where the two pods run, by decision of the operator on 2026-11-29: on
+      # tiger and on the pilot node, bengal, and no longer on altaica. What led
+      # to it is recorded outside this repository. ADR-0010, which is accepted
+      # conditionally, has stateless workloads opt in to the pilot node with
+      # this toleration, and this site keeps no data: its only volume is an
+      # emptyDir. The two nodes are named, so a change of taints elsewhere in
+      # the cluster does not change where this site runs.
+      #
+      # The spread is a hard constraint and not the anti-affinity preference of
+      # the sibling manifests, because a preference can be outweighed. A roll
+      # that completes while both nodes can take a pod ends with one pod on
+      # each. The count leaves out a node that carries a NoSchedule or
+      # NoExecute taint this pod does not tolerate, which is how Kubernetes
+      # marks a node once it has seen it cordoned, not ready or short of disk.
+      # A pod scheduled then may share the other node, if that node has room. A
+      # node that stays in the count and cannot take the pod for another
+      # reason, no room for instance, can leave that pod Pending: while that
+      # node holds no pod of this site, a second one is not allowed on the
+      # other. Nothing moves a pod back afterwards. A later roll spreads the
+      # pods again only if it completes with both nodes able to take one.
+      #
+      # These rules act when a pod is scheduled. They do not move a running
+      # pod: the roll that this change causes replaces both. None of this was
+      # exercised in this cluster before that roll.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values:
+                      - tiger
+                      - bengal
+      tolerations:
+        - key: rbx.io/os-pilot
+          operator: Equal
+          value: ubuntu-2604
+          effect: NoSchedule
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: iteruno
       imagePullSecrets:
         - name: ghcr-pull-secret
       securityContext:
