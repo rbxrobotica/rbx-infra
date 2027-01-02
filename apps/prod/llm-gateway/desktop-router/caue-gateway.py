@@ -1138,11 +1138,8 @@ def continued(req):
 
 def desktop_thread(headers):
     """Resolve the client correlation header without retaining request metadata."""
-    for field in ('session_id', 'session-id', 'x-opencode-session-id', 'x-opencode-session',
-                  'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
-        value = headers.get(field)
-        if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
-            return value
+    # Codex can reuse the outer session header for a child agent. The turn
+    # metadata identifies the actual thread, matching the request ledger.
     raw = headers.get('x-codex-turn-metadata')
     if isinstance(raw, str) and len(raw) <= 4096:
         try:
@@ -1153,6 +1150,11 @@ def desktop_thread(headers):
                     return value
         except ValueError:
             pass
+    for field in ('session_id', 'session-id', 'x-opencode-session-id', 'x-opencode-session',
+                  'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
+        value = headers.get(field)
+        if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
+            return value
     return None
 
 

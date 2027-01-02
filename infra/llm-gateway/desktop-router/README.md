@@ -291,7 +291,9 @@ P0.1–P0.5 acceptance criteria covered by regression tests:
    monitored spend or billed spend.
 9. Independent conversations and parent/child subagents with shared history
    proceed concurrently on both rendered profiles; same-conversation work
-   serializes under the unified reservation/admission flow.
+   serializes under the unified reservation/admission flow. Codex turn metadata
+   takes precedence over generic session headers for thread identification,
+   matching the idempotency ledger and isolating child agent reservations.
 10. Integrated Mint and Cauê profiles rerun the multi-client load regression and
     the P0.5 deadline/reservation/concurrency diagnostics.
 
