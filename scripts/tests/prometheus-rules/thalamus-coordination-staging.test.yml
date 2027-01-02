@@ -1,0 +1,87 @@
+rule_files:
+  - rules/thalamus-coordination-staging.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: staging coordination alerts fire for down, not-ready, 5xx, expired backlog, blob cap
+    interval: 30s
+    input_series:
+      - series: 'up{namespace="staging",service="thalamus-coordination-api"}'
+        values: '0x10'
+      - series: 'thalamus_coordination_ready{namespace="staging",service="thalamus-coordination-api"}'
+        values: '0x10'
+      - series: 'thalamus_coordination_http_requests_total{namespace="staging",service="thalamus-coordination-api",method="GET",path="/readyz",status="503"}'
+        values: '0+30x20'
+      - series: 'thalamus_coordination_expired_responses{namespace="staging",service="thalamus-coordination-api"}'
+        values: '101x40'
+      - series: 'thalamus_coordination_blob_bytes{namespace="staging",service="thalamus-coordination-api"}'
+        values: '125829121x30'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: RBXThalamusCoordinationApiDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              rbx_workstream: thalamus-resilience
+              namespace: staging
+              service: thalamus-coordination-api
+            exp_annotations:
+              summary: "Thalamus coordination API scrape target is down"
+              description: >-
+                No healthy staging coordination API replica is scrapeable. Check
+                pods/readiness and PostgreSQL availability; production remains on
+                hardened SQLite and is not affected by staging coordination.
+      - eval_time: 2m
+        alertname: RBXThalamusCoordinationNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              rbx_workstream: thalamus-resilience
+              namespace: staging
+              service: thalamus-coordination-api
+            exp_annotations:
+              summary: "Thalamus coordination API reports not ready"
+              description: >-
+                The staging coordination API cannot confirm database/schema
+                readiness. Inspect /readyz, PostgreSQL and schema_migrations.
+      - eval_time: 8m
+        alertname: RBXThalamusCoordinationHttp5xx
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-resilience
+              service: thalamus-coordination-api
+            exp_annotations:
+              summary: "Thalamus coordination API is returning 5xx responses"
+              description: >-
+                Coordination API 5xx responses indicate storage/API failure;
+                callers must treat them as retryable without duplicate provider
+                dispatch and check fencing/outcome_unknown reconciliation.
+      - eval_time: 16m
+        alertname: RBXThalamusCoordinationExpiredReplayBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-resilience
+              namespace: staging
+              service: thalamus-coordination-api
+            exp_annotations:
+              summary: "Thalamus coordination expired replay responses are not being purged"
+              description: >-
+                Maintenance purge is not clearing expired replay responses.
+                Check maintenance logs and response blob storage health.
+      - eval_time: 11m
+        alertname: RBXThalamusCoordinationBlobStoreHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-resilience
+              namespace: staging
+              service: thalamus-coordination-api
+            exp_annotations:
+              summary: "Thalamus coordination replay blob store is near its cap"
+              description: >-
+                Stored replay blob bytes exceed 120 MiB of the 128 MiB fail-closed
+                store limit; new completions will become completed_no_replay or
+                require maintenance purge/storage expansion.

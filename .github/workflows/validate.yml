@@ -162,6 +162,7 @@ jobs:
           kubectl kustomize apps/prod/rbx-briefing-btc >/dev/null
           kubectl kustomize apps/prod/rbx-briefing-btc-sandbox >/dev/null
           kubectl kustomize apps/prod/robson >/dev/null
+          kubectl kustomize apps/staging/thalamus-coordination-api >/dev/null
 
       - name: Validate inert sandbox buyer identity contract locally
         run: python3 scripts/validate-satwake-sandbox-identity.py
@@ -194,6 +195,62 @@ jobs:
             fi
           done
           [ "$bad" -eq 0 ]
+
+  coordination-api-postgres:
+    # Phase 1 ADR-0506 coordination API against a disposable PostgreSQL 16:
+    # integration/HTTP/concurrency/recovery/migration tests plus the synthetic
+    # staging gate smoke. No production access and no provider inference.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # PostgreSQL 16.15-bookworm; disposable test state, no production data.
+        image: postgres:16.15-bookworm@sha256:efdf07c2f9d4df592783dcc8ea5f6db02efbf5f6452b527225ff5e58364570e9
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U test -d test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install pinned PostgreSQL client driver in isolated venv
+        run: |
+          python3 -m venv /tmp/thalamus-coord-venv
+          /tmp/thalamus-coord-venv/bin/pip install --disable-pip-version-check \
+            --no-cache-dir 'psycopg[binary]==3.3.6'
+
+      - name: Run coordination API PostgreSQL/HTTP integration tests
+        run: |
+          /tmp/thalamus-coord-venv/bin/python -B -m unittest discover \
+            -s infra/llm-gateway/coordination-api -p 'test_coordination_api.py' -v
+
+      - name: Run synthetic staging gate smoke against local API
+        run: |
+          /tmp/thalamus-coord-venv/bin/python -B infra/llm-gateway/coordination-api/http_server.py >/tmp/coord-api.log 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18080/readyz >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          /tmp/thalamus-coord-venv/bin/python -B scripts/thalamus-coordination-smoke.py \
+            --base-url http://127.0.0.1:18080 --token ci-smoke-token
+        env:
+          THALAMUS_DATABASE_URL: postgresql://test:test@127.0.0.1:55432/test
+          THALAMUS_COORDINATION_API_TOKEN: ci-smoke-token
+          PORT: "18080"
 
   prometheus-rules:
     # The alerting rules live in a Helm values string in

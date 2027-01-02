@@ -118,99 +118,106 @@ def migrate(sqlite_path, store, *, allow_active=False):
 
     store.apply_schema()
     now = store.clock()
-    with store._connect() as conn:
-        with conn.transaction():
-            conn.execute(
-                "SELECT pg_advisory_xact_lock(hashtext('thalamus_backfill'))")
-            existing = conn.execute("SELECT COUNT(*) AS n FROM request_ledger").fetchone()["n"]
-            if int(existing) != 0:
-                raise MigrationBlocked("target request_ledger is not empty")
-            for cap in caps:
+    try:
+        with store._connect() as conn:
+            # One transaction covers import + reconciliation: any mismatch
+            # rolls back the entire target so a failed backfill is retryable.
+            with conn.transaction():
                 conn.execute(
-                    "INSERT INTO exposure_caps(scope,limit_micros,currency,period) "
-                    "VALUES (%s,%s,%s,%s) ON CONFLICT(scope) DO UPDATE SET "
-                    "limit_micros=EXCLUDED.limit_micros, currency=EXCLUDED.currency, "
-                    "period=EXCLUDED.period",
-                    (cap["scope"], cap["limit_micros"], cap["currency"], cap["period"]))
-            for row in rows:
-                response_ref = response_size = None
-                response_stored = int(row["response_stored"] or 0)
-                if (response_stored and "response_enc" in row.keys()
-                        and row["response_enc"] is not None):
-                    ref, size, digest = store.blob_store.put(
-                        conn, row["request_id"], bytes(row["response_enc"]),
-                        row["response_expires"], now=now)
-                    response_ref, response_size = ref, size
-                else:
-                    response_stored = 0
-                fencing = store._next_fencing(conn)
-                def col(name, default=None):
-                    return row[name] if name in row.keys() else default
-                conn.execute(
-                    "INSERT INTO request_ledger(request_id,tenant,client,user_label,"
-                    "session_hash,key_source,fingerprint,state,owner,owner_instance,"
-                    "fencing_token,lease_expires,route_id,final_status,final_reason,"
-                    "final_provider_status,response_status,response_kind,response_ref,"
-                    "response_size,response_expires,response_stored,dispatch_started,"
-                    "delivered_at,delivery_state,delivery_attempts,created_at,updated_at,"
-                    "completed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
-                    "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    (row["request_id"], row["tenant"], row["client"],
-                     col("user_label"), col("session_hash"),
-                     row["key_source"], row["fingerprint"], row["state"],
-                     col("owner") if row["state"] == "active" and allow_active else None,
-                     None, fencing, col("lease_expires") if allow_active else None,
-                     col("route_id"), row["final_status"], row["final_reason"],
-                     row["final_provider_status"], row["response_status"],
-                     col("response_kind"), response_ref, response_size,
-                     row["response_expires"] if response_stored else None,
-                     response_stored, int(row["dispatch_started"] or 0),
-                     col("delivered_at"), col("delivery_state") or "unknown",
-                     int(col("delivery_attempts") or 0), row["created_at"],
-                     row["updated_at"], row["completed_at"]))
-            for row in attempt_rows:
-                def acol(name, default=None):
-                    return row[name] if name in row.keys() else default
-                cost_json = acol("cost_json")
-                conn.execute(
-                    "INSERT INTO request_attempts(request_id,attempt_id,tenant,model,"
-                    "route_id,route_class,classifier_source,attempt_index,state,"
-                    "dispatch_started,dispatch_at,released_at,provider_status,outcome,"
-                    "reserved_micros,currency,pricing_basis,reserved_at,settlement_state,"
-                    "actual_micros,settlement_basis,cost_json,updated_at) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
-                    (row["request_id"], row["attempt_id"], row["tenant"],
-                     acol("model"), acol("route_id"), acol("route_class"),
-                     acol("classifier_source"), acol("attempt_index"), row["state"],
-                     int(row["dispatch_started"] or 0), acol("dispatch_at"),
-                     acol("released_at"), row["provider_status"], row["outcome"],
-                     row["reserved_micros"], row["currency"], acol("pricing_basis"),
-                     row["reserved_at"], row["settlement_state"], row["actual_micros"],
-                     acol("settlement_basis"), cost_json, row["updated_at"]))
-        with conn.transaction():
-            target_summary = _pg_summary(conn)
-
-    mismatches = []
-    for field in ("requests", "requests_by_state_delivery", "attempts",
-                  "attempts_by_settlement", "exposure_micros"):
-        if source_summary[field] != target_summary[field]:
-            mismatches.append({"field": field, "sqlite": source_summary[field],
-                               "postgres": target_summary[field]})
-    # response bytes counts may differ only if ciphertext was not stored;
-    # require exact equality of stored response count/bytes.
-    if source_summary["responses"] != target_summary["responses"]:
-        mismatches.append({"field": "responses", "sqlite": source_summary["responses"],
-                           "postgres": target_summary["responses"]})
+                    "SELECT pg_advisory_xact_lock(hashtext('thalamus_backfill'))")
+                existing = conn.execute(
+                    "SELECT COUNT(*) AS n FROM request_ledger").fetchone()["n"]
+                if int(existing) != 0:
+                    raise MigrationBlocked("target request_ledger is not empty")
+                for cap in caps:
+                    conn.execute(
+                        "INSERT INTO exposure_caps(scope,limit_micros,currency,period) "
+                        "VALUES (%s,%s,%s,%s) ON CONFLICT(scope) DO UPDATE SET "
+                        "limit_micros=EXCLUDED.limit_micros, currency=EXCLUDED.currency, "
+                        "period=EXCLUDED.period",
+                        (cap["scope"], cap["limit_micros"], cap["currency"], cap["period"]))
+                for row in rows:
+                    response_ref = response_size = None
+                    response_stored = int(row["response_stored"] or 0)
+                    if (response_stored and "response_enc" in row.keys()
+                            and row["response_enc"] is not None):
+                        ref, size, digest = store.blob_store.put(
+                            conn, row["request_id"], bytes(row["response_enc"]),
+                            row["response_expires"], now=now)
+                        response_ref, response_size = ref, size
+                    else:
+                        response_stored = 0
+                    fencing = store._next_fencing(conn)
+                    def col(name, default=None):
+                        return row[name] if name in row.keys() else default
+                    conn.execute(
+                        "INSERT INTO request_ledger(request_id,tenant,client,user_label,"
+                        "session_hash,key_source,fingerprint,state,owner,owner_instance,"
+                        "fencing_token,lease_expires,route_id,final_status,final_reason,"
+                        "final_provider_status,response_status,response_kind,response_ref,"
+                        "response_size,response_expires,response_stored,dispatch_started,"
+                        "delivered_at,delivery_state,delivery_attempts,created_at,updated_at,"
+                        "completed_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
+                        "%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (row["request_id"], row["tenant"], row["client"],
+                         col("user_label"), col("session_hash"),
+                         row["key_source"], row["fingerprint"], row["state"],
+                         col("owner") if row["state"] == "active" and allow_active else None,
+                         None, fencing, col("lease_expires") if allow_active else None,
+                         col("route_id"), row["final_status"], row["final_reason"],
+                         row["final_provider_status"], row["response_status"],
+                         col("response_kind"), response_ref, response_size,
+                         row["response_expires"] if response_stored else None,
+                         response_stored, int(row["dispatch_started"] or 0),
+                         col("delivered_at"), col("delivery_state") or "unknown",
+                         int(col("delivery_attempts") or 0), row["created_at"],
+                         row["updated_at"], row["completed_at"]))
+                for row in attempt_rows:
+                    def acol(name, default=None):
+                        return row[name] if name in row.keys() else default
+                    cost_json = acol("cost_json")
+                    conn.execute(
+                        "INSERT INTO request_attempts(request_id,attempt_id,tenant,model,"
+                        "route_id,route_class,classifier_source,attempt_index,state,"
+                        "dispatch_started,dispatch_at,released_at,provider_status,outcome,"
+                        "reserved_micros,currency,pricing_basis,reserved_at,settlement_state,"
+                        "actual_micros,settlement_basis,cost_json,updated_at) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s)",
+                        (row["request_id"], row["attempt_id"], row["tenant"],
+                         acol("model"), acol("route_id"), acol("route_class"),
+                         acol("classifier_source"), acol("attempt_index"), row["state"],
+                         int(row["dispatch_started"] or 0), acol("dispatch_at"),
+                         acol("released_at"), row["provider_status"], row["outcome"],
+                         row["reserved_micros"], row["currency"], acol("pricing_basis"),
+                         row["reserved_at"], row["settlement_state"], row["actual_micros"],
+                         acol("settlement_basis"), cost_json, row["updated_at"]))
+                target_summary = _pg_summary(conn)
+                mismatches = []
+                for field in ("requests", "requests_by_state_delivery", "attempts",
+                              "attempts_by_settlement", "exposure_micros"):
+                    if source_summary[field] != target_summary[field]:
+                        mismatches.append({"field": field,
+                                           "sqlite": source_summary[field],
+                                           "postgres": target_summary[field]})
+                if source_summary["responses"] != target_summary["responses"]:
+                    mismatches.append({"field": "responses",
+                                       "sqlite": source_summary["responses"],
+                                       "postgres": target_summary["responses"]})
+                if mismatches:
+                    raise MigrationBlocked(
+                        "reconciliation mismatch: " + json.dumps(mismatches))
+        store.blob_store.mark_committed()
+    except BaseException:
+        store.blob_store.cleanup_created()
+        raise
     report = {
         "schema": "rbx.thalamus.sqlite-to-postgres-migration.v1",
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z"),
         "source": {"sqlite": str(sqlite_path), "summary": source_summary},
         "target": {"postgres": "configured", "summary": target_summary},
-        "reconciled": not mismatches,
-        "mismatches": mismatches,
+        "reconciled": True,
+        "mismatches": [],
     }
-    if mismatches:
-        raise MigrationBlocked("reconciliation mismatch: " + json.dumps(mismatches))
     return report
 
 

@@ -134,11 +134,17 @@ class CoordinationApiClient:
         except urllib.error.URLError as exc:
             raise CoordinationApiError(0, "connectivity_error", str(exc.reason), retryable=True)
 
+    def readyz(self):
+        return self._request("GET", "/readyz")
+
     def recover(self):
         return self._request("POST", "/v1/maintenance/recover", {})
 
     def purge_expired(self, limit=16):
         return self._request("POST", "/v1/maintenance/purge", {"limit": limit})
+
+    def reconcile_blobs(self):
+        return self._request("POST", "/v1/maintenance/reconcile_blobs", {})
 
     def set_exposure_caps(self, caps):
         return self._request("POST", "/v1/exposure_caps", {"caps": caps})

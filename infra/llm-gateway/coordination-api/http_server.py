@@ -8,6 +8,7 @@ import os
 import secrets
 import threading
 import time
+from collections import Counter
 
 from service import (CoordinationError, CoordinationStore, decode_ciphertext,
                      encode_ciphertext)
@@ -18,6 +19,20 @@ def _audit(event, **fields):
     payload.update({k: v for k, v in fields.items() if v is not None})
     print("coordination_api", json.dumps(payload, sort_keys=True, separators=(",", ":")),
           flush=True)
+
+
+_REQUEST_ACTION_PATHS = frozenset((
+    "/v1/requests/begin", "/v1/requests/renew", "/v1/requests/finish",
+    "/v1/requests/finish_exception", "/v1/requests/delivery",
+    "/v1/requests/reconcile",
+))
+
+
+def _metric_path(path):
+    """Bound metric label cardinality and keep request ids out of labels."""
+    if path.startswith("/v1/requests/") and path not in _REQUEST_ACTION_PATHS:
+        return "/v1/requests/{id}"
+    return path
 
 
 class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
@@ -71,7 +86,7 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
             if path == "/readyz":
                 return 200, store.readyz()
             if path == "/metrics":
-                return 200, {"__text__": store.metrics_text()}
+                return 200, {"__text__": self.server.metrics_text(store)}
             if path == "/v1/snapshot":
                 return 200, store.snapshot()
             if path.startswith("/v1/requests/"):
@@ -150,6 +165,8 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
             return 200, store.recover()
         if path == "/v1/maintenance/purge":
             return 200, store.purge_expired(body.get("limit", 16))
+        if path == "/v1/maintenance/reconcile_blobs":
+            return 200, store.reconcile_blob_storage()
         if path == "/v1/exposure_caps":
             caps = body.get("caps")
             if not isinstance(caps, dict):
@@ -170,14 +187,18 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle(self, method):
         path = self.path.split("?", 1)[0]
+        started = time.monotonic()
+        status_code = 500
         try:
             if path not in ("/healthz", "/readyz", "/metrics") and not self._authorized():
+                status_code = 401
                 self._reply(401, {"type": "error", "error": {
                     "reason": "auth_required", "message": "Bearer token required",
                     "status": 401, "retryable": False}})
                 return
             body = self._body() if method == "POST" else {}
             status, payload = self._dispatch(method, path, body)
+            status_code = status
             if isinstance(payload, dict) and "__text__" in payload:
                 raw = payload["__text__"].encode("utf-8")
                 self.send_response(200)
@@ -189,13 +210,18 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
                 return
             self._reply(status, payload)
         except CoordinationError as exc:
+            status_code = exc.status
             self._reply(exc.status, {"type": "error", "error": exc.as_dict()})
         except Exception as exc:
+            status_code = 503
             _audit("coordination_api_error", path=path, error=type(exc).__name__)
             self._reply(503, {"type": "error", "error": {
                 "reason": "coordination_unavailable",
                 "message": "Coordination storage or API unavailable",
                 "status": 503, "retryable": True, "category": "storage"}})
+        finally:
+            elapsed = max(0.0, time.monotonic() - started)
+            self.server.observe(method, _metric_path(path), status_code, elapsed)
 
     def do_GET(self):
         self._handle("GET")
@@ -207,12 +233,67 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
 class CoordinationHttpServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    DURATION_BUCKETS = (0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0)
+
+    def init_metrics(self):
+        self._metrics_lock = threading.Lock()
+        self._http_counts = Counter()
+        self._http_durations = {}
+
+    def observe(self, method, path, status, elapsed):
+        lock = getattr(self, "_metrics_lock", None)
+        if lock is None:
+            return
+        with lock:
+            key = (method, path, int(status))
+            self._http_counts[key] += 1
+            hist = self._http_durations.setdefault(key, {
+                "buckets": [0] * len(self.DURATION_BUCKETS),
+                "sum": 0.0, "count": 0})
+            hist["count"] += 1
+            hist["sum"] += elapsed
+            for index, bound in enumerate(self.DURATION_BUCKETS):
+                if elapsed <= bound:
+                    hist["buckets"][index] += 1
+
+    def metrics_text(self, store):
+        lines = [store.metrics_text().rstrip("\n")]
+        lock = getattr(self, "_metrics_lock", None)
+        if lock is None:
+            return "\n".join(lines) + "\n"
+        with lock:
+            counts = dict(self._http_counts)
+            durations = {k: {"buckets": list(v["buckets"]), "sum": v["sum"],
+                             "count": v["count"]}
+                         for k, v in self._http_durations.items()}
+        lines.append("# HELP thalamus_coordination_http_requests_total API requests by method/path/status")
+        lines.append("# TYPE thalamus_coordination_http_requests_total counter")
+        for (method, path, status), count in sorted(counts.items()):
+            lines.append(f'thalamus_coordination_http_requests_total{{method="{method}",'
+                         f'path="{path}",status="{status}"}} {count}')
+        lines.append("# HELP thalamus_coordination_http_request_duration_seconds API request latency")
+        lines.append("# TYPE thalamus_coordination_http_request_duration_seconds histogram")
+        for (method, path, status), hist in sorted(durations.items()):
+            base = f'method="{method}",path="{path}",status="{status}"'
+            cumulative = 0
+            for index, bound in enumerate(self.DURATION_BUCKETS):
+                cumulative += hist["buckets"][index]
+                lines.append(f'thalamus_coordination_http_request_duration_seconds_bucket'
+                             f'{{{base},le="{bound:g}"}} {cumulative}')
+            lines.append(f'thalamus_coordination_http_request_duration_seconds_bucket'
+                         f'{{{base},le="+Inf"}} {hist["count"]}')
+            lines.append(f'thalamus_coordination_http_request_duration_seconds_sum'
+                         f'{{{base}}} {hist["sum"]:.6f}')
+            lines.append(f'thalamus_coordination_http_request_duration_seconds_count'
+                         f'{{{base}}} {hist["count"]}')
+        return "\n".join(lines) + "\n"
 
 
 def make_server(store, host="127.0.0.1", port=0, token=None):
     server = CoordinationHttpServer((host, int(port)), CoordinationRequestHandler)
     server.store = store
     server.api_token = token
+    server.init_metrics()
     return server
 
 
@@ -221,14 +302,22 @@ def serve_forever(store, host="0.0.0.0", port=None, token=None):
     token = os.environ.get("THALAMUS_COORDINATION_API_TOKEN") if token is None else token
     interval = max(1.0, float(os.environ.get(
         "THALAMUS_COORDINATION_MAINTENANCE_INTERVAL_SECONDS", "15")))
+    reconcile_interval = max(interval, float(os.environ.get(
+        "THALAMUS_COORDINATION_RECONCILE_INTERVAL_SECONDS", "300")))
     stop = threading.Event()
 
     def maintenance_loop():
+        last_reconcile = time.monotonic()
         while not stop.wait(interval):
             try:
                 result = store.maintenance()
                 if result.get("recovered") or result.get("purged", {}).get("purged_responses"):
                     _audit("maintenance", **result)
+                if time.monotonic() - last_reconcile >= reconcile_interval:
+                    reconciled = store.reconcile_blob_storage()
+                    last_reconcile = time.monotonic()
+                    if any(reconciled.values()):
+                        _audit("blob_reconcile", **reconciled)
             except Exception as exc:
                 _audit("maintenance_failed", error=type(exc).__name__)
 

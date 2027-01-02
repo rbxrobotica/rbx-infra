@@ -1,6 +1,7 @@
 # Thalamus coordination API — Phase 1 (ADR-0506)
 
-**Status:** Phase 1 implementation and local/simulated validation only;
+**Status:** Phase 1 implementation, local/simulated validation and a
+staging-only overlay (`apps/staging/thalamus-coordination-api/`);
 **not deployed to production**, no production data migrated and no gateway
 cutover. Production Mint/Cauê remain on the hardened SQLite ledger until the
 migration gates in `docs/runbooks/THALAMUS-POSTGRES-MIGRATION-PLAN.md` are
@@ -16,8 +17,9 @@ met and the operator/Infra-resiliência authorize the move.
 | `http_server.py` | Authenticated stdlib HTTP API (`THALAMUS_COORDINATION_API_TOKEN`) |
 | `client.py` | Standard-library HTTP client for gates/tests/gateway adapter later |
 | `migrate_sqlite.py` | Offline read-only SQLite→PostgreSQL backfill with count/state/exposure/response reconciliation; refuses active requests unless `--allow-active` |
-| `test_coordination_api.py` | PostgreSQL integration + HTTP concurrency/recovery tests (10 tests) |
-| `Dockerfile` / `deploy.example.yml` | example image/build and staging-only manifest (NOT in production kustomization/ArgoCD) |
+| `test_coordination_api.py` | PostgreSQL integration + HTTP concurrency/recovery/isolation/reconcile/migration tests (16 tests) |
+| `Dockerfile` / `deploy.example.yml` | example image/build and staging-only manifest (NOT in production kustomization/ArgoCD; full staging overlay is `apps/staging/thalamus-coordination-api/`) |
+| `../../../scripts/thalamus-coordination-smoke.py` | synthetic staging gate smoke (no paid inference) for auth/readiness/metrics/replay/fencing/caps/recovery/reconcile |
 
 ## Security/fencing invariants
 
@@ -52,7 +54,7 @@ met and the operator/Infra-resiliência authorize the move.
 - `POST /v1/attempts/reserve`, `/dispatch`, `/settle`, `/release`
 - `POST /v1/requests/finish`, `/finish_exception`, `/delivery`, `/reconcile`
 - `GET /v1/requests/{id}`, `GET /v1/snapshot`, `GET /metrics` (Prometheus-format aggregate metrics)
-- `POST /v1/maintenance/recover`, `/purge`
+- `POST /v1/maintenance/recover`, `/purge`, `/reconcile_blobs`
 - `POST /v1/exposure_caps`
 - `POST /v1/leases/acquire|release|owns` (conversation/shared resource leases
   with fencing)
@@ -76,10 +78,19 @@ Tests cover durable idempotency/replay/expiry/fencing, replay blob caching
 reclaim/`outcome_unknown` recovery, concurrent exposure cap and wait/replay,
 financial exposure/delivery/reconciliation, HTTP auth/client roundtrip,
 two-HTTP-server abrupt replica death/recovery + request lease renewal +
-`/metrics`, and SQLite backfill reconciliation. They skip when
-PostgreSQL/psycopg is absent. `http_server.py` runs a 15s maintenance loop
-(recover/purge/expire leases) and `GET /metrics` exposes aggregate
-`thalamus_coordination_*` gauges; secrets/ciphertext are never logged.
+`/metrics`, blob failure between put and commit/orphan reconciliation,
+deferred filesystem deletion, multi-tenant isolation/caps, delivery failure
+after completion, atomic migration rollback, and SQLite backfill
+reconciliation. They skip when PostgreSQL/psycopg is absent. `http_server.py`
+runs a 15s maintenance loop (recover/purge/expire leases) and reconciles blobs
+every `THALAMUS_COORDINATION_RECONCILE_INTERVAL_SECONDS` (default 300s); `GET
+/metrics` exposes aggregate `thalamus_coordination_*` gauges plus normalized
+HTTP request latency/status histograms; secrets/ciphertext/request ids are
+never logged or used as metric labels. `lookup`/`snapshot` use repeatable-read
+read-only transactions; blob objects are request-scoped content-addressed
+objects and deletes are deferred until commit. Staging deployment/gates:
+`apps/staging/thalamus-coordination-api/README.md` and
+`docs/runbooks/THALAMUS-COORDINATION-STAGING-GATES.md`.
 
 ## Backfill
 

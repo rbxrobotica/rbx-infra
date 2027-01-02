@@ -60,6 +60,8 @@ spec:
               value: "1"
             - name: THALAMUS_COORDINATION_MAINTENANCE_INTERVAL_SECONDS
               value: "15"
+            - name: THALAMUS_COORDINATION_RECONCILE_INTERVAL_SECONDS
+              value: "300"
           startupProbe:
             httpGet:
               path: /healthz

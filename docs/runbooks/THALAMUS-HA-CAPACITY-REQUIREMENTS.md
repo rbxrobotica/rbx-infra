@@ -42,8 +42,9 @@ gates da migração PostgreSQL HA, sem migração emergencial sem pré-requisito
 com fencing/leases/idempotência durável, o backfill SQLite→PG reconciliado e a
 avaliação de blob storage desacoplado/compressão/objeto estão em
 `infra/llm-gateway/coordination-api/`,
-`THALAMUS-PHASE1-COORDINATION-API.md` e `THALAMUS-REPLAY-BLOB-STORAGE.md`;
-pendem da Infra-resiliência os recursos HA PostgreSQL/PgBouncer/PgBackRest/PITR,
+`THALAMUS-PHASE1-COORDINATION-API.md`, `THALAMUS-REPLAY-BLOB-STORAGE.md` e o
+overlay de staging `apps/staging/thalamus-coordination-api/` (gates em
+`THALAMUS-COORDINATION-STAGING-GATES.md`); pendem da Infra-resiliência os recursos HA PostgreSQL/PgBouncer/PgBackRest/PITR,
 rede/endpoint privado para eventual object store e capacidade N-1.
 
 ## 2. Requisitos de disponibilidade do Thalamus

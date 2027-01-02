@@ -1,14 +1,14 @@
 # Thalamus — Fase 1 ADR-0506: coordination API PostgreSQL, blobs, recovery e gates
 
-**Status:** implementação e validação **local/simulada** (2027-01-02);
-**não implantada em produção, sem migração de dados e sem alteração do ledger
-SQLite de produção**. Produção Mint/Cauê permanecem no SQLite endurecido
+**Status:** implementação e validação **local/simulada** + overlay de staging
+preparado (2027-01-02); **não implantada em produção, sem migração de dados e
+sem alteração do ledger SQLite de produção**. Produção Mint/Cauê permanecem no SQLite endurecido
 (revisão `751196f`) até os critérios/gates abaixo e a autorização explícita do
 operador + Infra-resiliência.
 
 Referências: ADR-0503, ADR-0506, ADR-0031,
-`THALAMUS-POSTGRES-MIGRATION-PLAN.md`, `THALAMUS-REPLAY-BLOB-STORAGE.md`,
-`infra/llm-gateway/coordination-api/README.md` e
+`THALAMUS-POSTGRES-MIGRATION-PLAN.md`, `THALAMUS-COORDINATION-STAGING-GATES.md`,
+`THALAMUS-REPLAY-BLOB-STORAGE.md`, `infra/llm-gateway/coordination-api/README.md` e
 `rbx-resilience/docs/experiments/2027-01-02-thalamus-ha-requirements.md`.
 
 ## 1. Coordination API implementada (Fase 1)
@@ -54,12 +54,23 @@ Local: `infra/llm-gateway/coordination-api/`.
   purge/exposure_caps/leases/lookup/snapshot/readyz; cliente stdlib.
 - **Backfill:** `migrate_sqlite.py` lê SQLite em read-only, recusa requests
   `active` (exige freeze/drain), recusa destino não vazio, copia ciphertext para
-  o backend de blobs e falha se contagens/estados/tentativas/exposição/respostas
-  divergirem; emite relatório reconciliado.
+  o backend de blobs e faz import + reconciliação numa única transação: qualquer
+  divergência de contagens/estados/tentativas/exposição/respostas faz rollback
+  total (limpa blobs criados) e permite retry; emite relatório reconciliado.
+  O SQLite fonte não é alterado (hash verificado em teste).
+- **Consistência/observabilidade da revisão:** `lookup`/`snapshot` usam
+  transação `REPEATABLE READ READ ONLY` (gauges mutualmente consistentes);
+  blobs filesystem têm chave única por request (evita colisão de expiração/
+  exclusão entre tenants/requests) e remoção diferida até commit; reconcile de
+  blobs encontra metadados/arquivos órfãos e registros sem blob; delivery só é
+  aceito para requests concluídos; tentativa com tenant divergente é rejeitada;
+  métricas HTTP normalizam `/v1/requests/{id}` (sem cardinalidade/ID em label);
+  loop de manutenção 15 s faz purge/recover/expiração de leases e reconcile de
+  blobs a cada 300 s (`THALAMUS_COORDINATION_RECONCILE_INTERVAL_SECONDS`).
 
 ## 2. Validação simulada (PostgreSQL 16 local, sem custo de provedor)
 
-Executado com `podman` PostgreSQL 16 + `psycopg 3.3.6` local; **9 testes OK**:
+Executado com `podman` PostgreSQL 16 + `psycopg 3.3.6` local; **16 testes OK**:
 
 1. idempotência durável, replay, fingerprint conflict, fencing inválido,
    expiração e purge de ciphertext;
@@ -77,7 +88,38 @@ Executado com `podman` PostgreSQL 16 + `psycopg 3.3.6` local; **9 testes OK**:
 7. HTTP auth (401 sem token), roundtrip cliente/servidor e snapshot;
 8. HTTP concorrente com wait/replay;
 9. backfill SQLite→PostgreSQL reconciliado (counts/state/attempts/exposure/
-   response bytes/ciphertext preservado) e bloqueio de `active`.
+   response bytes/ciphertext preservado) e bloqueio de `active`;
+10. dois servidores HTTP = duas réplicas: morte abrupta de uma, recovery da
+    peer (`not_executed`), fencing do owner antigo, reclaim seguro, renovação
+    de lease e `/metrics` Prometheus (`thalamus_coordination_*`); loop de
+    manutenção 15s recupera leases/purga/expira instâncias/leases e reconcilia
+    blobs periodicamente;
+11. falha entre `put` do blob e commit da conclusão: transação revertida,
+    request segue ativo, arquivo órfão é reconciliado e conclusão posterior
+    funciona; registro cujo blob desapareceu vira `completed_no_replay` e
+    replay retorna `replay_unavailable` sem nova tentativa/custo; metadata
+    órfã é removida;
+12. remoção filesystem diferida só ocorre após commit (rollback preserva
+    arquivo/metadata);
+13. isolamento multi-tenant: mesma chave em tenants distintos gera IDs/
+    ciphertexts separados, cap de tenant-b não bloqueia tenant-a, tenant
+    divergente em attempt é rejeitado, caps concorrentes continuam corretos;
+14. falha entre conclusão e entrega: delivery `not_delivered` → `interrupted` →
+    `delivered` sem novo attempt ou custo; delivery em request ativo é 409;
+15. métricas de latência/HTTP normalizam IDs de request, métricas financeiras
+    separam exposição de custo monitorado líquido e delivery só para
+    concluídos;
+16. backfill com divergência de reconciliação faz rollback total do target e
+    limpa blobs criados; retry limpo reconcilia.
+
+Smoke sintético local (`scripts/thalamus-coordination-smoke.py`) contra
+PostgreSQL 16 + servidor HTTP descartável: 8 checks OK (auth, readyz, métricas,
+idempotência/replay/fencing/delivery, isolamento multi-tenant, cap concorrente,
+recuperação de lease/instância sem dispatch duplicado, reconcile de blobs e
+métricas financeiras). Overlay de staging em
+`apps/staging/thalamus-coordination-api/` validado com `kubectl kustomize` e
+`kubectl apply --dry-run=client`; gates completos em
+`THALAMUS-COORDINATION-STAGING-GATES.md`.
 
 Validação SQLite de finalização adiada + interrupção abrupta de réplica:
 teste `test_abrupt_replica_loss_recovers_deferred_finalization_without_duplicate`
@@ -112,10 +154,12 @@ PgBackRest/PITR/off-site, N-1/CPU headroom, rede/endpoint privado, orçamento
 aprovado; API/imagem publicada e revisada (ainda não deployada); credenciais
 por serviço; backup SQLite consistente; janela de freeze.
 
-Sequência proposta:
-1. **Staging/rehearsal:** aplicar schema, rodar suíte PostgreSQL/HTTP, backfill
-   de cópia SQLite congelada com reconciliação; testar kill de API/réplica,
-   failover DB/PgBouncer, timeout/partição e restore PITR.
+Sequência proposta (checklist objetivo em `THALAMUS-COORDINATION-STAGING-GATES.md`):
+1. **Staging/rehearsal:** aplicar overlay `apps/staging/thalamus-coordination-api`
+   e schema, rodar suíte PostgreSQL/HTTP + `thalamus-coordination-smoke.py`,
+   backfill de cópia SQLite congelada com reconciliação; testar kill de API/
+   réplica, failover DB/PgBouncer, timeout/partição, reconcile de blobs e
+   restore PITR.
 2. **Dual-read/shadow:** gateway chama API apenas em shadow/read-only ou
    compara respostas (sem autoridade); divergências zero/explicadas.
 3. **Cutover Mint:** freeze/drain curto, snapshot+backfill reconciliado, flag

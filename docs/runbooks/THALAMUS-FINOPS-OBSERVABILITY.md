@@ -272,6 +272,16 @@ snapshot do ledger/circuitos):
   `thalamus_replay_estimated_avoided_micros_total` (estimativa de custo
   monitorado evitado por replay, não é custo faturado; contador local do
   processo, reinicia em restart);
+- coordination API PostgreSQL (staging/local; não produção): métricas
+  `thalamus_coordination_ready`, `_requests`, `_attempts`, `_delivery`,
+  `_exposure_micros` (exposição corrente ADR-0031; não é billed/reconciled/
+  paid), `_monitored_cost_micros` e `_monitored_cost_by_model_micros` (custo
+  operacional monitorado liquidado; não é fatura), `_blobs`/`_blob_bytes`,
+  `_expired_responses`/`_expired_response_bytes`, e HTTP
+  `thalamus_coordination_http_requests_total`/`_request_duration_seconds_*`
+  com path normalizado. Alertas de staging em
+  `apps/staging/thalamus-coordination-api/prometheusrule.yml`; gates em
+  `THALAMUS-COORDINATION-STAGING-GATES.md`.
 - sonda leve de storage/admissão: `thalamus_storage_probe_ok`,
   `thalamus_storage_degraded`, `_probe_consecutive_failures`,
   `_probe_latency_ms`, `_probe_last_success_age_seconds` (probe de escrita
