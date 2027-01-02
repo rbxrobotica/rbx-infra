@@ -35,8 +35,8 @@ base_url = "http://127.0.0.1:18192/"
 wire_api = "responses"
 supports_websockets = false
 requires_openai_auth = false
-request_max_retries = 0
-stream_max_retries = 0
+request_max_retries = 1
+stream_max_retries = 1
 stream_idle_timeout_ms = 300000
 
 [model_providers.thalamus.auth]
@@ -44,9 +44,14 @@ command = "/home/psyctl/.local/bin/codex-provider-key"
 args = ["thalamus"]
 ```
 
-- `request_max_retries=0`/`stream_max_retries=0` permanecem até o contrato de
-  identidade/replay ser validado no cliente; o gateway já evita redispatch de
-  resposta concluída e de `outcome_unknown`.
+- `request_max_retries=1`/`stream_max_retries=1` são o limite validado com o
+  gateway (2027-01-02): o retry do Codex reutiliza a mesma identidade canônica
+  e recebe replay sem novo dispatch; com `0/0` o Codex não tenta novamente após
+  queda de stream. O gateway aguarda até
+  `THALAMUS_IDEMPOTENCY_WAIT_SECONDS` (padrão 30 s) quando um retry chega
+  enquanto a requisição original ainda está em execução, e nunca redespacha
+  resposta concluída ou `outcome_unknown`. Em fluxo com carga, um provedor que
+  exceda esse wait devolve 409 `idempotency_request_in_progress` retryable.
 - `codex-provider-key` valida permissão 0600 do token e imprime somente via
   stdout não-TTY; nunca logar a saída.
 - Para compatibilidade com ferramentas/regras existentes, o modelo virtual

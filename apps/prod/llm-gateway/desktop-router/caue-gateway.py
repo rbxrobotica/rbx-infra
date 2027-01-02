@@ -2866,7 +2866,31 @@ class RequestLedger:
         return recovered
 
     def begin(self, tenant, client, key, fingerprint, *, key_source='unknown',
-              user=None, session_hash=None, now=None):
+              user=None, session_hash=None, now=None, wait_seconds=0.0,
+              poll_interval=0.05):
+        """Claim or classify a logical request.
+
+        If an identical request is already in flight, optionally wait up to
+        ``wait_seconds`` for it to finish so a real-client retry can receive a
+        replay (or the terminal conflict/unknown outcome) instead of failing
+        immediately with 409 idempotency_request_in_progress. The wait is
+        bounded and happens before admission/locks, so it consumes no
+        execution capacity and never dispatches a second provider attempt.
+        """
+        deadline = time.monotonic() + max(0.0, float(wait_seconds))
+        while True:
+            admission = self._begin_once(
+                tenant, client, key, fingerprint, key_source=key_source,
+                user=user, session_hash=session_hash, now=now)
+            if admission.outcome != 'in_progress':
+                return admission
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return admission
+            time.sleep(min(max(0.01, float(poll_interval)), remaining))
+
+    def _begin_once(self, tenant, client, key, fingerprint, *, key_source='unknown',
+                    user=None, session_hash=None, now=None):
         if not all(isinstance(value, str) and value for value in (tenant, client, key)):
             raise LedgerDenied('invalid_idempotency_key', 'Invalid idempotency scope',
                                status=400, phase='validation')
@@ -4439,6 +4463,8 @@ IDEMPOTENCY = RequestLedger(
     lease_seconds=float(os.environ.get("THALAMUS_REQUEST_LEASE_SECONDS", "600")),
     limits=_LEDGER_LIMITS or None,
 )
+IDEMPOTENCY_WAIT_SECONDS = max(0.0, float(os.environ.get(
+    "THALAMUS_IDEMPOTENCY_WAIT_SECONDS", "30")))
 try:
     RECOVERY = IDEMPOTENCY.recover_expired()
 except Exception as _recovery_exc:
@@ -4796,7 +4822,8 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
                     if scope_key else None)
     admission = IDEMPOTENCY.begin(tenant, CLIENT, idempotency["key"], fingerprint,
                                   key_source=idempotency.get("source", "unknown"),
-                                  user=user, session_hash=session_hash)
+                                  user=user, session_hash=session_hash,
+                                  wait_seconds=IDEMPOTENCY_WAIT_SECONDS)
     if admission.outcome == "replay":
         return RouteResult(200, admission.response_kind or "application/json",
                            admission.response_body or b"", reason="ok",

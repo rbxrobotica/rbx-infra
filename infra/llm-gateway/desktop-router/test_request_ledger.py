@@ -137,6 +137,59 @@ class RequestLedgerTests(unittest.TestCase):
         return ledger.begin('rbx', 'mint', 'explicit:' + key,
                             fingerprint or self.fp(text), key_source='header')
 
+    def test_in_progress_retry_waits_for_completion_and_cancel_reuse(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        first = self.admit(ledger)
+        result = {}
+
+        def retry_replay():
+            result['admission'] = ledger.begin(
+                'rbx', 'mint', 'explicit:request-0001', self.fp(),
+                key_source='header', wait_seconds=2)
+
+        worker = threading.Thread(target=retry_replay)
+        worker.start()
+        time.sleep(0.1)
+        ledger.reserve_attempt(first.request_id, first.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(first.request_id, 'attempt-1', first.owner)
+        ledger.settle_attempt(first.request_id, 'attempt-1', first.owner, 200,
+                              {'monitored_cost_micros': 11}, provider_status=200)
+        response = b'{"id":"resp_wait"}'
+        ledger.finish_result(first.request_id, first.owner,
+                             RouteResult(200, 'application/json', response))
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result['admission'].outcome, 'replay')
+        self.assertEqual(result['admission'].response_body, response)
+
+        canceled = self.admit(ledger, key='request-0002', text='canceled')
+        outcome = {}
+
+        def retry_after_cancel():
+            outcome['admission'] = ledger.begin(
+                'rbx', 'mint', 'explicit:request-0002', self.fp(text='canceled'),
+                key_source='header', wait_seconds=2)
+
+        worker = threading.Thread(target=retry_after_cancel)
+        worker.start()
+        time.sleep(0.1)
+        ledger.finish_result(canceled.request_id, canceled.owner,
+                             RouteResult(499, 'application/json', b''))
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(outcome['admission'].outcome, 'new')
+        self.assertEqual(outcome['admission'].request_id, canceled.request_id)
+        # With a zero/short wait the original conflict semantics remain intact.
+        waiting = self.admit(ledger, key='request-0003', text='still active')
+        started = time.monotonic()
+        timed_out = ledger.begin('rbx', 'mint', 'explicit:request-0003',
+                                 self.fp(text='still active'), key_source='header',
+                                 wait_seconds=0.1)
+        self.assertEqual(timed_out.outcome, 'in_progress')
+        self.assertGreaterEqual(time.monotonic() - started, 0.08)
+        self.assertEqual(ledger.lookup(waiting.request_id)['state'], 'active')
+
     def test_conflict_in_progress_encrypted_replay_and_expiry(self):
         ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
                              response_retention_seconds=60)
@@ -811,6 +864,49 @@ class RenderedP1Tests(unittest.TestCase):
                 snapshot = namespace['IDEMPOTENCY'].snapshot()
                 self.assertEqual(snapshot['requests'].get('not_executed'), 1)
                 self.assertEqual(snapshot['exposure_micros'], 0)
+
+    def test_rendered_in_progress_retry_waits_and_replays(self):
+        namespace, server, calls, _ = self._gateway(
+            'mint', THALAMUS_IDEMPOTENCY_WAIT_SECONDS='2')
+        original_forward = namespace['forward']
+        dispatched = threading.Event()
+        release = threading.Event()
+
+        def blocking(path, request_body):
+            dispatched.set()
+            release.wait(3)
+            return original_forward(path, request_body)
+
+        namespace['forward'] = blocking
+        payload = {'model': 'deepseek-flash', 'input': 'wait for replay'}
+        headers = {'Idempotency-Key': 'waiting-request-0001',
+                   'x-session-id': 'waiting-session'}
+        first = {}
+        second = {}
+
+        def first_call():
+            first['result'] = self._post(server, payload, headers)
+
+        def retry_call():
+            second['result'] = self._post(server, payload, headers)
+
+        one = threading.Thread(target=first_call)
+        one.start()
+        self.assertTrue(dispatched.wait(2))
+        two = threading.Thread(target=retry_call)
+        two.start()
+        time.sleep(0.15)
+        release.set()
+        one.join(3)
+        two.join(3)
+        self.assertFalse(one.is_alive())
+        self.assertFalse(two.is_alive())
+        self.assertEqual(first['result'][0], 200)
+        self.assertEqual(second['result'][0], 200)
+        self.assertEqual(second['result'][1].get('x-idempotency-replayed'), 'true')
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(first['result'][1].get('x-idempotency-request-id'),
+                         second['result'][1].get('x-idempotency-request-id'))
 
     def test_rendered_disconnect_after_dispatch_replays_without_second_dispatch(self):
         for profile in ('mint', 'caue'):
