@@ -1,0 +1,118 @@
+# promtool unit tests for the Thalamus desktop gateway alert rules
+# (apps/prod/llm-gateway/desktop-router/thalamus-desktop-metrics-prometheusrule.yml).
+rule_files:
+  - rules/thalamus-desktop.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: storage unavailable fires after 2m and clears on recovery
+    interval: 30s
+    input_series:
+      - series: 'thalamus_storage_up{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a"}'
+        values: '0x60'
+    alert_rule_test:
+      - {eval_time: 1m30s, alertname: RBXThalamusDesktopStorageUnavailable, exp_alerts: []}
+      - eval_time: 3m
+        alertname: RBXThalamusDesktopStorageUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              rbx_workstream: thalamus-resilience
+              kubernetes_namespace: llm-gateway
+              kubernetes_pod_name: mint-a
+            exp_annotations:
+              summary: "Thalamus desktop ledger storage read failed"
+              description: "A Mint/Cauê gateway reports thalamus_storage_up=0. Check SQLite/PVC health, purge errors and restore/rollback runbook THALAMUS-LEDGER-STORAGE.md before dispatching traffic."
+
+  - name: expired responses and replay disabled fire and do not fire in other namespaces
+    interval: 30s
+    input_series:
+      - series: 'thalamus_expired_responses{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a"}'
+        values: '2x60'
+      - series: 'thalamus_response_replay_enabled{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a"}'
+        values: '0x60'
+      - series: 'thalamus_expired_responses{kubernetes_namespace="other",kubernetes_pod_name="x"}'
+        values: '5x80'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: RBXThalamusDesktopExpiredResponses, exp_alerts: []}
+      - eval_time: 6m
+        alertname: RBXThalamusDesktopExpiredResponses
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-storage
+              kubernetes_namespace: llm-gateway
+              kubernetes_pod_name: mint-a
+            exp_annotations:
+              summary: "Thalamus desktop expired ciphertext is not being purged"
+              description: "Expired replay responses remain stored for 5m. Maintenance runs every 30s; check ledger_maintenance/response_purge_failed logs, WAL/I/O errors and retention configuration."
+      - {eval_time: 4m, alertname: RBXThalamusDesktopReplayDisabled, exp_alerts: []}
+      - eval_time: 6m
+        alertname: RBXThalamusDesktopReplayDisabled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-resilience
+              kubernetes_namespace: llm-gateway
+              kubernetes_pod_name: mint-a
+            exp_annotations:
+              summary: "Thalamus desktop response replay/key unavailable"
+              description: "Replay is disabled or the vault key is missing in production. New responses become completed_no_replay and client retries cannot recover; inspect response-vault Secret and /readyz."
+
+  - name: admission saturation and circuit open preserve pod/model labels
+    interval: 30s
+    input_series:
+      - series: 'thalamus_admission_active{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a"}'
+        values: '3x60'
+      - series: 'thalamus_admission_capacity{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a"}'
+        values: '3x60'
+      - series: 'thalamus_admission_queued{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a"}'
+        values: '2x60'
+      - series: 'thalamus_circuit_open{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a",model="deepseek-flash"}'
+        values: '1x60'
+      - series: 'thalamus_circuit_open{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a",model="gpt-6-luna"}'
+        values: '0x60'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: RBXThalamusDesktopAdmissionPressure, exp_alerts: []}
+      - eval_time: 6m
+        alertname: RBXThalamusDesktopAdmissionPressure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-capacity
+              kubernetes_namespace: llm-gateway
+              kubernetes_pod_name: mint-a
+            exp_annotations:
+              summary: "Thalamus desktop execution capacity is saturated"
+              description: "Active execution slots are at capacity while admission waiters are queued for 5m. Check queue depth, provider latency/circuit state and whether capacity/HA changes are needed."
+      - {eval_time: 4m, alertname: RBXThalamusDesktopCircuitOpen, exp_alerts: []}
+      - eval_time: 6m
+        alertname: RBXThalamusDesktopCircuitOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-resilience
+              kubernetes_pod_name: mint-a
+              model: deepseek-flash
+            exp_annotations:
+              summary: "Thalamus desktop model circuit breaker is open"
+              description: "A model circuit has been open for 5m. Check provider status/quota, recent errors and fallback behavior; requests may be routed to an eligible fallback or rejected with circuit_open."
+
+  - name: scrape missing fires when no llm-gateway desktop targets exist
+    interval: 30s
+    input_series:
+      - series: 'up{kubernetes_namespace="llm-gateway",kubernetes_pod_name="other-pod"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 4m, alertname: RBXThalamusDesktopScrapeMissing, exp_alerts: []}
+      - eval_time: 6m
+        alertname: RBXThalamusDesktopScrapeMissing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rbx_workstream: thalamus-observability
+              kubernetes_namespace: llm-gateway
+            exp_annotations:
+              summary: "Thalamus desktop metrics are not being scraped"
+              description: "No Prometheus target exists for Mint/Cauê pods in llm-gateway. Check pod prometheus.io annotations, scrape config and NetworkPolicy ingress from monitoring."
