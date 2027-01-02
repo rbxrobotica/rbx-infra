@@ -58,6 +58,79 @@ spec:
           annotations:
             summary: "Thalamus desktop SQLite WAL above 64MiB"
             description: "WAL growth persists after maintenance checkpoint. Check long transactions, concurrent writers and disk I/O before it threatens the PVC."
+    - name: rbx.thalamus.desktop.admission
+      rules:
+        - alert: RBXThalamusDesktopAdmissionPressure
+          expr: |
+            thalamus_admission_active{kubernetes_namespace="llm-gateway"}
+              >= thalamus_admission_capacity{kubernetes_namespace="llm-gateway"}
+            and thalamus_admission_queued{kubernetes_namespace="llm-gateway"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-capacity
+          annotations:
+            summary: "Thalamus desktop execution capacity is saturated"
+            description: >-
+              Active execution slots are at capacity while admission waiters are
+              queued for 5m. Check queue depth, provider latency/circuit state
+              and whether capacity/HA changes are needed.
+        - alert: RBXThalamusDesktopAdmissionRejections
+          expr: |
+            increase(thalamus_admission_rejected_total{kubernetes_namespace="llm-gateway",reason=~"queue_full|tenant_limited|user_limited|deadline"}[10m]) > 10
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-capacity
+          annotations:
+            summary: "Thalamus desktop is rejecting requests by local admission"
+            description: >-
+              Requests were rejected locally by queue/tenant/user/deadline limits.
+              Inspect client concurrency, THALAMUS_MAX_QUEUE/ACTIVE limits and
+              admission wait metrics; no provider dispatch happened for these.
+        - alert: RBXThalamusDesktopErrorRate
+          expr: |
+            (
+              sum(rate(thalamus_request_errors_total{kubernetes_namespace="llm-gateway"}[5m]))
+              /
+              clamp_min(sum(rate(thalamus_responses_total{kubernetes_namespace="llm-gateway"}[5m])), 1e-9)
+            ) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-quality
+          annotations:
+            summary: "Thalamus desktop mediated error ratio above 5%"
+            description: >-
+              More than 5% of mediated Responses API results are errors for 10m.
+              Break down by source/phase/status/reason to separate local policy,
+              admission, provider and circuit failures.
+        - alert: RBXThalamusDesktopCircuitOpen
+          expr: |
+            max by (kubernetes_pod_name, model) (thalamus_circuit_open{kubernetes_namespace="llm-gateway"}) == 1
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus desktop model circuit breaker is open"
+            description: >-
+              A model circuit has been open for 5m. Check provider status/quota,
+              recent errors and fallback behavior; requests may be routed to an
+              eligible fallback or rejected with circuit_open.
+        - alert: RBXThalamusDesktopDeliveryInterrupted
+          expr: |
+            increase(thalamus_response_delivery_total{kubernetes_namespace="llm-gateway",delivered="false"}[15m]) > 0
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-continuity
+          annotations:
+            summary: "Thalamus desktop response delivery interrupted"
+            description: >-
+              A completed inference response was not delivered to the client
+              (BrokenPipe/ConnectionReset). Confirm encrypted replay/storage is
+              healthy so the client can recover on retry without a new dispatch.
     - name: rbx.thalamus.desktop.replay
       rules:
         - alert: RBXThalamusDesktopReplayDisabled

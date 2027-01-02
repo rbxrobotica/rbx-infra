@@ -486,9 +486,12 @@ cost and delivery/audit anomalies without prompts or credentials
   (see `docs/runbooks/THALAMUS-LEDGER-STORAGE.md`).
 
 `/metrics` exposes aggregate Prometheus gauges for the ledger (request,
-attempt and delivery states, expired ciphertext, exposure, replay
-configuration, SQLite page/freelist/WAL sizes) and shared coordination
-(active/expired slots and conversations). It contains no prompts, response
+attempt and delivery states, expired ciphertext, exposure, monitored cost by
+model, classifier attempts/cost/sources, fallback count, exposure-cap
+utilization, replay configuration, SQLite page/freelist/WAL sizes), shared
+coordination (active/expired slots and conversations), circuit-breaker state,
+admission queues/rejections/wait and process-local request latency, outcome,
+delivery and replay counters (see `docs/runbooks/THALAMUS-FINOPS-OBSERVABILITY.md`). It contains no prompts, response
 bodies, keys or identifiers. Mint serves it on the desktop listener (`18192`);
 Cauê serves it on the callback listener (`4000`) because its front listener is
 loopback-only behind Tailscale. Both deployments carry `prometheus.io/scrape`

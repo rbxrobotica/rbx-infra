@@ -116,6 +116,31 @@ Métricas principais (`thalamus_*`):
 - `thalamus_coordination_active_slots`, `_expired_slots`,
   `_active_conversations`, `_expired_conversations`.
 
+Métricas operacionais adicionadas em 2027-01-02 (`lifecycle.RuntimeMetrics` e
+snapshot do ledger/circuitos):
+- admissão/fila: `thalamus_admission_active`, `_queued`, `_capacity`,
+  `_max_queue`, `thalamus_admission_admitted_total`, `_completed_total`,
+  `thalamus_admission_rejected_total{reason}`, `_wait_seconds_total`,
+  `_wait_seconds_max`, `_max_active_observed`, `_max_queued_observed`;
+- respostas/latência: `thalamus_responses_total{outcome,status}`,
+  `thalamus_inference_completed_total` (inferência concluída pelo provedor),
+  `thalamus_response_delivery_total{delivered,replayed}` (entrega/interrupção
+  ao cliente), `thalamus_request_errors_total{status,reason,source,phase,dispatch}`,
+  histograma `thalamus_request_duration_seconds{outcome}`;
+- roteamento/circuito: `thalamus_circuit_open{model}`, `_half_open`,
+  `_failures`, `_retry_after_seconds`, `thalamus_attempts_by_model`,
+  `thalamus_fallback_requests`, `thalamus_execution_classifier_sources`;
+- FinOps/classificador: `thalamus_monitored_cost_micros`,
+  `thalamus_monitored_cost_by_model_micros`,
+  `thalamus_classifier_attempts{model}`,
+  `thalamus_classifier_monitored_cost_micros{model}`,
+  `thalamus_exposure_cap_micros{scope,period}`, `_used_micros`,
+  `_utilization_ratio`;
+- replay: `thalamus_replay_served_total`, `_served_bytes_total`,
+  `thalamus_replay_estimated_avoided_micros_total` (estimativa de custo
+  monitorado evitado por replay, não é custo faturado; contador local do
+  processo, reinicia em restart).
+
 O `PrometheusRule` `rbx-thalamus-desktop-observability` (namespace
 `llm-gateway`) alerta para storage indisponível, ciphertext expirado não
 purgado, DB/WAL grandes, replay/chave desabilitados, `outcome_unknown`

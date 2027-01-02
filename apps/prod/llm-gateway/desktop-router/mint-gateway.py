@@ -511,6 +511,7 @@ class Request(http.server.BaseHTTPRequestHandler):
             try:
                 self.reply(code, data, kind, extra_headers=extra_headers)
             except (BrokenPipeError, ConnectionResetError):
+                METRICS.record_delivery(False, replay)
                 if getattr(result, "idempotency_request_id", None):
                     try:
                         IDEMPOTENCY.record_delivery(result.idempotency_request_id, False,
@@ -518,6 +519,7 @@ class Request(http.server.BaseHTTPRequestHandler):
                     except Exception:
                         pass
                 raise
+            METRICS.record_delivery(True, replay)
             if getattr(result, "idempotency_request_id", None):
                 try:
                     IDEMPOTENCY.record_delivery(result.idempotency_request_id, True,
@@ -1201,6 +1203,25 @@ class CircuitBreaker:
             retry_after = max(1, int(remaining) + (0 if float(remaining).is_integer() else 1))
             return retry_after, row[1]
         return None, None
+
+    def snapshot(self, now=None):
+        """Return circuit-breaker state for /metrics (no prompt/user data)."""
+        now = self.clock() if now is None else now
+        with self.transaction() as conn:
+            rows = conn.execute(
+                'SELECT model,state,failures,eligible,last_failure '
+                'FROM circuits ORDER BY model').fetchall()
+        result = []
+        for model, state, failures, eligible, last_failure in rows:
+            result.append({
+                'model': model,
+                'state': state,
+                'failures': int(failures),
+                'retry_after_seconds': int(max(0, float(eligible) - now)),
+                'last_failure_age_seconds': int(max(0, now - float(last_failure)))
+                if last_failure else None,
+            })
+        return result
 
     def finish(self, model, generation, status, retry_after=None):
         now = self.clock()
@@ -3415,6 +3436,7 @@ class RequestLedger:
         return value
 
     def snapshot(self):
+        now = self.clock()
         with self._transaction() as conn:
             states = dict(conn.execute(
                 'SELECT state,COUNT(*) FROM request_ledger GROUP BY state').fetchall())
@@ -3428,18 +3450,92 @@ class RequestLedger:
             expired_row = conn.execute(
                 'SELECT COUNT(*), COALESCE(SUM(LENGTH(response_enc)),0) '
                 'FROM request_ledger WHERE response_expires IS NOT NULL '
-                'AND response_expires <= ?', (self.clock(),)).fetchone()
+                'AND response_expires <= ?', (now,)).fetchone()
             exposure = conn.execute(
                 'SELECT COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
                 'THEN COALESCE(actual_micros,0) '
                 'WHEN settlement_state IN (\'reserved\',\'unknown\') '
                 'THEN COALESCE(reserved_micros,0) ELSE 0 END),0) '
                 'FROM request_attempts').fetchone()[0]
+            monitored = conn.execute(
+                "SELECT COALESCE(SUM(COALESCE(actual_micros,0)),0) "
+                "FROM request_attempts WHERE settlement_state='settled'").fetchone()[0]
+            attempts_by_model = {}
+            monitored_by_model = {}
+            for model, settlement, count, cost in conn.execute(
+                    'SELECT COALESCE(model,\'unknown\'), settlement_state, COUNT(*), '
+                    'COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
+                    'THEN COALESCE(actual_micros,0) ELSE 0 END),0) '
+                    'FROM request_attempts GROUP BY model, settlement_state'):
+                attempts_by_model.setdefault(str(model), {})[str(settlement)] = int(count)
+                monitored_by_model[str(model)] = (
+                    monitored_by_model.get(str(model), 0) + int(cost or 0))
+            fallback = conn.execute(
+                "SELECT COUNT(DISTINCT request_id) FROM request_attempts "
+                "WHERE COALESCE(attempt_index,1) > 1 "
+                "OR route_class='affinity_fallback'").fetchone()[0]
+            classifier_attempts = {}
+            classifier_cost = {}
+            classifier_sources = {}
+            for model, source, count, cost in conn.execute(
+                    "SELECT COALESCE(model,'unknown'), COALESCE(classifier_source,'unknown'), "
+                    "COUNT(*), COALESCE(SUM(CASE WHEN settlement_state='settled' "
+                    "THEN COALESCE(actual_micros,0) ELSE 0 END),0) "
+                    "FROM request_attempts WHERE route_class='classifier' "
+                    'GROUP BY model, classifier_source'):
+                classifier_attempts[str(model)] = (
+                    classifier_attempts.get(str(model), 0) + int(count))
+                classifier_cost[str(model)] = (
+                    classifier_cost.get(str(model), 0) + int(cost or 0))
+            for source, count in conn.execute(
+                    "SELECT COALESCE(classifier_source,'unknown'), COUNT(*) "
+                    "FROM request_attempts WHERE COALESCE(route_class,'') != 'classifier' "
+                    'GROUP BY classifier_source'):
+                classifier_sources[str(source)] = int(count)
+            exposure_caps = []
+            for scope, limit_micros, currency, period in conn.execute(
+                    'SELECT scope, limit_micros, currency, period '
+                    'FROM exposure_limits ORDER BY scope'):
+                info = self._exposure_used_locked(conn, scope, now) or {}
+                used = int(info.get('used_micros', 0) or 0)
+                limit_micros = int(limit_micros or 0)
+                exposure_caps.append({
+                    'scope': scope,
+                    'limit_micros': limit_micros,
+                    'used_micros': used,
+                    'currency': currency,
+                    'period': period,
+                    'utilization_ratio': (used / limit_micros) if limit_micros else 0.0,
+                })
         return {'requests': states, 'attempts': attempts,
                 'delivery_states': delivery,
                 'expired_responses': {'count': int(expired_row[0]),
                                       'ciphertext_bytes': int(expired_row[1] or 0)},
-                'exposure_micros': int(exposure or 0)}
+                'exposure_micros': int(exposure or 0),
+                'monitored_cost_micros': int(monitored or 0),
+                'attempts_by_model': attempts_by_model,
+                'monitored_cost_by_model_micros': monitored_by_model,
+                'fallback_requests': int(fallback or 0),
+                'classifier_attempts': classifier_attempts,
+                'classifier_monitored_cost_micros': classifier_cost,
+                'classifier_sources': classifier_sources,
+                'exposure_caps': exposure_caps}
+
+    def estimated_avoided_micros(self, request_id):
+        """Conservative monitored-cost estimate avoided by serving replay.
+
+        Uses settled actual cost when present, otherwise reserved exposure.
+        This is an estimate for operational benefit tracking, never billed or
+        reconciled cost (ADR-0031).
+        """
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN settlement_state='settled' "
+                'THEN COALESCE(actual_micros,0) '
+                "WHEN settlement_state IN ('reserved','unknown') "
+                'THEN COALESCE(reserved_micros,0) ELSE 0 END),0) '
+                'FROM request_attempts WHERE request_id=?', (request_id,)).fetchone()
+        return int(row[0] or 0)
 
     def storage_stats(self):
         """Read-only SQLite storage diagnostics for /metrics and /readyz."""
@@ -3814,6 +3910,155 @@ def log_event(event, **fields):
     payload.update({key: value for key, value in fields.items() if value is not None})
     print('audit_event', json.dumps(payload, sort_keys=True, separators=(',', ':')), flush=True)
 
+
+
+class RuntimeMetrics:
+    """Process-local operational counters and histograms exposed on /metrics.
+
+    These complement the durable ledger gauges: the ledger records request
+    outcomes/storage across restarts, while this registry exposes live
+    admission/latency/delivery/replay signals that are not persisted in SQLite.
+    All labels are bounded operational identifiers (no prompts, responses,
+    headers, tokens or user identifiers).
+    """
+    DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
+                        60.0, 120.0, 210.0)
+    HELP = {
+        'thalamus_responses_total': 'Mediated Responses API results by outcome and status.',
+        'thalamus_inference_completed_total': 'Inference results completed by a provider (not yet proof of client delivery).',
+        'thalamus_request_errors_total': 'Mediated errors by status, reason, source, phase and dispatch flag.',
+        'thalamus_replay_served_total': 'Idempotent retries served from encrypted replay without dispatch.',
+        'thalamus_replay_served_bytes_total': 'Response bytes served from encrypted replay.',
+        'thalamus_replay_estimated_avoided_micros_total': 'Estimated monitored cost avoided by replay (ledger tariff estimate; not billed cost).',
+        'thalamus_response_delivery_total': 'Response write outcomes (delivered/interrupted) by replay flag.',
+        'thalamus_request_duration_seconds': 'Mediated request wall latency from begin through result handling.',
+    }
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.counters = {}
+        self.histograms = {}
+
+    @staticmethod
+    def _key(labels):
+        return tuple(sorted((str(k), str(v)) for k, v in (labels or {}).items()))
+
+    @staticmethod
+    def _render_labels(labels, extra=None):
+        items = list(labels or [])
+        if extra:
+            items.append(extra)
+        if not items:
+            return ''
+        rendered = []
+        for key, value in items:
+            escaped = json.dumps(str(value))[1:-1]
+            rendered.append(str(key) + '="' + escaped + '"')
+        return '{' + ','.join(rendered) + '}'
+
+    def inc(self, name, labels=None, amount=1):
+        key = (name, self._key(labels))
+        with self.lock:
+            self.counters[key] = self.counters.get(key, 0) + amount
+
+    def observe(self, name, value, labels=None):
+        value = float(value)
+        key = (name, self._key(labels))
+        with self.lock:
+            item = self.histograms.setdefault(key, {
+                'buckets': [0] * len(self.DURATION_BUCKETS),
+                'sum': 0.0, 'count': 0,
+            })
+            item['count'] += 1
+            item['sum'] += value
+            for index, bound in enumerate(self.DURATION_BUCKETS):
+                if value <= bound:
+                    item['buckets'][index] += 1
+
+    def record_request(self, result, duration_seconds, avoided_micros=0,
+                       replay_bytes=0):
+        status = int(result[0])
+        replayed = bool(getattr(result, 'idempotency_replayed', False))
+        outcome = 'replay' if replayed else ('success' if status == 200 else 'error')
+        self.inc('thalamus_responses_total',
+                 {'outcome': outcome, 'status': str(status)})
+        self.observe('thalamus_request_duration_seconds', duration_seconds,
+                     {'outcome': outcome})
+        if status == 200 and not replayed:
+            self.inc('thalamus_inference_completed_total')
+        if status != 200:
+            reason = str(getattr(result, 'reason', None)
+                         or ('ok' if status == 200 else 'failed'))[:96]
+            source = str(getattr(result, 'source', None) or 'unknown')
+            phase = str(getattr(result, 'phase', None) or 'unknown')
+            dispatch = 'true' if getattr(result, 'dispatch_occurred', False) else 'false'
+            self.inc('thalamus_request_errors_total', {
+                'status': str(status), 'reason': reason, 'source': source,
+                'phase': phase, 'dispatch': dispatch,
+            })
+        if replayed:
+            self.inc('thalamus_replay_served_total')
+            if replay_bytes:
+                self.inc('thalamus_replay_served_bytes_total', amount=int(replay_bytes))
+            if avoided_micros:
+                self.inc('thalamus_replay_estimated_avoided_micros_total',
+                         amount=int(avoided_micros))
+
+    def record_exception(self, exc, duration_seconds):
+        status = int(getattr(exc, 'status', 500) or 500)
+        reason = str(getattr(exc, 'reason_code', None) or type(exc).__name__)[:96]
+        source = str(getattr(exc, 'source', 'local') or 'local')
+        phase = str(getattr(exc, 'phase', 'request') or 'request')
+        self.inc('thalamus_responses_total',
+                 {'outcome': 'error', 'status': str(status)})
+        self.inc('thalamus_request_errors_total', {
+            'status': str(status), 'reason': reason, 'source': source,
+            'phase': phase, 'dispatch': 'false',
+        })
+        self.observe('thalamus_request_duration_seconds', duration_seconds,
+                     {'outcome': 'error'})
+
+    def record_delivery(self, delivered, replayed):
+        self.inc('thalamus_response_delivery_total', {
+            'delivered': 'true' if delivered else 'false',
+            'replayed': 'true' if replayed else 'false',
+        })
+
+    def render_prometheus(self):
+        with self.lock:
+            counters = dict(self.counters)
+            histograms = {key: {
+                'buckets': list(value['buckets']),
+                'sum': value['sum'], 'count': value['count'],
+            } for key, value in self.histograms.items()}
+        lines = []
+        by_metric = {}
+        for (name, labels), value in counters.items():
+            by_metric.setdefault(name, []).append((labels, value))
+        for name in sorted(by_metric):
+            lines.append('# HELP ' + name + ' ' + self.HELP.get(name, name))
+            lines.append('# TYPE ' + name + ' counter')
+            for labels, value in sorted(by_metric[name]):
+                lines.append(name + self._render_labels(labels) + ' ' + str(value))
+        by_hist = {}
+        for (name, labels), value in histograms.items():
+            by_hist.setdefault(name, []).append((labels, value))
+        for name in sorted(by_hist):
+            lines.append('# HELP ' + name + ' ' + self.HELP.get(name, name))
+            lines.append('# TYPE ' + name + ' histogram')
+            for labels, value in sorted(by_hist[name]):
+                cumulative = 0
+                for index, bound in enumerate(self.DURATION_BUCKETS):
+                    cumulative += value['buckets'][index]
+                    lines.append(name + '_bucket' + self._render_labels(
+                        labels, ('le', format(bound, 'g'))) + ' ' + str(cumulative))
+                lines.append(name + '_bucket' + self._render_labels(
+                    labels, ('le', '+Inf')) + ' ' + str(value['count']))
+                lines.append(name + '_sum' + self._render_labels(labels) + ' '
+                             + format(value['sum'], '.6f'))
+                lines.append(name + '_count' + self._render_labels(labels) + ' '
+                             + str(value['count']))
+        return lines
 
 _REJECTION_META = {
     'local_service_draining': (503, 'capacity', True, 'draining', False),
@@ -4436,6 +4681,7 @@ DRAIN = GracefulDrain(
     shared=COORDINATION,
 )
 ROUTER = RouteState(os.environ.get("THALAMUS_AFFINITY_DB"), coordination=COORDINATION)
+METRICS = RuntimeMetrics()
 
 def _ledger_cap(name):
     raw = os.environ.get(name)
@@ -4554,6 +4800,8 @@ def prometheus_metrics_text():
     summary = {}
     storage = {}
     coordination = {}
+    drain = {}
+    circuits = []
     storage_up = 0
     try:
         summary = IDEMPOTENCY.snapshot()
@@ -4562,6 +4810,14 @@ def prometheus_metrics_text():
         storage_up = 1 if storage.get("available", bool(ROUTER.database)) else 0
     except Exception:
         storage_up = 0
+    try:
+        drain = DRAIN.snapshot()
+    except Exception:
+        drain = {}
+    try:
+        circuits = ROUTER.circuits.snapshot()
+    except Exception:
+        circuits = []
     ready = 1 if (DRAIN.ready() and storage_up) else 0
     _sample("thalamus_ready", "Thalamus gateway ready (1=yes).", "gauge",
             [("", ready)])
@@ -4591,6 +4847,107 @@ def prometheus_metrics_text():
                      for name in ("active", "outcome_unknown", "reconciled_unavailable"))
     _sample("thalamus_unresolved_requests", "Active or unknown-outcome requests.",
             "gauge", [("", unresolved)])
+    _sample("thalamus_monitored_cost_micros",
+            "Settled monitored operational cost in micros (ADR-0031; not billed).",
+            "gauge", [("", int(summary.get("monitored_cost_micros", 0) or 0))])
+    _sample("thalamus_fallback_requests",
+            "Requests with more than one model attempt or affinity fallback.",
+            "gauge", [("", int(summary.get("fallback_requests", 0) or 0))])
+    model_samples = []
+    model_cost_samples = []
+    for model, states in sorted(summary.get("attempts_by_model", {}).items()):
+        for settlement, count in sorted(states.items()):
+            model_samples.append(('model="' + _label(model) + '",settlement_state="'
+                                  + _label(settlement) + '"', int(count)))
+    for model, cost in sorted(
+            summary.get("monitored_cost_by_model_micros", {}).items()):
+        model_cost_samples.append(('model="' + _label(model) + '"', int(cost or 0)))
+    _sample("thalamus_attempts_by_model", "Ledger attempts by model and settlement state.",
+            "gauge", model_samples)
+    _sample("thalamus_monitored_cost_by_model_micros",
+            "Settled monitored cost in micros by model (ADR-0031; not billed).",
+            "gauge", model_cost_samples)
+    classifier_samples = [('model="' + _label(model) + '"', int(count))
+                          for model, count in sorted(
+                              summary.get("classifier_attempts", {}).items())]
+    classifier_cost_samples = [('model="' + _label(model) + '"', int(cost or 0))
+                               for model, cost in sorted(
+                                   summary.get("classifier_monitored_cost_micros", {}).items())]
+    classifier_source_samples = [('classifier_source="' + _label(source) + '"', int(count))
+                                 for source, count in sorted(
+                                     summary.get("classifier_sources", {}).items())]
+    _sample("thalamus_classifier_attempts", "Classifier attempts by model.",
+            "gauge", classifier_samples)
+    _sample("thalamus_classifier_monitored_cost_micros",
+            "Settled monitored cost in micros of classifier attempts (ADR-0031).",
+            "gauge", classifier_cost_samples)
+    _sample("thalamus_execution_classifier_sources",
+            "Execution attempts by classifier/source that selected the route.",
+            "gauge", classifier_source_samples)
+    cap_samples = []
+    cap_used_samples = []
+    cap_ratio_samples = []
+    for cap in summary.get("exposure_caps", []):
+        labels = 'scope="' + _label(cap.get("scope", "")) + '",period="' + _label(cap.get("period", "")) + '"'
+        cap_samples.append((labels, int(cap.get("limit_micros", 0) or 0)))
+        cap_used_samples.append((labels, int(cap.get("used_micros", 0) or 0)))
+        cap_ratio_samples.append((labels, round(float(cap.get("utilization_ratio", 0.0) or 0.0), 6)))
+    _sample("thalamus_exposure_cap_micros",
+            "Configured technical exposure cap in micros (not budget authorization).",
+            "gauge", cap_samples)
+    _sample("thalamus_exposure_cap_used_micros",
+            "Exposure used against the technical cap in micros.", "gauge",
+            cap_used_samples)
+    _sample("thalamus_exposure_cap_utilization_ratio",
+            "Exposure used divided by technical cap (0-1).", "gauge",
+            cap_ratio_samples)
+    _sample("thalamus_admission_active", "Currently active inference execution slots.",
+            "gauge", [("", int(drain.get("active", 0) or 0))])
+    _sample("thalamus_admission_queued", "Currently queued admission waiters.",
+            "gauge", [("", int(drain.get("queued", 0) or 0))])
+    _sample("thalamus_admission_capacity", "Configured active execution slot capacity.",
+            "gauge", [("", int(drain.get("capacity", 0) or 0))])
+    _sample("thalamus_admission_max_queue", "Configured admission max queue.",
+            "gauge", [("", int(drain.get("max_queue", 0) or 0))])
+    _sample("thalamus_admission_admitted_total", "Admitted requests in this process.",
+            "counter", [("", int(drain.get("admitted", 0) or 0))])
+    _sample("thalamus_admission_completed_total", "Released execution slots in this process.",
+            "counter", [("", int(drain.get("completed", 0) or 0))])
+    _sample("thalamus_admission_wait_seconds_total",
+            "Sum of admission wait seconds in this process.", "counter",
+            [("", round(float(drain.get("wait_ms_total", 0.0) or 0.0) / 1000.0, 6))])
+    _sample("thalamus_admission_wait_seconds_max",
+            "Maximum admission wait seconds in this process.", "gauge",
+            [("", round(float(drain.get("wait_ms_max", 0.0) or 0.0) / 1000.0, 6))])
+    _sample("thalamus_admission_max_active_observed",
+            "Maximum concurrently active slots observed in this process.", "gauge",
+            [("", int(drain.get("max_active", 0) or 0))])
+    _sample("thalamus_admission_max_queued_observed",
+            "Maximum queued waiters observed in this process.", "gauge",
+            [("", int(drain.get("max_queued", 0) or 0))])
+    reject_map = (("queue_full", "queue_full"), ("tenant_limited", "tenant_limited"),
+                  ("user_limited", "user_limited"), ("deadline", "deadline"),
+                  ("reservation_conflict", "reservation_conflict"),
+                  ("canceled", "canceled"), ("draining", "draining"),
+                  ("storage_unavailable", "storage_unavailable"))
+    _sample("thalamus_admission_rejected_total",
+            "Admission rejections in this process by reason.", "counter",
+            [('reason="' + _label(label) + '"', int(drain.get(key, 0) or 0))
+             for key, label in reject_map])
+    _sample("thalamus_circuit_open", "Circuit breaker open flag by model.", "gauge",
+            [('model="' + _label(item.get("model", "")) + '"',
+              1 if item.get("state") == "open" else 0) for item in circuits])
+    _sample("thalamus_circuit_half_open", "Circuit breaker half-open flag by model.",
+            "gauge", [('model="' + _label(item.get("model", "")) + '"',
+                       1 if item.get("state") == "half_open" else 0)
+                      for item in circuits])
+    _sample("thalamus_circuit_failures", "Consecutive circuit breaker failures by model.",
+            "gauge", [('model="' + _label(item.get("model", "")) + '"',
+                       int(item.get("failures", 0) or 0)) for item in circuits])
+    _sample("thalamus_circuit_retry_after_seconds",
+            "Seconds until an open/half-open circuit becomes eligible.", "gauge",
+            [('model="' + _label(item.get("model", "")) + '"',
+              int(item.get("retry_after_seconds", 0) or 0)) for item in circuits])
     replay = {
         "enabled": 1 if getattr(IDEMPOTENCY, "replay_enabled", False) else 0,
         "retention_seconds": int(getattr(IDEMPOTENCY, "retention_seconds", 0) or 0),
@@ -4623,6 +4980,7 @@ def prometheus_metrics_text():
     _sample("thalamus_coordination_expired_conversations",
             "Expired shared conversation reservations.", "gauge",
             [("", int(coordination.get("expired_conversations", 0) or 0))])
+    lines.extend(METRICS.render_prometheus())
     return "\n".join(lines) + "\n"
 
 def readyz_authorized(handler):
@@ -4889,8 +5247,8 @@ def _idempotency_failure_result(admission, correlation_id):
                        idempotency_replayed=False,
                        idempotency_source=admission.request_key_source)
 
-def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
-            cancel_check=None, idempotency=None):
+def mediate_impl(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
+                 cancel_check=None, idempotency=None):
     correlation_id = correlation_id or secrets.token_hex(16)
     if idempotency is None:
         return _mediate_core(path, body, thread, correlation_id, tenant, user, cancel_check)
@@ -4946,6 +5304,28 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
     result.idempotency_request_id = admission.request_id
     result.idempotency_replayed = False
     result.idempotency_source = admission.request_key_source
+    return result
+
+
+def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
+            cancel_check=None, idempotency=None):
+    started = time.monotonic()
+    try:
+        result = mediate_impl(path, body, thread, correlation_id, tenant, user,
+                              cancel_check, idempotency)
+    except BaseException as exc:
+        METRICS.record_exception(exc, max(0.0, time.monotonic() - started))
+        raise
+    avoided = 0
+    replayed = bool(getattr(result, "idempotency_replayed", False))
+    if replayed and getattr(result, "idempotency_request_id", None):
+        try:
+            avoided = IDEMPOTENCY.estimated_avoided_micros(result.idempotency_request_id)
+        except Exception:
+            avoided = 0
+    METRICS.record_request(result, max(0.0, time.monotonic() - started),
+                           avoided_micros=avoided,
+                           replay_bytes=(len(result[2]) if replayed and len(result) > 2 else 0))
     return result
 if __name__ == "__main__":
     token = (KEYS / "client").read_bytes().strip()

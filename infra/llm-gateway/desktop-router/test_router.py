@@ -348,6 +348,10 @@ class RouterTests(unittest.TestCase):
             first = CircuitBreaker(database, lambda: now[0])
             other = CircuitBreaker(database, lambda: now[0])
             first.finish(LUNA, first.acquire(LUNA), 429, '120')
+            snapshot = {item['model']: item for item in first.snapshot(now[0])}
+            self.assertEqual(snapshot[LUNA]['state'], 'open')
+            self.assertEqual(snapshot[LUNA]['failures'], 1)
+            self.assertEqual(snapshot[LUNA]['retry_after_seconds'], 120)
             self.assertIsNone(other.acquire(LUNA))
             self.assertIsNotNone(other.acquire(DEEPSEEK))
             now[0] += 119
@@ -358,6 +362,9 @@ class RouterTests(unittest.TestCase):
             self.assertIsNone(first.acquire(LUNA))
             other.finish(LUNA, probe, 200)
             self.assertIsNotNone(first.acquire(LUNA))
+            closed = {item['model']: item for item in first.snapshot(now[0])}
+            self.assertEqual(closed[LUNA]['state'], 'closed')
+            self.assertEqual(closed[LUNA]['failures'], 0)
 
     def test_circuit_transient_failure_window_and_stale_completion(self):
         now = [1000]
