@@ -401,12 +401,12 @@ class RenderedP2Tests(unittest.TestCase):
                                                  headers={}, authorized=lambda: False)
                 self.assertEqual(namespace['readyz_authorized'](loopback), (True, None))
 
-                original_health = namespace['IDEMPOTENCY'].health
+                original_health = namespace['IDEMPOTENCY'].probe_storage
 
                 def failing_health():
                     raise sqlite3.OperationalError('simulated storage loss')
 
-                namespace['IDEMPOTENCY'].health = failing_health
+                namespace['IDEMPOTENCY'].probe_storage = failing_health
                 status, _, raw = self._get(server, '/readyz')
                 self.assertEqual(status, 503)
                 payload = json.loads(raw)
@@ -414,7 +414,7 @@ class RenderedP2Tests(unittest.TestCase):
                 self.assertEqual(payload['storage'], 'unavailable')
                 self.assertEqual(payload['reason'], 'storage_unavailable')
                 self.assertEqual(payload['storage_error'], 'OperationalError')
-                namespace['IDEMPOTENCY'].health = original_health
+                namespace['IDEMPOTENCY'].probe_storage = original_health
 
                 original_acquire = namespace['COORDINATION'].acquire_slot
 

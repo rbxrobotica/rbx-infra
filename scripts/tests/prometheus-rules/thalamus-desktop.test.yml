@@ -28,6 +28,28 @@ tests:
                 health, purge errors and restore/rollback runbook
                 THALAMUS-LEDGER-STORAGE.md before dispatching traffic.
 
+  - name: storage write probe degraded fires after one minute
+    interval: 30s
+    input_series:
+      - series: 'thalamus_storage_degraded{kubernetes_namespace="llm-gateway",kubernetes_pod_name="mint-a"}'
+        values: '1x40'
+    alert_rule_test:
+      - {eval_time: 30s, alertname: RBXThalamusDesktopStorageDegraded, exp_alerts: []}
+      - eval_time: 2m
+        alertname: RBXThalamusDesktopStorageDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              rbx_workstream: thalamus-resilience
+              kubernetes_namespace: llm-gateway
+              kubernetes_pod_name: mint-a
+            exp_annotations:
+              summary: "Thalamus desktop ledger storage write probe degraded"
+              description: >-
+                The lightweight write probe failed repeatedly; admission fails
+                closed with local_storage_unavailable and no provider request is
+                sent. Check SQLite/PVC lock or I/O pressure and recovery logs.
+
   - name: expired responses and replay disabled fire and do not fire in other namespaces
     interval: 30s
     input_series:

@@ -518,6 +518,17 @@ class RequestLedger:
         self.busy_timeout_ms = busy_timeout_ms
         self._deferred_exceptions = []
         self._deferred_lock = threading.Lock()
+        self._health_lock = threading.Lock()
+        self._storage_health = {
+            'probe_ok': None,
+            'last_probe_at': None,
+            'last_success_at': None,
+            'last_latency_ms': None,
+            'consecutive_failures': 0,
+            'degraded': False,
+            'last_error': None,
+            'last_error_detail': None,
+        }
         self.lease_seconds = float(lease_seconds)
         requested_retention = float(response_retention_seconds)
         if requested_retention > MAX_RESPONSE_RETENTION_SECONDS:
@@ -1689,6 +1700,95 @@ class RequestLedger:
             result['available'] = False
             result['error'] = type(exc).__name__
         return result
+
+    def probe_storage(self, timeout_ms=None):
+        """Lightweight periodic write probe for degradation detection.
+
+        Uses a short busy timeout (default 250 ms) so it never holds/waits on
+        the writer lock like a request; two consecutive failures mark storage
+        degraded and admission fails closed quickly with retryable 503 until a
+        later probe succeeds. This is deliberately separate from request
+        transactions and does not write request content.
+        """
+        if timeout_ms is None:
+            timeout_ms = int(os.environ.get('THALAMUS_STORAGE_PROBE_TIMEOUT_MS', '250'))
+        timeout_ms = max(1, int(timeout_ms))
+        now = self.clock()
+        started = time.monotonic()
+        ok = True
+        error = detail = None
+        try:
+            if self._memory is not None:
+                conn = self._memory
+                with self._lock:
+                    conn.execute('BEGIN IMMEDIATE')
+                    conn.execute(
+                        'INSERT INTO ledger_probe(id,checked_at) VALUES (1,?) '
+                        'ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at',
+                        (now,))
+                    conn.commit()
+            else:
+                conn = sqlite3.connect(self.database, timeout=timeout_ms / 1000.0)
+                try:
+                    conn.execute(f'PRAGMA busy_timeout={timeout_ms}')
+                    conn.execute('BEGIN IMMEDIATE')
+                    conn.execute(
+                        'INSERT INTO ledger_probe(id,checked_at) VALUES (1,?) '
+                        'ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at',
+                        (now,))
+                    conn.commit()
+                finally:
+                    conn.close()
+        except sqlite3.Error as exc:
+            ok = False
+            error = type(exc).__name__
+            detail = str(exc)[:200]
+        latency_ms = round((time.monotonic() - started) * 1000.0, 3)
+        with self._health_lock:
+            state = self._storage_health
+            state['probe_ok'] = ok
+            state['last_probe_at'] = now
+            state['last_latency_ms'] = latency_ms
+            if ok:
+                state['last_success_at'] = now
+                state['consecutive_failures'] = 0
+                state['degraded'] = False
+                state['last_error'] = None
+                state['last_error_detail'] = None
+            else:
+                state['consecutive_failures'] += 1
+                state['degraded'] = state['consecutive_failures'] >= 2
+                state['last_error'] = error
+                state['last_error_detail'] = detail
+            result = self.storage_health_locked(now)
+        result.update({'probe_ok': ok, 'latency_ms': latency_ms,
+                       'error': error, 'error_detail': detail})
+        return result
+
+    def storage_health_locked(self, now=None):
+        now = self.clock() if now is None else now
+        state = self._storage_health
+        age = (None if state['last_success_at'] is None
+               else round(max(0.0, now - state['last_success_at']), 3))
+        return {
+            'probe_ok': state['probe_ok'],
+            'last_probe_at': state['last_probe_at'],
+            'last_success_at': state['last_success_at'],
+            'last_success_age_seconds': age,
+            'last_latency_ms': state['last_latency_ms'],
+            'consecutive_failures': state['consecutive_failures'],
+            'degraded': state['degraded'],
+            'last_error': state['last_error'],
+            'last_error_detail': state['last_error_detail'],
+        }
+
+    def storage_health(self):
+        with self._health_lock:
+            return self.storage_health_locked()
+
+    def is_storage_degraded(self):
+        with self._health_lock:
+            return bool(self._storage_health['degraded'])
 
     def checkpoint(self, mode='PASSIVE'):
         """Bound WAL growth with a non-blocking SQLite checkpoint attempt."""

@@ -805,6 +805,7 @@ ERROR_MESSAGES = {
     'local_admission_deadline_exceeded': 'Thalamus admission timed out waiting for capacity. Retry later; no provider request was sent.',
     'session_reservation_conflict': 'Another turn in this conversation is still active. Wait for it to finish and retry; no provider request was sent.',
     'local_service_draining': 'Thalamus gateway is restarting/draining. Retry shortly; no provider request was sent.',
+    'local_storage_unavailable': 'Thalamus ledger storage is degraded/unavailable. Retry shortly; no provider request was sent.',
     'client_cancelled': 'Client disconnected before admission; no provider request was sent.',
     'provider_rate_limited': 'Provider rate limit reached. Wait for Retry-After or retry later with the same request.',
     'provider_quota_exhausted': 'Provider quota or balance is exhausted. Contact the operator; do not retry immediately.',
@@ -2552,6 +2553,17 @@ class RequestLedger:
         self.busy_timeout_ms = busy_timeout_ms
         self._deferred_exceptions = []
         self._deferred_lock = threading.Lock()
+        self._health_lock = threading.Lock()
+        self._storage_health = {
+            'probe_ok': None,
+            'last_probe_at': None,
+            'last_success_at': None,
+            'last_latency_ms': None,
+            'consecutive_failures': 0,
+            'degraded': False,
+            'last_error': None,
+            'last_error_detail': None,
+        }
         self.lease_seconds = float(lease_seconds)
         requested_retention = float(response_retention_seconds)
         if requested_retention > MAX_RESPONSE_RETENTION_SECONDS:
@@ -3724,6 +3736,95 @@ class RequestLedger:
             result['error'] = type(exc).__name__
         return result
 
+    def probe_storage(self, timeout_ms=None):
+        """Lightweight periodic write probe for degradation detection.
+
+        Uses a short busy timeout (default 250 ms) so it never holds/waits on
+        the writer lock like a request; two consecutive failures mark storage
+        degraded and admission fails closed quickly with retryable 503 until a
+        later probe succeeds. This is deliberately separate from request
+        transactions and does not write request content.
+        """
+        if timeout_ms is None:
+            timeout_ms = int(os.environ.get('THALAMUS_STORAGE_PROBE_TIMEOUT_MS', '250'))
+        timeout_ms = max(1, int(timeout_ms))
+        now = self.clock()
+        started = time.monotonic()
+        ok = True
+        error = detail = None
+        try:
+            if self._memory is not None:
+                conn = self._memory
+                with self._lock:
+                    conn.execute('BEGIN IMMEDIATE')
+                    conn.execute(
+                        'INSERT INTO ledger_probe(id,checked_at) VALUES (1,?) '
+                        'ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at',
+                        (now,))
+                    conn.commit()
+            else:
+                conn = sqlite3.connect(self.database, timeout=timeout_ms / 1000.0)
+                try:
+                    conn.execute(f'PRAGMA busy_timeout={timeout_ms}')
+                    conn.execute('BEGIN IMMEDIATE')
+                    conn.execute(
+                        'INSERT INTO ledger_probe(id,checked_at) VALUES (1,?) '
+                        'ON CONFLICT(id) DO UPDATE SET checked_at=excluded.checked_at',
+                        (now,))
+                    conn.commit()
+                finally:
+                    conn.close()
+        except sqlite3.Error as exc:
+            ok = False
+            error = type(exc).__name__
+            detail = str(exc)[:200]
+        latency_ms = round((time.monotonic() - started) * 1000.0, 3)
+        with self._health_lock:
+            state = self._storage_health
+            state['probe_ok'] = ok
+            state['last_probe_at'] = now
+            state['last_latency_ms'] = latency_ms
+            if ok:
+                state['last_success_at'] = now
+                state['consecutive_failures'] = 0
+                state['degraded'] = False
+                state['last_error'] = None
+                state['last_error_detail'] = None
+            else:
+                state['consecutive_failures'] += 1
+                state['degraded'] = state['consecutive_failures'] >= 2
+                state['last_error'] = error
+                state['last_error_detail'] = detail
+            result = self.storage_health_locked(now)
+        result.update({'probe_ok': ok, 'latency_ms': latency_ms,
+                       'error': error, 'error_detail': detail})
+        return result
+
+    def storage_health_locked(self, now=None):
+        now = self.clock() if now is None else now
+        state = self._storage_health
+        age = (None if state['last_success_at'] is None
+               else round(max(0.0, now - state['last_success_at']), 3))
+        return {
+            'probe_ok': state['probe_ok'],
+            'last_probe_at': state['last_probe_at'],
+            'last_success_at': state['last_success_at'],
+            'last_success_age_seconds': age,
+            'last_latency_ms': state['last_latency_ms'],
+            'consecutive_failures': state['consecutive_failures'],
+            'degraded': state['degraded'],
+            'last_error': state['last_error'],
+            'last_error_detail': state['last_error_detail'],
+        }
+
+    def storage_health(self):
+        with self._health_lock:
+            return self.storage_health_locked()
+
+    def is_storage_degraded(self):
+        with self._health_lock:
+            return bool(self._storage_health['degraded'])
+
     def checkpoint(self, mode='PASSIVE'):
         """Bound WAL growth with a non-blocking SQLite checkpoint attempt."""
         if self.database is None:
@@ -4788,7 +4889,8 @@ class GracefulDrain:
 
 
 def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
-                maintenance_interval=30.0):
+                maintenance_interval=30.0, storage_probe=None,
+                storage_probe_interval=10.0):
     def stop(signum, frame):
         drain.begin()
 
@@ -4801,6 +4903,26 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
                 maintenance()
             except Exception as exc:
                 log_event("desktop_maintenance_failed",
+                          error=type(exc).__name__, detail=str(exc)[:200])
+
+    probe_stop = threading.Event()
+
+    def storage_probe_loop():
+        interval = max(0.5, float(storage_probe_interval))
+        previous = None
+        while not probe_stop.wait(interval):
+            try:
+                result = storage_probe()
+                degraded = bool(result.get("degraded"))
+                if previous is not None and degraded != previous:
+                    log_event("storage_probe_state", degraded=degraded,
+                              probe_ok=result.get("probe_ok"),
+                              consecutive_failures=result.get("consecutive_failures"),
+                              latency_ms=result.get("latency_ms"),
+                              error=result.get("error"), detail=result.get("error_detail"))
+                previous = degraded
+            except Exception as exc:
+                log_event("desktop_storage_probe_failed",
                           error=type(exc).__name__, detail=str(exc)[:200])
 
     signal.signal(signal.SIGTERM, stop)
@@ -4816,9 +4938,17 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
             log_event("desktop_maintenance_failed", error=type(exc).__name__,
                       detail=str(exc)[:200])
         threading.Thread(target=maintenance_loop, daemon=True).start()
+    if storage_probe is not None:
+        try:
+            storage_probe()
+        except Exception as exc:
+            log_event("desktop_storage_probe_failed",
+                      error=type(exc).__name__, detail=str(exc)[:200])
+        threading.Thread(target=storage_probe_loop, daemon=True).start()
     while drain.ready():
         time.sleep(0.1)
     maintenance_stop.set()
+    probe_stop.set()
     snapshot = drain.snapshot()
     log_event("desktop_drain_started", active=snapshot.get("active"),
               queued=snapshot.get("queued"), timeout_seconds=timeout)
@@ -4897,6 +5027,8 @@ IDEMPOTENCY_WAIT_SECONDS = max(0.0, float(os.environ.get(
     "THALAMUS_IDEMPOTENCY_WAIT_SECONDS", "30")))
 MAINTENANCE_INTERVAL_SECONDS = max(1.0, float(os.environ.get(
     "THALAMUS_MAINTENANCE_INTERVAL_SECONDS", "30")))
+STORAGE_PROBE_INTERVAL_SECONDS = max(0.5, float(os.environ.get(
+    "THALAMUS_STORAGE_PROBE_INTERVAL_SECONDS", "10")))
 
 
 def periodic_maintenance():
@@ -4933,11 +5065,17 @@ def readiness_state():
         payload["reason"] = "draining"
         return False, payload
     try:
-        IDEMPOTENCY.health()
+        probe = IDEMPOTENCY.probe_storage()
     except Exception as exc:
         payload["storage"] = "unavailable"
         payload["reason"] = "storage_unavailable"
         payload["storage_error"] = type(exc).__name__
+        return False, payload
+    payload["storage_health"] = IDEMPOTENCY.storage_health()
+    if not probe.get("probe_ok"):
+        payload["storage"] = "degraded" if payload["storage_health"].get("degraded") else "unavailable"
+        payload["reason"] = "storage_unavailable"
+        payload["storage_error"] = probe.get("error") or "probe_failed"
         return False, payload
     try:
         summary = IDEMPOTENCY.snapshot()
@@ -5004,6 +5142,24 @@ def prometheus_metrics_text():
             [("", 0 if DRAIN.ready() else 1)])
     _sample("thalamus_storage_up", "Ledger storage read succeeded.", "gauge",
             [("", storage_up)])
+    health = IDEMPOTENCY.storage_health()
+    probe_ok = health.get("probe_ok")
+    probe_value = 0 if health.get("degraded") else (1 if probe_ok is None else (1 if probe_ok else 0))
+    _sample("thalamus_storage_probe_ok",
+            "Lightweight ledger write probe succeeded (1) or failed (0).", "gauge",
+            [("", probe_value)])
+    _sample("thalamus_storage_degraded",
+            "Ledger storage marked degraded after consecutive probe failures.", "gauge",
+            [("", 1 if health.get("degraded") else 0)])
+    _sample("thalamus_storage_probe_consecutive_failures",
+            "Consecutive lightweight storage probe failures.", "gauge",
+            [("", int(health.get("consecutive_failures", 0) or 0))])
+    _sample("thalamus_storage_probe_latency_ms",
+            "Last lightweight storage probe latency in milliseconds.", "gauge",
+            [("", float(health.get("last_latency_ms", 0.0) or 0.0))])
+    _sample("thalamus_storage_probe_last_success_age_seconds",
+            "Age in seconds since last successful storage probe (0 if never/unknown).",
+            "gauge", [("", float(health.get("last_success_age_seconds") or 0.0))])
     _sample("thalamus_request_states", "Current ledger request rows by state.",
             "gauge", [('state="' + _label(k) + '"', int(v))
                       for k, v in sorted(summary.get("requests", {}).items())])
@@ -5429,6 +5585,10 @@ def _idempotency_failure_result(admission, correlation_id):
 def mediate_impl(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
                  cancel_check=None, idempotency=None):
     correlation_id = correlation_id or secrets.token_hex(16)
+    if IDEMPOTENCY.is_storage_degraded():
+        return local_error(503, "local_storage_unavailable", phase="admission",
+                           correlation_id=correlation_id, retryable=True,
+                           category="gateway")
     if idempotency is None:
         return _mediate_core(path, body, thread, correlation_id, tenant, user, cancel_check)
     fingerprint = idempotency.get("fingerprint") if isinstance(idempotency, dict) else None
@@ -5519,4 +5679,4 @@ if __name__ == "__main__":
     if len(token) != 64:
         raise SystemExit("Gateway client token unavailable.")
     front, back = listeners("0.0.0.0", token)
-    run_servers(front, back, DRAIN, float(os.environ.get("THALAMUS_DRAIN_SECONDS", "600")), summary=lambda: IDEMPOTENCY.snapshot(), maintenance=periodic_maintenance, maintenance_interval=MAINTENANCE_INTERVAL_SECONDS)
+    run_servers(front, back, DRAIN, float(os.environ.get("THALAMUS_DRAIN_SECONDS", "600")), summary=lambda: IDEMPOTENCY.snapshot(), maintenance=periodic_maintenance, maintenance_interval=MAINTENANCE_INTERVAL_SECONDS, storage_probe=lambda: IDEMPOTENCY.probe_storage(), storage_probe_interval=STORAGE_PROBE_INTERVAL_SECONDS)

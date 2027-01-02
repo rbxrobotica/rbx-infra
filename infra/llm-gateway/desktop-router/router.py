@@ -248,6 +248,7 @@ ERROR_MESSAGES = {
     'local_admission_deadline_exceeded': 'Thalamus admission timed out waiting for capacity. Retry later; no provider request was sent.',
     'session_reservation_conflict': 'Another turn in this conversation is still active. Wait for it to finish and retry; no provider request was sent.',
     'local_service_draining': 'Thalamus gateway is restarting/draining. Retry shortly; no provider request was sent.',
+    'local_storage_unavailable': 'Thalamus ledger storage is degraded/unavailable. Retry shortly; no provider request was sent.',
     'client_cancelled': 'Client disconnected before admission; no provider request was sent.',
     'provider_rate_limited': 'Provider rate limit reached. Wait for Retry-After or retry later with the same request.',
     'provider_quota_exhausted': 'Provider quota or balance is exhausted. Contact the operator; do not retry immediately.',

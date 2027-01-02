@@ -271,7 +271,13 @@ snapshot do ledger/circuitos):
 - replay: `thalamus_replay_served_total`, `_served_bytes_total`,
   `thalamus_replay_estimated_avoided_micros_total` (estimativa de custo
   monitorado evitado por replay, não é custo faturado; contador local do
-  processo, reinicia em restart).
+  processo, reinicia em restart);
+- sonda leve de storage/admissão: `thalamus_storage_probe_ok`,
+  `thalamus_storage_degraded`, `_probe_consecutive_failures`,
+  `_probe_latency_ms`, `_probe_last_success_age_seconds` (probe de escrita
+  250 ms/10 s; 2 falhas → degraded → admissão 503
+  `local_storage_unavailable` sem dispatch); alerta
+  `RBXThalamusDesktopStorageDegraded`.
 
 O `PrometheusRule` `rbx-thalamus-desktop-observability` (namespace
 `llm-gateway`) alerta para storage indisponível, ciphertext expirado não

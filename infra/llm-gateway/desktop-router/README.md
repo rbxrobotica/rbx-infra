@@ -240,6 +240,8 @@ bridge at startup:
 | `THALAMUS_MAINTENANCE_INTERVAL_SECONDS` | `30` | Background ledger maintenance cycle (expired ciphertext purge, lease recovery, stale coordination cleanup, passive WAL checkpoint after purge) |
 | `THALAMUS_MAINTENANCE_PURGE_LIMIT` | `16` | Maximum expired response rows purged per background maintenance cycle (each row its own small transaction; request paths no longer purge) |
 | `THALAMUS_SQLITE_BUSY_TIMEOUT_MS` | `15000` | SQLite busy timeout for ledger/coordination/circuit/affinity writers; bounded wait for transient lock contention under CPU/disk pressure |
+| `THALAMUS_STORAGE_PROBE_INTERVAL_SECONDS` | `10` | Background lightweight write-probe interval for storage degradation detection (separate daemon from maintenance) |
+| `THALAMUS_STORAGE_PROBE_TIMEOUT_MS` | `250` | Short busy timeout for the lightweight storage write probe; two consecutive failures mark storage degraded and fail closed admission |
 | `THALAMUS_RESPONSE_PREVIOUS_KEYS` | unset | Whitespace/comma-separated previous vault keys for rotation decryption; active `THALAMUS_RESPONSE_KEY` encrypts new responses |
 | `THALAMUS_AFFINITY_DB` | unset | Durable affinity/callback/circuit/lock state path |
 
@@ -486,7 +488,13 @@ cost and delivery/audit anomalies without prompts or credentials
   traffic (startup + every 30s), drains deferred finalizations, purges expired
   rows, recovers expired request leases, cleans stale coordination rows and
   performs a non-blocking passive WAL checkpoint after purges. `/readyz`
-  reports `expired_responses` count/ciphertext bytes for monitoring. Key
+  reports `expired_responses` count/ciphertext bytes and `storage_health`
+  for monitoring. A separate lightweight probe thread (every 10s, 250 ms
+  timeout) writes only `ledger_probe`; two consecutive failures mark
+  `thalamus_storage_degraded=1` and admission returns 503
+  `local_storage_unavailable` (`dispatch_occurred=false`, retryable) without
+  waiting on the writer lock; a later successful probe clears degradation.
+  Key
   rotation is supported by setting the new active `THALAMUS_RESPONSE_KEY`
   while listing previous keys in `THALAMUS_RESPONSE_PREVIOUS_KEYS`: old
   ciphertext decrypts during the retention window and new responses encrypt

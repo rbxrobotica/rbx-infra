@@ -464,6 +464,60 @@ class RequestLedgerTests(unittest.TestCase):
         self.assertEqual(result.get('state'), 'completed')
         self.assertEqual(ledger.lookup(first.request_id)['response_stored'], 1)
 
+    def test_abrupt_replica_loss_recovers_deferred_finalization_without_duplicate(self):
+        first = self.ledger(response_key='ab' * 32, replay_enabled=True,
+                            lease_seconds=1)
+        admission = self.admit(first, key='abrupt-deferred-0001')
+        first.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                              'attempt-abrupt-1', 'gpt-6-luna', body(), 'route-1')
+        with patch.object(first, '_transaction',
+                          side_effect=sqlite3.OperationalError('database is locked')):
+            with self.assertRaises(sqlite3.OperationalError):
+                first.finish_exception(admission.request_id, admission.owner,
+                                       ValueError('simulated'))
+        first.defer_finish_exception(admission.request_id, admission.owner,
+                                     ValueError('simulated'))
+        # Abrupt replica loss discards the in-memory deferred queue; another
+        # replica must still recover safely after lease expiry/ownership check.
+        self.assertEqual(len(first._deferred_exceptions), 1)
+        self.clock.advance(2)
+        second = self.ledger(response_key='ab' * 32, replay_enabled=True,
+                             lease_seconds=1)
+        maintenance = second.maintenance()
+        self.assertEqual(maintenance['deferred_finalized'], 0)
+        self.assertEqual(maintenance['recovered'], 1)
+        row = second.lookup(admission.request_id)
+        self.assertEqual(row['state'], 'not_executed')
+        self.assertEqual(row['attempts'][0]['state'], 'not_dispatched')
+        self.assertEqual(row['attempts'][0]['settlement_state'], 'released')
+        self.assertEqual(row['attempts'][0]['actual_micros'], 0)
+        self.assertEqual(second.snapshot()['exposure_micros'], 0)
+        # Old owner cannot revive or dispatch after fencing/ownership changed.
+        claimed = second.begin('rbx', 'mint', 'explicit:abrupt-deferred-0001',
+                               self.fp(), key_source='header')
+        self.assertEqual(claimed.outcome, 'new')
+        self.assertTrue(claimed.recovered)
+        self.assertNotEqual(claimed.owner, admission.owner)
+        with self.assertRaises(OSError):
+            second.mark_dispatch_started(admission.request_id, 'attempt-abrupt-1',
+                                         admission.owner)
+        with self.assertRaises(LedgerDenied):
+            second.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                                   'attempt-old', 'gpt-6-luna', body(), 'route-old')
+        second.reserve_attempt(claimed.request_id, claimed.owner, 'rbx',
+                               'attempt-new', 'gpt-6-luna', body(), 'route-new')
+        second.mark_dispatch_started(claimed.request_id, 'attempt-new', claimed.owner)
+        second.settle_attempt(claimed.request_id, 'attempt-new', claimed.owner, 200,
+                              {'monitored_cost_micros': 4}, provider_status=200)
+        second.finish_result(claimed.request_id, claimed.owner,
+                             RouteResult(200, 'application/json', b'{"id":"new"}'))
+        final = second.lookup(claimed.request_id)
+        self.assertEqual(final['state'], 'completed')
+        old_attempt = [a for a in final['attempts'] if a['attempt_id'] == 'attempt-abrupt-1'][0]
+        new_attempt = [a for a in final['attempts'] if a['attempt_id'] == 'attempt-new'][0]
+        self.assertEqual(old_attempt['dispatch_started'], 0)
+        self.assertEqual(new_attempt['dispatch_started'], 1)
+
     def test_deferred_finish_exception_retries_without_waiting_full_lease(self):
         ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
         admission = self.admit(ledger)
@@ -1111,6 +1165,43 @@ class RenderedP1Tests(unittest.TestCase):
                 self.assertGreaterEqual(
                     namespace['IDEMPOTENCY'].snapshot()['delivery_states'].get('delivered', 0), 1)
 
+    def test_rendered_storage_probe_degrades_and_fast_fails_admission(self):
+        namespace, server, calls, _ = self._gateway(
+            'mint', THALAMUS_STORAGE_PROBE_TIMEOUT_MS='80')
+        database = namespace['ROUTER'].database
+        holder = sqlite3.connect(database, timeout=0.1, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN IMMEDIATE')
+        first_probe = namespace['IDEMPOTENCY'].probe_storage(timeout_ms=60)
+        self.assertFalse(first_probe['probe_ok'])
+        self.assertFalse(first_probe['degraded'])
+        self.assertEqual(first_probe['consecutive_failures'], 1)
+        second_probe = namespace['IDEMPOTENCY'].probe_storage(timeout_ms=60)
+        self.assertFalse(second_probe['probe_ok'])
+        self.assertTrue(second_probe['degraded'])
+        headers = {'Idempotency-Key': 'probe-degraded-0001',
+                   'x-session-id': 'probe-session'}
+        status, _, raw = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'degraded'}, headers)
+        self.assertEqual(status, 503)
+        error = json.loads(raw)['error']
+        self.assertEqual(error['reason'], 'local_storage_unavailable')
+        self.assertFalse(error['dispatch_occurred'])
+        self.assertTrue(error['retryable'])
+        self.assertEqual(calls, [])
+        metrics = namespace['prometheus_metrics_text']()
+        self.assertIn('thalamus_storage_degraded 1', metrics)
+        self.assertIn('thalamus_storage_probe_consecutive_failures 2', metrics)
+        holder.execute('ROLLBACK')
+        recovered = namespace['IDEMPOTENCY'].probe_storage(timeout_ms=500)
+        self.assertTrue(recovered['probe_ok'])
+        self.assertFalse(recovered['degraded'])
+        self.assertEqual(recovered['consecutive_failures'], 0)
+        status, _, _ = self._post(
+            server, {'model': 'deepseek-flash', 'input': 'degraded'}, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(calls), 1)
+
     def test_rendered_sqlite_lock_fails_closed_without_dispatch_and_recovers(self):
         namespace, server, calls, _ = self._gateway(
             'mint', THALAMUS_SQLITE_BUSY_TIMEOUT_MS='150')
@@ -1245,6 +1336,8 @@ class RenderedP1Tests(unittest.TestCase):
                 self.assertIn('thalamus_monitored_cost_micros 0', text)
                 self.assertIn('thalamus_admission_active 0', text)
                 self.assertIn('thalamus_circuit_open', text)
+                self.assertIn('thalamus_storage_probe_ok', text)
+                self.assertIn('thalamus_storage_degraded', text)
                 self.assertNotIn('cd' * 32, text)
                 if profile == 'mint':
                     status, headers, raw = self._get(server, '/metrics')
