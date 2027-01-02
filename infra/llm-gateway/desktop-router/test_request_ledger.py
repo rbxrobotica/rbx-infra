@@ -69,11 +69,16 @@ class RequestIdentityTests(unittest.TestCase):
         self.assertEqual(first, retry)
         self.assertNotEqual(first['key'], next_turn['key'])
         self.assertNotEqual(first['fingerprint'], next_turn['fingerprint'])
-        with self.assertRaises(LedgerDenied) as caught:
-            identify_request({**headers, 'x-opencode-session-id': 'ses_opencode_2'},
-                             '/responses', body())
-        self.assertEqual(caught.exception.reason_code, 'invalid_request')
+        for conflicting in ({**headers, 'x-opencode-session-id': 'ses_opencode_2'},
+                             {**headers, 'x-session-id': 'ses_opencode_2'}):
+            with self.assertRaises(LedgerDenied) as caught:
+                identify_request(conflicting, '/responses', body())
+            self.assertEqual(caught.exception.reason_code, 'invalid_request')
         self.assertIsNone(identify_request({'x-other-session': 'x'}, '/responses', body()))
+        # Trace headers may rotate on retry; they are not part of the key.
+        retry = identify_request({**headers, 'traceparent': '00-' + '1' * 32 + '-' + '2' * 16 + '-01',
+                                  'b3': 'rotated'}, '/responses', body(text='a'))
+        self.assertEqual(first['key'], retry['key'])
 
     def test_codex_retry_is_stable_but_tool_calls_are_distinct(self):
         headers = codex_headers()
@@ -87,6 +92,13 @@ class RequestIdentityTests(unittest.TestCase):
         self.assertNotEqual(first['key'], tool_result['key'])
         self.assertNotEqual(first['key'], next_turn['key'])
         self.assertEqual(first['fingerprint'], retry['fingerprint'])
+        # Codex compaction changes the payload while keeping thread/turn
+        # headers; the compacted request is a distinct logical request, and an
+        # identical retry of that compacted request remains idempotent.
+        compacted = identify_request(headers, '/responses', body(text='compact summary'))
+        compacted_retry = identify_request(headers, '/responses', body(text='compact summary'))
+        self.assertNotEqual(first['key'], compacted['key'])
+        self.assertEqual(compacted['key'], compacted_retry['key'])
         self.assertIsNone(identify_request({}, '/responses', body()))
 
     def test_response_vault_authenticates_ciphertext_and_request_id(self):
@@ -160,6 +172,62 @@ class RequestLedgerTests(unittest.TestCase):
         self.assertEqual(expired.outcome, 'replay_unavailable')
         self.assertEqual(expired.state, 'completed_no_replay')
         self.assertEqual(ledger.lookup(first.request_id)['response_stored'], 0)
+
+    def test_delivery_state_is_separate_from_provider_completion_and_migrates(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        ledger.settle_attempt(admission.request_id, 'attempt-1', admission.owner, 200,
+                              {'monitored_cost_micros': 12}, provider_status=200)
+        ledger.finish_result(admission.request_id, admission.owner,
+                             RouteResult(200, 'application/json', b'{"id":"resp_delivery"}'))
+        row = ledger.lookup(admission.request_id)
+        self.assertEqual(row['state'], 'completed')
+        self.assertEqual(row['delivery_state'], 'not_delivered')
+        self.assertIsNone(row['delivered_at'])
+        self.assertEqual(ledger.snapshot()['delivery_states'].get('not_delivered'), 1)
+        ledger.record_delivery(admission.request_id, True)
+        row = ledger.lookup(admission.request_id)
+        self.assertEqual(row['delivery_state'], 'delivered')
+        self.assertIsNotNone(row['delivered_at'])
+        self.assertEqual(row['delivery_attempts'], 1)
+        # A failed replay attempt must not erase an earlier successful delivery.
+        ledger.record_delivery(admission.request_id, False, replayed=True)
+        row = ledger.lookup(admission.request_id)
+        self.assertEqual(row['delivery_state'], 'delivered')
+        self.assertEqual(row['delivery_attempts'], 2)
+        # Existing databases receive the delivery columns via ALTER TABLE.
+        with sqlite3.connect(self.db) as conn:
+            for column in ('delivery_attempts', 'delivery_state', 'delivered_at'):
+                conn.execute(f'ALTER TABLE request_ledger DROP COLUMN {column}')
+        migrated = self.ledger()
+        migrated_row = migrated.lookup(admission.request_id)
+        self.assertEqual(migrated_row['delivery_state'], 'unknown')
+        self.assertEqual(migrated_row['delivery_attempts'], 0)
+        self.assertIsNone(migrated_row['delivered_at'])
+        with self.assertRaises(ValueError):
+            self.ledger(response_key='ab' * 32, replay_enabled=True,
+                        response_retention_seconds=901)
+
+    def test_response_store_limit_fails_closed_without_redispatch(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
+                             response_store_limit_bytes=32)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'attempt-1',
+                               'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-1', admission.owner)
+        ledger.settle_attempt(admission.request_id, 'attempt-1', admission.owner, 200,
+                              {'monitored_cost_micros': 7}, provider_status=200)
+        state = ledger.finish_result(
+            admission.request_id, admission.owner,
+            RouteResult(200, 'application/json', b'{"id":"resp_too_large_for_store"}'))
+        self.assertEqual(state, 'completed_no_replay')
+        row = ledger.lookup(admission.request_id)
+        self.assertEqual(row['response_stored'], 0)
+        self.assertEqual(row['delivery_state'], 'not_delivered')
+        self.assertEqual(self.admit(ledger).outcome, 'replay_unavailable')
 
     def test_replay_requires_enabled_ledger_and_survives_process_restart(self):
         writer = self.ledger(response_key='ab' * 32, replay_enabled=True)
@@ -672,6 +740,131 @@ class RenderedP1Tests(unittest.TestCase):
                 snapshot = namespace['IDEMPOTENCY'].snapshot()
                 self.assertEqual(snapshot['requests'].get('not_executed'), 1)
                 self.assertEqual(snapshot['exposure_micros'], 0)
+
+    def test_rendered_disconnect_after_dispatch_replays_without_second_dispatch(self):
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                namespace, server, calls, state = self._gateway(profile)
+                original_forward = namespace['forward']
+                dispatched = threading.Event()
+                release = threading.Event()
+
+                def blocking(path, request_body):
+                    dispatched.set()
+                    release.wait(3)
+                    return original_forward(path, request_body)
+
+                namespace['forward'] = blocking
+                payload = {'model': 'deepseek-flash', 'input': 'disconnect after dispatch'}
+                headers = {'Idempotency-Key': 'disconnect-request-0001',
+                           'x-session-id': 'disconnect-session'}
+                values = {'Authorization': 'Bearer test', 'Content-Type': 'application/json',
+                          **headers}
+                connection = http.client.HTTPConnection(
+                    '127.0.0.1', server.server_port, timeout=10)
+                connection.request('POST', '/responses', json.dumps(payload), values)
+                self.assertTrue(dispatched.wait(2))
+                connection.close()
+                release.set()
+                deadline = time.time() + 3
+                while time.time() < deadline:
+                    if namespace['IDEMPOTENCY'].snapshot()['requests'].get('completed') == 1:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(len(calls), 1)
+                # The provider completed once and stored the encrypted result;
+                # the client reconnect gets the identical replay with no new
+                # provider or classifier dispatch.
+                status, response_headers, body = self._post(server, payload, headers)
+                self.assertEqual(status, 200)
+                self.assertEqual(response_headers.get('x-idempotency-replayed'), 'true')
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(body)
+                deadline = time.time() + 2
+                while time.time() < deadline:
+                    if (namespace['IDEMPOTENCY'].snapshot()['delivery_states']
+                            .get('delivered', 0) >= 1):
+                        break
+                    time.sleep(0.01)
+                self.assertGreaterEqual(
+                    namespace['IDEMPOTENCY'].snapshot()['delivery_states'].get('delivered', 0), 1)
+
+    def test_rendered_replay_survives_gateway_restart_and_expires_without_dispatch(self):
+        first_ns, first_server, first_calls, _ = self._gateway(
+            'mint', THALAMUS_RESPONSE_RETENTION_SECONDS='1')
+        database = first_ns['ROUTER'].database
+        payload = {'model': 'deepseek-flash', 'input': 'restart replay'}
+        headers = {'Idempotency-Key': 'restart-request-0001',
+                   'x-session-id': 'restart-session'}
+        status, _, first_body = self._post(first_server, payload, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(len(first_calls), 1)
+        second_ns, second_server, second_calls, _ = self._gateway(
+            'mint', THALAMUS_AFFINITY_DB=database,
+            THALAMUS_RESPONSE_RETENTION_SECONDS='1')
+        status, response_headers, replay_body = self._post(second_server, payload, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers.get('x-idempotency-replayed'), 'true')
+        self.assertEqual(replay_body, first_body)
+        self.assertEqual(second_calls, [])
+        time.sleep(1.1)
+        status, _, raw = self._post(second_server, payload, headers)
+        self.assertEqual(status, 409)
+        error = json.loads(raw)['error']
+        self.assertEqual(error['reason'], 'idempotency_response_unavailable')
+        self.assertFalse(error['dispatch_occurred'])
+        self.assertEqual(second_calls, [])
+
+    def test_rendered_caue_multi_tenant_concurrent_identity_isolation(self):
+        import base64
+        namespace, server, calls, _ = self._gateway('caue')
+        original_forward = namespace['forward']
+        barrier = threading.Barrier(2)
+
+        def concurrent_forward(path, body):
+            barrier.wait(2)
+            return original_forward(path, body)
+
+        namespace['forward'] = concurrent_forward
+
+        def token(subject, tenant):
+            claims = {'sub': subject, 'urn:zitadel:iam:org:id': tenant}
+            payload = base64.urlsafe_b64encode(
+                json.dumps(claims, separators=(',', ':')).encode()).decode().rstrip('=')
+            return 'header.' + payload + '.signature'
+
+        payload = {'model': 'deepseek-flash', 'input': 'tenant isolation'}
+        base_headers = {'Idempotency-Key': 'tenant-shared-key-0001',
+                        'x-session-id': 'shared-session'}
+        results = {}
+
+        def worker(name, subject, tenant):
+            results[name] = self._post(
+                server, payload,
+                {**base_headers, 'Authorization': 'Bearer ' + token(subject, tenant)})
+
+        threads = [
+            threading.Thread(target=worker, args=('a', 'user-a', 'tenant-a')),
+            threading.Thread(target=worker, args=('b', 'user-b', 'tenant-b')),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(5)
+        self.assertEqual(set(results), {'a', 'b'})
+        ids = {}
+        for name, tenant, subject in (('a', 'tenant-a', 'user-a'), ('b', 'tenant-b', 'user-b')):
+            status, headers, _ = results[name]
+            self.assertEqual(status, 200)
+            request_id = headers.get('x-idempotency-request-id')
+            self.assertTrue(request_id)
+            ids[name] = request_id
+            row = namespace['IDEMPOTENCY'].lookup(request_id)
+            self.assertEqual(row['tenant'], tenant)
+            self.assertEqual(row['state'], 'completed')
+        self.assertNotEqual(ids['a'], ids['b'])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(namespace['IDEMPOTENCY'].snapshot()['requests'].get('completed'), 2)
 
     def test_rendered_denial_and_rejection_release_or_block_without_dispatch(self):
         namespace, server, calls, state = self._gateway('mint')

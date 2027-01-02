@@ -418,9 +418,15 @@ different tenants or profiles never collide.
   `x-codex-turn-metadata` installation/thread/turn/request_kind fields, path
   and payload fingerprint. Codex 0.177.1 reuses `thread_id` and `turn_id`
   across tool-loop calls, so the payload fingerprint distinguishes those calls
-  while identical transport retries collapse to the same key. Requests with
-  neither an explicit key nor valid Codex metadata remain ephemeral and do not
-  create ledger rows.
+  while identical transport retries collapse to the same key. OpenCode 2.6.7
+  derives `opencode-<sha256>` from its session aliases
+  (`x-opencode-session-id`, `x-opencode-session`, `x-session-id`,
+  `x-session-affinity`); when OpenCode headers are present the aliases must
+  agree, while rotating `traceparent`/`b3` headers are excluded. A compaction
+  or new tool-loop payload under the same thread/session headers is a distinct
+  logical request, whereas a byte-identical retry of that payload reuses its
+  key. Requests with neither an explicit key nor valid Codex/OpenCode metadata
+  remain ephemeral and do not create ledger rows.
 * **Exactly-once admission.** Before admission waiting or provider dispatch,
   `begin` atomically inserts the key as `active` or returns `in_progress`,
   `replay`, or a terminal outcome. A reused key with a different payload
@@ -445,13 +451,29 @@ different tenants or profiles never collide.
   nonce, 128-bit tag, associated data bound to the ledger request ID; the
   OpenSSL `libcrypto` already shipped with Python's ssl runtime is required,
   and replay fails closed if unavailable — no bespoke cipher fallback) and
-  retained for `THALAMUS_RESPONSE_RETENTION_SECONDS` (default 900). Expired or corrupted
-  ciphertext is purged, never delivered, and the request becomes
-  `completed_no_replay`; reuse returns 409 `idempotency_response_unavailable`
-  rather than dispatching again. Replayed responses avoid admission and
-  provider dispatch and include `X-Idempotency-Request-Id` and
-  `X-Idempotency-Replayed: true`; fresh ledgers include the request ID with
-  `X-Idempotency-Replayed: false`.
+  retained for `THALAMUS_RESPONSE_RETENTION_SECONDS` (default 900; values above
+  the approved 900-second initial ceiling are rejected at startup). Total
+  stored ciphertext is bounded by `THALAMUS_RESPONSE_STORE_LIMIT_BYTES`
+  (default 134217728 / 128 MiB), and a single response by 12 MiB; a response
+  that does not fit becomes `completed_no_replay` with a
+  `response_replay_skipped` audit event instead of evicting another or
+  filling the PVC. Expired or corrupted ciphertext is purged, never delivered,
+  and the request becomes `completed_no_replay`; reuse returns 409
+  `idempotency_response_unavailable` rather than dispatching again. Replayed
+  responses avoid admission and provider dispatch and include
+  `X-Idempotency-Request-Id` and `X-Idempotency-Replayed: true`; fresh ledgers
+  include the request ID with `X-Idempotency-Replayed: false`.
+* **Delivery evidence separate from completion.** `finish_result` records
+  `delivery_state=not_delivered` for a completed 200 response (or
+  `not_applicable` for non-completed outcomes). Only after the HTTP response
+  write succeeds does the ingress call `record_delivery`, setting
+  `delivered_at`, `delivery_state=delivered` and incrementing
+  `delivery_attempts`; a broken client connection records `interrupted`
+  without erasing an earlier successful delivery. This distinguishes provider
+  completion from client delivery in the ledger, `/readyz` (`delivery_states`)
+  and the `response_delivery` audit event; an interrupted request remains
+  recoverable with zero new dispatch while its encrypted response is within
+  retention.
 * **Exposure caps distinct from budgets.** Optional
   `THALAMUS_EXPOSURE_CAP_MICROS` with `THALAMUS_EXPOSURE_CAP_PERIOD`
   (`day`, `month` default, or `total`) is enforced atomically inside the
@@ -477,8 +499,11 @@ different tenants or profiles never collide.
   and total unsettled/settled exposure for auditing without request content.
 
 Operational notes: replay remains disabled unless explicitly enabled with a
-mounted secret; the ledger key is never logged and responses never appear in
-audit events. Lease duration is `THALAMUS_REQUEST_LEASE_SECONDS` (default 600).
+mounted secret; production key provisioning and activation require operator
+approval per ADR-0031 (procedure and reconciliation commands in
+`docs/runbooks/THALAMUS-RESPONSE-RECOVERY.md`). The ledger key is never logged
+and responses never appear in audit events. Lease duration is
+`THALAMUS_REQUEST_LEASE_SECONDS` (default 600).
 Back up the affinity SQLite database before rollout/rollback. The ledger shares
 the existing single-node `local-path` RWO PVC, so cross-replica coordination is
 limited to processes on the same node until the P2 storage/HA work. Tests:
@@ -487,8 +512,8 @@ conflict, encrypted replay/expiry/corruption, replay across process restart,
 crash before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish,
 cancellation after policy authorization before provider dispatch, and rendered
-Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 68 tests
-(82 with `test_p2_failover.py`, 98 including rollout/GitOps suites).
+Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 73 tests
+(87 with `test_p2_failover.py`, 103 including rollout/GitOps suites).
 
 ## P2 — graceful termination and rollout patch
 

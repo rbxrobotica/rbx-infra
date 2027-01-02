@@ -1,0 +1,205 @@
+# Thalamus — recuperação de respostas e continuidade de inferências (P1)
+
+**Status:** implementação e validação concluídas offline/com gateway renderizado
+e clientes reais em ambiente local simulado. **Produção mantém
+`THALAMUS_RESPONSE_REPLAY` desligado e não possui chave dedicada provisionada**;
+a ativação em produção depende de aprovação operacional e provisionamento da
+chave conforme ADR-0031. Nenhuma inferência paga foi usada nesta validação.
+
+Referências: `rbx-governance/docs/adr/ADR-0031-ai-finops-and-inference-resilience.md`
+(seção “Desktop response delivery and recovery”, PR #115) e
+`infra/llm-gateway/desktop-router/README.md`.
+
+## 1. Incidente de referência
+
+Em 2027-01-01 18:36:35 BRT o Codex perdeu a conexão durante compactação; o
+DeepSeek concluiu a inferência às 18:36:43 com custo monitorado de
+US$ 0,003734 (3.734 micros), mas a resposta não foi entregue nem retida
+(`completed_no_replay`). O contrato implementado separa:
+
+- `completed_at`/estado do provedor (inferência concluída);
+- `delivered_at`/`delivery_state` (resposta efetivamente escrita ao cliente);
+- retry lógico pela identidade estável da requisição, sem novo dispatch.
+
+## 2. Contrato de identificação de requisições
+
+- **Idempotency-Key** explícita (8–200 caracteres) é autoritativa e ligada ao
+  fingerprint canônico de path + corpo JSON; payload diferente => HTTP 409
+  `idempotency_key_conflict`.
+- **Codex:** identidade derivada de `x-codex-turn-metadata`
+  (`installation_id`, `thread_id`, `turn_id`, `request_kind`) + path +
+  fingerprint do corpo. `x-codex-turn-metadata` tem precedência também para o
+  escopo de conversa (`thread_id`/`conversation_id`/`session_id`), até 8192
+  bytes. Retry idêntico reusa a chave; novo payload no mesmo thread/turn
+  (loop de ferramenta ou compactação) gera nova chave; retry idêntico do
+  payload compactado reusa a chave compactada.
+- **OpenCode 2.6.7:** identidade derivada dos aliases de sessão
+  (`x-opencode-session-id`, `x-opencode-session`, `x-session-id`,
+  `x-session-affinity`) + path + fingerprint. Os quatro aliases devem ser
+  iguais quando presentes; conflito => HTTP 400 `invalid_request`. Headers de
+  tracing rotativos (`traceparent`/`b3`) não entram na chave.
+- Requisições sem chave explícita nem metadados válidos permanecem ephemeral e
+  não criam linha de ledger.
+- **Contrato validado antes de qualquer retry automático:** clientes continuam
+  com retries automáticos desligados (`request_max_retries=0`,
+  `stream_max_retries=0`), e o gateway não redespacha automaticamente
+  requisições com desfecho desconhecido.
+
+## 3. Implementação P1
+
+- Replay criptografado AES-256-GCM (EVP/OpenSSL, nonce 96-bit, tag 128-bit,
+  AAD = `request_id` que inclui tenant/cliente/chave) com retenção padrão e
+  teto inicial de **900 s (15 min)**; retenção acima de 900 s é rejeitada no
+  startup. Limites: 12 MiB por resposta; limite total de ciphertext armazenado
+  `THALAMUS_RESPONSE_STORE_LIMIT_BYTES` (padrão 128 MiB); excesso vira
+  `completed_no_replay` com evento `response_replay_skipped` sem evictar outra
+  resposta.
+- Replay habilitado somente com `THALAMUS_RESPONSE_REPLAY=1` **e**
+  `THALAMUS_RESPONSE_KEY` (>= 16 bytes; 64 hex recomendado). Replay devolve
+  status/kinds/corpo idênticos, `X-Idempotency-Replayed: true` e
+  `dispatch_occurred: false`, sem admissão nem chamada a policy/classificador/
+  provedor.
+- Resposta concluída mas não entregue (cliente desconectou depois do dispatch)
+  fica armazenada antes da escrita HTTP; reconexão com a mesma identidade
+  recebe replay idêntico sem segundo dispatch. Resposta expirada/corrompida/
+  indisponível => 409 `idempotency_response_unavailable` sem redispatch.
+- Cancelamento: verificado antes da reserva, durante esperas, imediatamente
+  antes da policy de dispatch e novamente após a autorização da policy,
+  imediatamente antes do provedor. Cancelamento antes do provedor libera a
+  tentativa como `not_dispatched/not_executed`, não envenena o circuit breaker
+  e não reserva exposição financeira efetiva.
+- Entrega separada da conclusão: colunas `delivered_at`, `delivery_state`
+  (`not_delivered`/`delivered`/`interrupted`/`not_applicable`/`unknown`) e
+  `delivery_attempts`; `/readyz` expõe `delivery_states`; evento
+  `response_delivery` registra tentativa entregue/interrompida e replay, sem
+  conteúdo.
+- Migração aditiva automática (`ALTER TABLE`) para bancos existentes.
+- Reconciliação de `outcome_unknown`/`not_executed`/`rejected` via
+  `RequestLedger.reconcile` (ver seção 6).
+
+## 4. Evidência de validação (2027-01-02, sem gasto)
+
+### Suíte automatizada
+
+`cd infra/llm-gateway/desktop-router && python3 -B -m unittest test_router
+test_request_ledger test_p2_failover test_gitops_render_sync
+test_gitops_policy_probes test_rollout_check` — **103 testes OK**.
+
+Novos testes relevantes:
+
+- identidade OpenCode com aliases consistentes/conflitantes e headers de
+  tracing rotativos;
+- identidade Codex com payload compactado distinto e retry idempotente;
+- `test_delivery_state_is_separate_from_provider_completion_and_migrates`;
+- `test_response_store_limit_fails_closed_without_redispatch`;
+- `test_rendered_disconnect_after_dispatch_replays_without_second_dispatch`
+  (Mint e Cauê, socket fechado após dispatch, replay 200 idêntico, 1 dispatch);
+- `test_rendered_replay_survives_gateway_restart_and_expires_without_dispatch`
+  (replay após reinício de gateway; expiração retorna 409 sem dispatch);
+- `test_rendered_caue_multi_tenant_concurrent_identity_isolation` (dois
+  tenants/usuários concorrentes com mesma Idempotency-Key e mesma sessão:
+  ambos 200, request IDs distintos, ledger isolado por tenant);
+- `test_rendered_cancel_after_policy_authorization_never_dispatches`;
+- `test_cross_replica_immediate_busy_does_not_self_deadlock_waiter`;
+- `test_heartbeat_does_not_renew_untracked_orphan_leases`.
+
+### Clientes reais em gateway renderizado local (provedor/policy simulados)
+
+- **Codex CLI 0.177.1** (`/home/psyctl/.local/bin/codex`, `CODEX_HOME`
+  isolado, modelo `deepseek-flash`, gateway Mint renderizado em
+  `127.0.0.1:18080/18081`, provedor SSE local): sessões independentes,
+  `codex exec fork` (filho real de thread), duas sessões Codex + duas sessões
+  **OpenCode CLI 2.6.7** (`/usr/share/opencode/opencode-cli --standalone run`)
+  simultâneas: 4/4 clientes rc=0, 14 dispatches/14 entregas no ledger, 0
+  rejeições, 0 duplicatas.
+- Com replay habilitado (`THALAMUS_RESPONSE_REPLAY=1`,
+  chave local de teste, retenção 900 s): um pedido Codex e um pedido OpenCode
+  produziram 2/2 `completed` e `delivery_states.delivered=2`. Reenvio
+  byte-idêntico dos corpos/headers capturados de ambos os clientes retornou
+  HTTP 200 `X-Idempotency-Replayed: true`, SSE idêntico e
+  `provider_dispatch_recorded` permaneceu **2** (zero dispatch novo);
+  `response_delivery` registrou `replayed: true`.
+- Compactação: contrato exercitado com payload compactado distinto sob os
+  mesmos headers de thread/sessão (nova chave, novo dispatch) e retry
+  idêntico do payload compactado (mesma chave/replay); comportamento é o
+  mesmo para Codex e OpenCode.
+
+### Produção (sem inferência paga)
+
+- Rollout P0 do PR #510 validado: Mint 2/2 e Cauê 1/1 Ready, endpoints ativos,
+  ArgoCD `llm-gateway` e `thalamus` `Synced/Healthy` na revisão `1bf828e`.
+- Sondas de rejeição local pré-dispatch (`unknown_continuation`, HTTP 403,
+  `dispatch_occurred=false`, sem custo) com header externo `session-id`
+  compartilhado e metadados Codex distintos confirmaram escopos separados:
+  thread pai `scope_hash=acb6df5d...`, thread filha `scope_hash=64d60e5b...`;
+  mesmo thread em outro turno repetiu `acb6df5d...`. O log
+  `conversation_scope` novo está ativo sem registrar ID de thread nem
+  conteúdo.
+
+## 5. Ativação em produção (requer aprovação operacional — PENDENTE)
+
+A chave e a retenção em produção não foram provisionadas nesta rodada por
+exigência explícita do ADR-0031. Procedimento após aprovação:
+
+1. Gerar a chave dedicada no `pass` sem imprimir o valor:
+   `python3 -c 'import secrets; print(secrets.token_hex(32))' | pass insert -m rbx/thalamus/response-vault-key`
+   (custódia/backup aprovados; não reutilizar outras chaves).
+2. Criar o Secret Kubernetes (sem gravar valor em arquivo/Git):
+   `kubectl -n llm-gateway create secret generic thalamus-response-vault --from-literal=key="$(pass show rbx/thalamus/response-vault-key | tr -d '\n')"`
+   com anotação de rotação/custódia. Não expor o valor em logs.
+3. Atualizar os Deployments `mint-deepseek` e `thalamus-caue` (via PR GitOps)
+   para montar `THALAMUS_RESPONSE_KEY` por `secretKeyRef` (`thalamus-response-vault/key`),
+   `THALAMUS_RESPONSE_REPLAY=1`,
+   `THALAMUS_RESPONSE_RETENTION_SECONDS=900` e opcionalmente
+   `THALAMUS_RESPONSE_STORE_LIMIT_BYTES=134217728`. Fazer backup do SQLite e
+   um gateway por vez; validar `/readyz` (`storage: ok`, `delivery_states`),
+   um pedido sintético real Codex/OpenCode, e replay idêntico sem novo
+   dispatch.
+4. Rollback: remover as variáveis/secret e reiniciar; respostas já
+   armazenadas expiram por retenção e chave ausente/errada nunca gera novo
+   dispatch (vira `completed_no_replay`/replay indisponível).
+
+## 6. Diagnóstico e reconciliação de desfecho desconhecido
+
+Leitura (sem mutação; substituir o pod/profile conforme necessário):
+
+```bash
+kubectl -n llm-gateway exec -i deploy/mint-deepseek -c bridge -- python3 - <<'PY'
+import json, runpy
+ns = runpy.run_path('/opt/mint/gateway.py', run_name='ledger_admin')
+ledger = ns['IDEMPOTENCY']
+print(json.dumps(ledger.snapshot(), sort_keys=True))
+# print(json.dumps(ledger.lookup('<request_id>'), indent=2, sort_keys=True))
+PY
+```
+
+Reconciliação (somente após revisar a evidência do provedor/fatura; nunca usar
+`not_executed` se houver tentativa liquidada faturável — o método recusa):
+
+```bash
+kubectl -n llm-gateway exec -i deploy/mint-deepseek -c bridge -- python3 - <<'PY'
+import json, runpy
+ns = runpy.run_path('/opt/mint/gateway.py', run_name='ledger_admin')
+ledger = ns['IDEMPOTENCY']
+# decisões: not_executed | unavailable | billed (exige billed_micros)
+print(ledger.reconcile('<request_id>', 'unavailable',
+                       reason='operator reviewed provider evidence'))
+PY
+```
+
+Para Cauê use `/app/gateway.py` e `deploy/thalamus-caue -c gateway`.
+Estados `outcome_unknown`/`reconciled_unavailable` mantêm a exposição
+conservadora reservada; `not_executed` só libera sem tentativa faturável.
+
+## 7. Lacunas residuais
+
+- Ativação em produção do replay permanece pendente de aprovação de chave/
+  retenção; o código e o runbook estão prontos.
+- Isolamento de chave por tenant é lógico (request_id/AAD inclui tenant e
+  cliente; escopo de chave do ledger inclui tenant), não uma chave física
+  separada por tenant; rotação multi-chave e KMS dedicado ficam para evolução
+  futura.
+- Recuperação de requisição `active` após queda abrupta aguarda o lease de
+  600 s ou reconciliação; resposta concluída sobrevive a reinício via replay.
+- Retries automáticos de cliente continuam desligados até validação em
+  produção do contrato de identidade.

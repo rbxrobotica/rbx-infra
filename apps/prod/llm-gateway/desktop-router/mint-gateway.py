@@ -505,7 +505,22 @@ class Request(http.server.BaseHTTPRequestHandler):
             if getattr(result, "idempotency_request_id", None):
                 extra_headers["X-Idempotency-Request-Id"] = result.idempotency_request_id
                 extra_headers["X-Idempotency-Replayed"] = "true" if replay else "false"
-            self.reply(code, data, kind, extra_headers=extra_headers)
+            try:
+                self.reply(code, data, kind, extra_headers=extra_headers)
+            except (BrokenPipeError, ConnectionResetError):
+                if getattr(result, "idempotency_request_id", None):
+                    try:
+                        IDEMPOTENCY.record_delivery(result.idempotency_request_id, False,
+                                                    replayed=replay)
+                    except Exception:
+                        pass
+                raise
+            if getattr(result, "idempotency_request_id", None):
+                try:
+                    IDEMPOTENCY.record_delivery(result.idempotency_request_id, True,
+                                                replayed=replay)
+                except Exception:
+                    pass
             if not is_backend:
                 log_event("inference_response", correlation_id=self.correlation_id,
                           tenant=tenant, user=user, path=path, status=code,
@@ -2000,6 +2015,8 @@ ACTIVE_ATTEMPT_STATES = frozenset(('reserved', 'dispatched'))
 UNSETTLED_EXPOSURE_STATES = frozenset(('reserved', 'unknown'))
 DEFAULT_LEASE_SECONDS = 600.0
 DEFAULT_RESPONSE_RETENTION_SECONDS = 900.0
+MAX_RESPONSE_RETENTION_SECONDS = 900.0
+DEFAULT_RESPONSE_STORE_LIMIT_BYTES = 128 * 1024 * 1024
 PRICE_BOOK_VERSION = 'thalamus-conservative-2026-12-31-v2'
 TARIFFS = {
     # rates are micros per million tokens: input, cached_input, cache_write, output
@@ -2109,6 +2126,12 @@ def _opencode_key(headers, path, fingerprint):
             values.append(value)
     if not values:
         return None
+    # OpenCode 2.6.7 also aliases the same session in x-session-id; when an
+    # OpenCode identity header is present, a conflicting generic alias is a
+    # malformed request rather than a silent second session.
+    generic_session = _header(headers, 'x-session-id')
+    if generic_session is not None:
+        values.append(generic_session)
     if any(not isinstance(value, str)
            or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value)
            for value in values) or len(set(values)) != 1:
@@ -2443,11 +2466,19 @@ class RequestLedger:
 
     def __init__(self, database=None, *, response_key=None, replay_enabled=False,
                  response_retention_seconds=DEFAULT_RESPONSE_RETENTION_SECONDS,
+                 response_store_limit_bytes=DEFAULT_RESPONSE_STORE_LIMIT_BYTES,
                  lease_seconds=DEFAULT_LEASE_SECONDS, limits=None, clock=time.time):
         self.database = database or None
         self.clock = clock
         self.lease_seconds = float(lease_seconds)
-        self.retention_seconds = max(1.0, float(response_retention_seconds))
+        requested_retention = float(response_retention_seconds)
+        if requested_retention > MAX_RESPONSE_RETENTION_SECONDS:
+            raise ValueError(
+                'response retention exceeds the approved initial ceiling of 900 seconds')
+        self.retention_seconds = max(1.0, requested_retention)
+        if type(response_store_limit_bytes) is not int or response_store_limit_bytes < 0:
+            raise ValueError('response store limit must be a non-negative integer')
+        self.response_store_limit_bytes = response_store_limit_bytes
         self.replay_enabled = bool(replay_enabled)
         self.vault = ResponseVault(response_key) if response_key else None
         if self.replay_enabled and self.vault is None:
@@ -2487,10 +2518,23 @@ class RequestLedger:
                 response_expires REAL,
                 response_stored INTEGER NOT NULL DEFAULT 0,
                 dispatch_started INTEGER NOT NULL DEFAULT 0,
+                delivered_at REAL,
+                delivery_state TEXT NOT NULL DEFAULT 'unknown',
+                delivery_attempts INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL,
                 completed_at REAL
             )''')
+            columns = {row[1] for row in conn.execute(
+                'PRAGMA table_info(request_ledger)').fetchall()}
+            if 'delivered_at' not in columns:
+                conn.execute('ALTER TABLE request_ledger ADD COLUMN delivered_at REAL')
+            if 'delivery_state' not in columns:
+                conn.execute("ALTER TABLE request_ledger ADD COLUMN delivery_state "
+                             "TEXT NOT NULL DEFAULT 'unknown'")
+            if 'delivery_attempts' not in columns:
+                conn.execute('ALTER TABLE request_ledger ADD COLUMN '
+                             'delivery_attempts INTEGER NOT NULL DEFAULT 0')
             conn.execute('''CREATE TABLE IF NOT EXISTS request_attempts (
                 request_id TEXT NOT NULL,
                 attempt_id TEXT NOT NULL,
@@ -2706,6 +2750,7 @@ class RequestLedger:
                     'dispatch_started=0, final_status=NULL, final_reason=NULL, '
                     'final_provider_status=NULL, response_status=NULL, response_kind=NULL, '
                     'response_enc=NULL, response_expires=NULL, response_stored=0, '
+                    "delivered_at=NULL, delivery_state='unknown', delivery_attempts=0, "
                     'completed_at=NULL, updated_at=? WHERE request_id=?',
                     (owner, now + self.lease_seconds, now, request_id))
                 return RequestAdmission('new', request_id=request_id, owner=owner,
@@ -3053,13 +3098,21 @@ class RequestLedger:
                 state = 'completed_no_replay'
                 if (self.replay_enabled and self.vault is not None
                         and isinstance(data, (bytes, bytearray)) and len(data) <= MAX_RESPONSE_BYTES):
-                    try:
-                        response_enc = self.vault.encrypt(bytes(data), request_id)
-                        response_stored = 1
-                        response_expires = now + self.retention_seconds
-                        state = 'completed'
-                    except (ValueError, TypeError):
-                        state = 'completed_no_replay'
+                    self._purge_locked(conn, now)
+                    stored_bytes = conn.execute(
+                        'SELECT COALESCE(SUM(LENGTH(response_enc)),0) FROM request_ledger '
+                        'WHERE response_enc IS NOT NULL').fetchone()[0]
+                    if stored_bytes + len(data) + 32 > self.response_store_limit_bytes:
+                        _log('response_replay_skipped', request_id=request_id,
+                             reason='store_limit', response_bytes=len(data))
+                    else:
+                        try:
+                            response_enc = self.vault.encrypt(bytes(data), request_id)
+                            response_stored = 1
+                            response_expires = now + self.retention_seconds
+                            state = 'completed'
+                        except (ValueError, TypeError):
+                            state = 'completed_no_replay'
             elif status == 200:
                 # Never record a completed paid receipt without a dispatch marker.
                 state = 'outcome_unknown' if ambiguous else 'not_executed'
@@ -3077,19 +3130,55 @@ class RequestLedger:
                     state = 'outcome_unknown'
                 else:
                     state = 'rejected' if any_dispatched else 'not_executed'
+            delivery_state = ('not_delivered'
+                              if state in ('completed', 'completed_no_replay')
+                              else 'not_applicable')
             conn.execute(
                 'UPDATE request_ledger SET state=?, owner=NULL, lease_expires=NULL, '
                 'final_status=?, final_reason=?, final_provider_status=?, '
                 'response_status=?, response_kind=?, response_enc=?, response_expires=?, '
-                'response_stored=?, updated_at=?, completed_at=? WHERE request_id=?',
+                'response_stored=?, delivered_at=NULL, delivery_state=?, '
+                'delivery_attempts=0, updated_at=?, completed_at=? WHERE request_id=?',
                 (state, status, (reason or ('ok' if status == 200 else 'failed'))[:120],
                  provider_status if provider_status is not None else status,
                  status if response_stored else None, kind if response_stored else None,
-                 response_enc, response_expires, response_stored, now,
+                 response_enc, response_expires, response_stored, delivery_state, now,
                  now if state != 'not_executed' else None, request_id))
         _log('request_finished', request_id=request_id, state=state, status=status,
-             final_reason=reason, response_stored=bool(response_stored))
+             final_reason=reason, response_stored=bool(response_stored),
+             delivery_state=delivery_state)
         return state
+
+    def record_delivery(self, request_id, delivered, *, replayed=False, now=None):
+        """Separate provider completion from client response delivery.
+
+        Called by the ingress only after the HTTP response write succeeds or
+        fails on a broken client connection. It never changes provider
+        accounting or authorization state; it records whether the completed
+        result reached a client at least once and how many delivery attempts
+        occurred.
+        """
+        now = self.clock() if now is None else now
+        with self._transaction() as conn:
+            row = conn.execute(
+                'SELECT state,delivered_at FROM request_ledger WHERE request_id=?',
+                (request_id,)).fetchone()
+            if not row:
+                return None
+            state, delivered_at = row
+            if delivered:
+                delivered_at = delivered_at or now
+                delivery_state = 'delivered'
+            else:
+                delivery_state = ('delivered' if delivered_at is not None
+                                  else 'interrupted')
+            conn.execute(
+                'UPDATE request_ledger SET delivered_at=?, delivery_state=?, '
+                'delivery_attempts=delivery_attempts+1, updated_at=? WHERE request_id=?',
+                (delivered_at, delivery_state, now, request_id))
+        _log('response_delivery', request_id=request_id, delivered=bool(delivered),
+             replayed=bool(replayed), delivery_state=delivery_state)
+        return {'delivery_state': delivery_state, 'delivered_at': delivered_at}
 
     def reconcile(self, request_id, decision, *, billed_micros=None, reason=None, now=None):
         if decision not in ('not_executed', 'billed', 'unavailable'):
@@ -3175,6 +3264,7 @@ class RequestLedger:
             row = conn.execute(
                 'SELECT tenant,client,key_source,fingerprint,state,owner,lease_expires,'
                 'final_status,final_reason,response_stored,response_expires,dispatch_started,'
+                'delivered_at,delivery_state,delivery_attempts,'
                 'created_at,updated_at,completed_at FROM request_ledger WHERE request_id=?',
                 (request_id,)).fetchone()
             if not row:
@@ -3186,8 +3276,8 @@ class RequestLedger:
                 'ORDER BY reserved_at, attempt_id', (request_id,)).fetchall()
         keys = ('tenant', 'client', 'key_source', 'fingerprint', 'state', 'owner',
                 'lease_expires', 'final_status', 'final_reason', 'response_stored',
-                'response_expires', 'dispatch_started', 'created_at', 'updated_at',
-                'completed_at')
+                'response_expires', 'dispatch_started', 'delivered_at', 'delivery_state',
+                'delivery_attempts', 'created_at', 'updated_at', 'completed_at')
         value = dict(zip(keys, row))
         value['attempts'] = [dict(zip((
             'attempt_id', 'model', 'state', 'dispatch_started', 'settlement_state',
@@ -3202,6 +3292,10 @@ class RequestLedger:
             attempts = dict(conn.execute(
                 'SELECT settlement_state,COUNT(*) FROM request_attempts '
                 'GROUP BY settlement_state').fetchall())
+            delivery = dict(conn.execute(
+                "SELECT delivery_state,COUNT(*) FROM request_ledger "
+                "WHERE state IN ('completed','completed_no_replay') "
+                'GROUP BY delivery_state').fetchall())
             exposure = conn.execute(
                 'SELECT COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
                 'THEN COALESCE(actual_micros,0) '
@@ -3209,6 +3303,7 @@ class RequestLedger:
                 'THEN COALESCE(reserved_micros,0) ELSE 0 END),0) '
                 'FROM request_attempts').fetchone()[0]
         return {'requests': states, 'attempts': attempts,
+                'delivery_states': delivery,
                 'exposure_micros': int(exposure or 0)}
 
 """Shared, expiring coordination leases for desktop bridge replicas.
@@ -4148,6 +4243,8 @@ IDEMPOTENCY = RequestLedger(
     replay_enabled=os.environ.get("THALAMUS_RESPONSE_REPLAY", "0") == "1",
     response_retention_seconds=float(
         os.environ.get("THALAMUS_RESPONSE_RETENTION_SECONDS", "900")),
+    response_store_limit_bytes=int(
+        os.environ.get("THALAMUS_RESPONSE_STORE_LIMIT_BYTES", "134217728")),
     lease_seconds=float(os.environ.get("THALAMUS_REQUEST_LEASE_SECONDS", "600")),
     limits=_LEDGER_LIMITS or None,
 )
@@ -4193,6 +4290,7 @@ def readiness_state():
     payload["storage"] = "ok" if ROUTER.database else "ephemeral"
     payload["coordination"] = coordination
     payload["requests"] = summary.get("requests", {})
+    payload["delivery_states"] = summary.get("delivery_states", {})
     payload["exposure_micros"] = summary.get("exposure_micros", 0)
     payload["unresolved_requests"] = sum(
         int(summary.get("requests", {}).get(name, 0))
