@@ -47,6 +47,17 @@ spec:
               value: /tmp
             - name: THALAMUS_AFFINITY_DB
               value: /var/lib/thalamus-affinity/routes.sqlite
+            - name: THALAMUS_RESPONSE_REPLAY
+              value: "1"
+            - name: THALAMUS_RESPONSE_RETENTION_SECONDS
+              value: "900"
+            - name: THALAMUS_RESPONSE_STORE_LIMIT_BYTES
+              value: "134217728"
+            - name: THALAMUS_RESPONSE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: caue-response-vault
+                  key: key
           ports:
             - name: callback
               containerPort: 4000

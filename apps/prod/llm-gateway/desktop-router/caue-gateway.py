@@ -4409,6 +4409,12 @@ def readiness_state():
         int(summary.get("requests", {}).get(name, 0))
         for name in ("active", "outcome_unknown", "reconciled_unavailable"))
     payload["recovered_requests"] = RECOVERY_STATES
+    payload["response_replay"] = {
+        "enabled": bool(getattr(IDEMPOTENCY, "replay_enabled", False)),
+        "key_present": getattr(IDEMPOTENCY, "vault", None) is not None,
+        "retention_seconds": getattr(IDEMPOTENCY, "retention_seconds", None),
+        "store_limit_bytes": getattr(IDEMPOTENCY, "response_store_limit_bytes", None),
+    }
     payload["ready"] = True
     return True, payload
 
