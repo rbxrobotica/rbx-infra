@@ -1454,6 +1454,38 @@ class RequestLedger:
                                       'ciphertext_bytes': int(expired_row[1] or 0)},
                 'exposure_micros': int(exposure or 0)}
 
+    def storage_stats(self):
+        """Read-only SQLite storage diagnostics for /metrics and /readyz."""
+        if not self.database:
+            return {'available': False}
+        path = Path(self.database)
+        result = {'available': True,
+                  'database_bytes': path.stat().st_size if path.exists() else 0,
+                  'wal_bytes': (path.parent / (path.name + '-wal')).stat().st_size
+                  if (path.parent / (path.name + '-wal')).exists() else 0}
+        try:
+            conn = sqlite3.connect(self.database, timeout=5.0)
+            try:
+                conn.execute('PRAGMA busy_timeout=5000')
+                page_size = conn.execute('PRAGMA page_size').fetchone()[0]
+                page_count = conn.execute('PRAGMA page_count').fetchone()[0]
+                freelist_count = conn.execute('PRAGMA freelist_count').fetchone()[0]
+                auto_vacuum = conn.execute('PRAGMA auto_vacuum').fetchone()[0]
+                journal_mode = conn.execute('PRAGMA journal_mode').fetchone()[0]
+            finally:
+                conn.close()
+            result.update({
+                'page_size': int(page_size),
+                'page_count': int(page_count),
+                'freelist_count': int(freelist_count),
+                'auto_vacuum': int(auto_vacuum),
+                'journal_mode': str(journal_mode),
+            })
+        except sqlite3.Error as exc:
+            result['available'] = False
+            result['error'] = type(exc).__name__
+        return result
+
     def checkpoint(self, mode='PASSIVE'):
         """Bound WAL growth with a non-blocking SQLite checkpoint attempt."""
         if self.database is None:

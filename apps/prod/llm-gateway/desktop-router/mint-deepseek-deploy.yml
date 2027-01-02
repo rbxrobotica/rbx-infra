@@ -23,6 +23,10 @@ spec:
     metadata:
       labels:
         app: mint-deepseek
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "18192"
+        prometheus.io/path: /metrics
     spec:
       automountServiceAccountToken: false
       dnsPolicy: ClusterFirst

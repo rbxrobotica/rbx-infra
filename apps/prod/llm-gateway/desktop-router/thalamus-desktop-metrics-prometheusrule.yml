@@ -1,0 +1,90 @@
+# Prometheus alerts fed by the Thalamus desktop gateway /metrics endpoint.
+# Metrics are aggregate ledger/storage/coordination gauges (no prompt,
+# response, token or secret) scraped through the kubernetes-pods-annotations
+# job. Terminology follows ADR-0031 (exposure is not billed/monitored cost).
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: rbx-thalamus-desktop-observability
+  namespace: llm-gateway
+  labels:
+    release: kube-prometheus-stack
+    app.kubernetes.io/name: thalamus-desktop
+    app.kubernetes.io/part-of: llm-gateway
+spec:
+  groups:
+    - name: rbx.thalamus.desktop.storage
+      rules:
+        - alert: RBXThalamusDesktopStorageUnavailable
+          expr: |
+            thalamus_storage_up{kubernetes_namespace="llm-gateway"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus desktop ledger storage read failed"
+            description: "A Mint/Cauê gateway reports thalamus_storage_up=0. Check SQLite/PVC health, purge errors and restore/rollback runbook THALAMUS-LEDGER-STORAGE.md before dispatching traffic."
+        - alert: RBXThalamusDesktopExpiredResponses
+          expr: |
+            thalamus_expired_responses{kubernetes_namespace="llm-gateway"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-storage
+          annotations:
+            summary: "Thalamus desktop expired ciphertext is not being purged"
+            description: "Expired replay responses remain stored for 5m. Maintenance runs every 30s; check ledger_maintenance/response_purge_failed logs, WAL/I/O errors and retention configuration."
+        - alert: RBXThalamusDesktopDatabaseLarge
+          expr: |
+            thalamus_storage_database_bytes{kubernetes_namespace="llm-gateway"} > 838860800
+          for: 15m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-storage
+          annotations:
+            summary: "Thalamus desktop SQLite file above 800MiB"
+            description: "The ledger SQLite file is approaching the 1GiB PVC. Review freelist/stored ciphertext, response store limit and backup/restore or migration gates in THALAMUS-LEDGER-STORAGE.md."
+        - alert: RBXThalamusDesktopWALLarge
+          expr: |
+            thalamus_storage_wal_bytes{kubernetes_namespace="llm-gateway"} > 67108864
+          for: 10m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-storage
+          annotations:
+            summary: "Thalamus desktop SQLite WAL above 64MiB"
+            description: "WAL growth persists after maintenance checkpoint. Check long transactions, concurrent writers and disk I/O before it threatens the PVC."
+    - name: rbx.thalamus.desktop.replay
+      rules:
+        - alert: RBXThalamusDesktopReplayDisabled
+          expr: |
+            thalamus_response_replay_enabled{kubernetes_namespace="llm-gateway"} == 0
+            or thalamus_response_replay_key_present{kubernetes_namespace="llm-gateway"} == 0
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus desktop response replay/key unavailable"
+            description: "Replay is disabled or the vault key is missing in production. New responses become completed_no_replay and client retries cannot recover; inspect response-vault Secret and /readyz."
+        - alert: RBXThalamusDesktopUnknownOutcome
+          expr: |
+            thalamus_request_states{kubernetes_namespace="llm-gateway",state="outcome_unknown"} > 0
+          for: 15m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus desktop has unresolved outcome_unknown requests"
+            description: "Ledger rows remain outcome_unknown for 15m. Reconcile against provider/audit evidence using THALAMUS-RESPONSE-RECOVERY.md; never redispatched automatically."
+        - alert: RBXThalamusDesktopScrapeMissing
+          expr: |
+            (count(up{kubernetes_namespace="llm-gateway",kubernetes_pod_name=~"mint-deepseek-.*|thalamus-caue-.*"}) == 0)
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-observability
+          annotations:
+            summary: "Thalamus desktop metrics are not being scraped"
+            description: "No Prometheus target exists for Mint/Cauê pods in llm-gateway. Check pod prometheus.io annotations, scrape config and NetworkPolicy ingress from monitoring."

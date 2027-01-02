@@ -549,6 +549,9 @@ class Request(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self.correlation_id = request_correlation(self.headers)
+        if self.path.split("?")[0] == "/metrics" and bool(self.server.backend) == METRICS_BACKEND:
+            return self.reply(200, prometheus_metrics_text().encode(),
+                              "text/plain; version=0.0.4; charset=utf-8")
         if not self.server.backend and self.path.split("?")[0] == "/readyz":
             allowed, denied = readyz_authorized(self)
             if not allowed:
@@ -3551,6 +3554,38 @@ class RequestLedger:
                                       'ciphertext_bytes': int(expired_row[1] or 0)},
                 'exposure_micros': int(exposure or 0)}
 
+    def storage_stats(self):
+        """Read-only SQLite storage diagnostics for /metrics and /readyz."""
+        if not self.database:
+            return {'available': False}
+        path = Path(self.database)
+        result = {'available': True,
+                  'database_bytes': path.stat().st_size if path.exists() else 0,
+                  'wal_bytes': (path.parent / (path.name + '-wal')).stat().st_size
+                  if (path.parent / (path.name + '-wal')).exists() else 0}
+        try:
+            conn = sqlite3.connect(self.database, timeout=5.0)
+            try:
+                conn.execute('PRAGMA busy_timeout=5000')
+                page_size = conn.execute('PRAGMA page_size').fetchone()[0]
+                page_count = conn.execute('PRAGMA page_count').fetchone()[0]
+                freelist_count = conn.execute('PRAGMA freelist_count').fetchone()[0]
+                auto_vacuum = conn.execute('PRAGMA auto_vacuum').fetchone()[0]
+                journal_mode = conn.execute('PRAGMA journal_mode').fetchone()[0]
+            finally:
+                conn.close()
+            result.update({
+                'page_size': int(page_size),
+                'page_count': int(page_count),
+                'freelist_count': int(freelist_count),
+                'auto_vacuum': int(auto_vacuum),
+                'journal_mode': str(journal_mode),
+            })
+        except sqlite3.Error as exc:
+            result['available'] = False
+            result['error'] = type(exc).__name__
+        return result
+
     def checkpoint(self, mode='PASSIVE'):
         """Bound WAL growth with a non-blocking SQLite checkpoint attempt."""
         if self.database is None:
@@ -4500,6 +4535,7 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
 
 INSTANCE_ID = os.environ.get("THALAMUS_INSTANCE_ID") or (socket.gethostname() + "-" + str(os.getpid()) + "-" + secrets.token_hex(4))
 STARTED_AT = time.time()
+METRICS_BACKEND = True
 TENANT = "rbx"
 CLIENT = "caue"
 USER = "caue"
@@ -4616,6 +4652,91 @@ def readiness_state():
     }
     payload["ready"] = True
     return True, payload
+
+
+def prometheus_metrics_text():
+    lines = []
+    def _label(value):
+        return json.dumps(str(value))[1:-1]
+    def _sample(name, help_text, kind, samples):
+        lines.append("# HELP " + name + " " + help_text)
+        lines.append("# TYPE " + name + " " + kind)
+        for labels, value in samples:
+            suffix = ("{" + labels + "}") if labels else ""
+            lines.append(name + suffix + " " + str(value))
+    summary = {}
+    storage = {}
+    coordination = {}
+    storage_up = 0
+    try:
+        summary = IDEMPOTENCY.snapshot()
+        storage = IDEMPOTENCY.storage_stats()
+        coordination = COORDINATION.stats()
+        storage_up = 1 if storage.get("available", bool(ROUTER.database)) else 0
+    except Exception:
+        storage_up = 0
+    ready = 1 if (DRAIN.ready() and storage_up) else 0
+    _sample("thalamus_ready", "Thalamus gateway ready (1=yes).", "gauge",
+            [("", ready)])
+    _sample("thalamus_draining", "Thalamus gateway draining (1=yes).", "gauge",
+            [("", 0 if DRAIN.ready() else 1)])
+    _sample("thalamus_storage_up", "Ledger storage read succeeded.", "gauge",
+            [("", storage_up)])
+    _sample("thalamus_request_states", "Current ledger request rows by state.",
+            "gauge", [('state="' + _label(k) + '"', int(v))
+                      for k, v in sorted(summary.get("requests", {}).items())])
+    _sample("thalamus_attempt_states", "Current ledger attempt rows by settlement state.",
+            "gauge", [('settlement_state="' + _label(k) + '"', int(v))
+                      for k, v in sorted(summary.get("attempts", {}).items())])
+    _sample("thalamus_delivery_states", "Completed ledger requests by delivery state.",
+            "gauge", [('delivery_state="' + _label(k) + '"', int(v))
+                      for k, v in sorted(summary.get("delivery_states", {}).items())])
+    expired = summary.get("expired_responses", {})
+    _sample("thalamus_expired_responses", "Expired response rows not yet purged.",
+            "gauge", [("", int(expired.get("count", 0)))])
+    _sample("thalamus_expired_response_ciphertext_bytes",
+            "Ciphertext bytes belonging to expired response rows.",
+            "gauge", [("", int(expired.get("ciphertext_bytes", 0)))])
+    _sample("thalamus_exposure_micros",
+            "Current exposure in micros (reserved/unknown/settled, ADR-0031).",
+            "gauge", [("", int(summary.get("exposure_micros", 0)))])
+    unresolved = sum(int(summary.get("requests", {}).get(name, 0))
+                     for name in ("active", "outcome_unknown", "reconciled_unavailable"))
+    _sample("thalamus_unresolved_requests", "Active or unknown-outcome requests.",
+            "gauge", [("", unresolved)])
+    replay = {
+        "enabled": 1 if getattr(IDEMPOTENCY, "replay_enabled", False) else 0,
+        "retention_seconds": int(getattr(IDEMPOTENCY, "retention_seconds", 0) or 0),
+        "store_limit_bytes": int(getattr(IDEMPOTENCY, "response_store_limit_bytes", 0) or 0),
+        "key_present": 1 if getattr(IDEMPOTENCY, "vault", None) is not None else 0,
+    }
+    _sample("thalamus_response_replay_enabled", "Encrypted response replay enabled.",
+            "gauge", [("", replay["enabled"])])
+    _sample("thalamus_response_replay_key_present", "Replay vault key present.",
+            "gauge", [("", replay["key_present"])])
+    _sample("thalamus_response_replay_retention_seconds", "Replay retention seconds.",
+            "gauge", [("", replay["retention_seconds"])])
+    _sample("thalamus_response_store_limit_bytes", "Replay ciphertext store limit bytes.",
+            "gauge", [("", replay["store_limit_bytes"])])
+    for name, key in (("thalamus_storage_database_bytes", "database_bytes"),
+                      ("thalamus_storage_wal_bytes", "wal_bytes"),
+                      ("thalamus_storage_page_size", "page_size"),
+                      ("thalamus_storage_page_count", "page_count"),
+                      ("thalamus_storage_freelist_count", "freelist_count"),
+                      ("thalamus_storage_auto_vacuum", "auto_vacuum")):
+        _sample(name, "SQLite ledger " + key.replace("_", " ") + ".",
+                "gauge", [("", int(storage.get(key, 0) or 0))])
+    _sample("thalamus_coordination_active_slots", "Active shared execution slots.",
+            "gauge", [("", int(coordination.get("active_slots", 0) or 0))])
+    _sample("thalamus_coordination_expired_slots", "Expired shared execution slots.",
+            "gauge", [("", int(coordination.get("expired_slots", 0) or 0))])
+    _sample("thalamus_coordination_active_conversations",
+            "Active shared conversation reservations.", "gauge",
+            [("", int(coordination.get("active_conversations", 0) or 0))])
+    _sample("thalamus_coordination_expired_conversations",
+            "Expired shared conversation reservations.", "gauge",
+            [("", int(coordination.get("expired_conversations", 0) or 0))])
+    return "\n".join(lines) + "\n"
 
 def readyz_authorized(handler):
     peer = handler.client_address[0] if handler.client_address else ""

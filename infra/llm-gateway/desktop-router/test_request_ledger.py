@@ -1079,6 +1079,42 @@ class RenderedP1Tests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(namespace['IDEMPOTENCY'].snapshot()['requests'].get('completed'), 2)
 
+    def _get(self, server, path):
+        connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+        try:
+            connection.request('GET', path)
+            response = connection.getresponse()
+            return response.status, {k.lower(): v for k, v in response.getheaders()}, response.read()
+        finally:
+            connection.close()
+
+    def test_rendered_metrics_expose_ledger_storage_and_replay_gauges(self):
+        for profile in ('mint', 'caue'):
+            with self.subTest(profile=profile):
+                namespace, server, calls, _ = self._gateway(profile)
+                namespace['IDEMPOTENCY'].snapshot()
+                storage = namespace['IDEMPOTENCY'].storage_stats()
+                self.assertTrue(storage['available'])
+                self.assertGreater(storage['page_count'], 0)
+                self.assertEqual(storage['journal_mode'], 'wal')
+                text = namespace['prometheus_metrics_text']()
+                self.assertIn('thalamus_ready 1', text)
+                self.assertIn('thalamus_storage_page_count', text)
+                self.assertIn('thalamus_storage_freelist_count', text)
+                self.assertIn('thalamus_response_replay_enabled 1', text)
+                self.assertIn('thalamus_response_replay_key_present 1', text)
+                self.assertIn('thalamus_exposure_micros 0', text)
+                self.assertNotIn('cd' * 32, text)
+                if profile == 'mint':
+                    status, headers, raw = self._get(server, '/metrics')
+                    self.assertEqual(status, 200)
+                    self.assertIn('text/plain', headers['content-type'])
+                    self.assertIn(b'thalamus_request_states', raw)
+                else:
+                    self.assertTrue(namespace['METRICS_BACKEND'])
+                    status, _, _ = self._get(server, '/metrics')
+                    self.assertEqual(status, 404)
+
     def test_rendered_readyz_reports_replay_configuration_without_key_material(self):
         namespace, server, calls, _ = self._gateway('mint')
         ready, payload = namespace['readiness_state']()
