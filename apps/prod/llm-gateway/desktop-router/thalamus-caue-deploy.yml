@@ -58,6 +58,12 @@ spec:
                 secretKeyRef:
                   name: caue-response-vault
                   key: key
+            - name: THALAMUS_RESPONSE_PREVIOUS_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: caue-response-vault
+                  key: previous-key
+                  optional: true
           ports:
             - name: callback
               containerPort: 4000

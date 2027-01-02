@@ -106,6 +106,11 @@ class PolicyGitOpsProbeTests(unittest.TestCase):
                 self.assertNotIn("value", key_env)
                 self.assertEqual(key_env["valueFrom"]["secretKeyRef"],
                                  {"name": secret, "key": "key"})
+                previous_env = env["THALAMUS_RESPONSE_PREVIOUS_KEYS"]
+                self.assertNotIn("value", previous_env)
+                self.assertEqual(previous_env["valueFrom"]["secretKeyRef"],
+                                 {"name": secret, "key": "previous-key",
+                                  "optional": True})
 
     def test_policy_json_grants_same_desktop_models(self):
         for name in ("mint-desktop-policy.json", "caue-desktop-policy.json"):

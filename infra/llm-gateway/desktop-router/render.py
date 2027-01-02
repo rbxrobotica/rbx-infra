@@ -493,7 +493,7 @@ def render(profile):
     code = replace(
         code,
         '    threading.Thread(target=back.serve_forever, daemon=True).start()\n    front.serve_forever()',
-        '    run_servers(front, back, DRAIN, float(os.environ.get(\"THALAMUS_DRAIN_SECONDS\", \"600\")), summary=lambda: IDEMPOTENCY.snapshot())',
+        '    run_servers(front, back, DRAIN, float(os.environ.get(\"THALAMUS_DRAIN_SECONDS\", \"600\")), summary=lambda: IDEMPOTENCY.snapshot(), maintenance=periodic_maintenance, maintenance_interval=MAINTENANCE_INTERVAL_SECONDS)',
     )
     # Preserve transport metadata for circuit accounting after the release receipt.
     code = replace(code, '    return code, kind, data if code == 200 else b""', '    return ProviderResponse(code, kind, data if code == 200 else b"", retry_after, provider_status if provider_status is not None else code, billing=billing)')
@@ -570,9 +570,13 @@ if _ledger_cap_micros is not None:
         "limit_micros": _ledger_cap_micros,
         "period": os.environ.get("THALAMUS_EXPOSURE_CAP_PERIOD", "month"),
     }}
+_PREVIOUS_RESPONSE_KEYS = [
+    key for key in os.environ.get("THALAMUS_RESPONSE_PREVIOUS_KEYS", "")
+    .replace(",", " ").split() if key]
 IDEMPOTENCY = RequestLedger(
     ROUTER.database,
     response_key=os.environ.get("THALAMUS_RESPONSE_KEY"),
+    response_previous_keys=_PREVIOUS_RESPONSE_KEYS or None,
     replay_enabled=os.environ.get("THALAMUS_RESPONSE_REPLAY", "0") == "1",
     response_retention_seconds=float(
         os.environ.get("THALAMUS_RESPONSE_RETENTION_SECONDS", "900")),
@@ -583,6 +587,18 @@ IDEMPOTENCY = RequestLedger(
 )
 IDEMPOTENCY_WAIT_SECONDS = max(0.0, float(os.environ.get(
     "THALAMUS_IDEMPOTENCY_WAIT_SECONDS", "30")))
+MAINTENANCE_INTERVAL_SECONDS = max(1.0, float(os.environ.get(
+    "THALAMUS_MAINTENANCE_INTERVAL_SECONDS", "30")))
+
+
+def periodic_maintenance():
+    result = IDEMPOTENCY.maintenance(
+        purge_limit=int(os.environ.get("THALAMUS_MAINTENANCE_PURGE_LIMIT", "16")))
+    try:
+        COORDINATION.expire_stale()
+    except Exception:
+        pass
+    return result
 try:
     RECOVERY = IDEMPOTENCY.recover_expired()
 except Exception as _recovery_exc:
@@ -626,6 +642,7 @@ def readiness_state():
     payload["coordination"] = coordination
     payload["requests"] = summary.get("requests", {{}})
     payload["delivery_states"] = summary.get("delivery_states", {{}})
+    payload["expired_responses"] = summary.get("expired_responses", {{}})
     payload["exposure_micros"] = summary.get("exposure_micros", 0)
     payload["unresolved_requests"] = sum(
         int(summary.get("requests", {{}}).get(name, 0))

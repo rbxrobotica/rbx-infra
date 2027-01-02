@@ -241,6 +241,12 @@ rotação/recuperação):
 4. Rollback: remover as variáveis/secrets e reiniciar; respostas já
    armazenadas expiram por retenção e chave ausente/errada nunca gera novo
    dispatch (vira `completed_no_replay`/replay indisponível).
+5. Rotação de chave (sem indisponibilidade de replay): adicionar a chave
+   anterior em `previous-key` (Secret) / `THALAMUS_RESPONSE_PREVIOUS_KEYS`
+   mantendo `key` como a chave ativa durante o rollout; após a janela de
+   retenção (>= 900 s) e `expired_responses.count == 0` no `/readyz`, remover
+   `previous-key`. Detalhes, WAL/checkpoint, backup/restore e limites em
+   `THALAMUS-LEDGER-STORAGE.md` e ADR-0506.
 
 ## 6. Diagnóstico e reconciliação de desfecho desconhecido
 
