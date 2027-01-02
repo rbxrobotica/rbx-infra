@@ -98,6 +98,14 @@ class RouterTests(unittest.TestCase):
         self.assertEqual(desktop_thread({'x-codex-turn-metadata':'{"thread_id":"thread-3"}'}),'thread-3')
         self.assertEqual(desktop_thread({'x-opencode-session-id':'ses_opencode_1'}),'ses_opencode_1')
         self.assertIsNone(desktop_thread({'x-codex-turn-metadata':'{"turn_id":"turn-4"}'}))
+        # Parent and child can share the session header while having distinct
+        # thread metadata. They must reserve independent conversations.
+        parent = {'session-id':'parent', 'x-codex-turn-metadata':'{"thread_id":"parent"}'}
+        child = {'session-id':'parent', 'x-codex-turn-metadata':'{"thread_id":"child"}'}
+        self.assertEqual(desktop_thread(parent), 'parent')
+        self.assertEqual(desktop_thread(child), 'child')
+        self.assertEqual(desktop_thread({'session-id':'parent', 'x-codex-turn-metadata':'invalid'}), 'parent')
+
 
     def test_codex_app_receipts_do_not_create_false_continuation(self):
         receipt = {'type':'function_call_output','namespace':'codex_app','name':'create_thread',
