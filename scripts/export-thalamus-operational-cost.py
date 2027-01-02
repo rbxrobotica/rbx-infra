@@ -25,6 +25,59 @@ import sys
 
 SCHEMA = "rbx.finops.thalamus-operational-ledger.v1"
 DEFAULT_ANOMALY_THRESHOLD_MICROS = 100_000
+PROVIDER_BY_MODEL = {
+    "deepseek-flash": "deepseek",
+    "gpt-6-luna": "openai",
+    "mistral-5-nano": "mistral",
+}
+
+
+def _provider_for_model(model):
+    return PROVIDER_BY_MODEL.get(model or "", "unknown")
+
+
+OBSERVED_USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "cached_input_tokens",
+    "cache_write_tokens", "total_tokens", "reasoning_tokens",
+)
+OBSERVED_METADATA_FIELDS = (
+    "cost_basis", "monitored_cost_tariff", "attempt_outcome",
+    "classifier_result",
+)
+
+
+def _observed_usage(raw):
+    """Whitelist token/cache metadata from attempt cost_json; never content."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        doc = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    result = {}
+    for field in OBSERVED_USAGE_FIELDS:
+        value = doc.get(field)
+        if type(value) is int and value >= 0:
+            result[field] = value
+    for field in OBSERVED_METADATA_FIELDS:
+        value = doc.get(field)
+        if isinstance(value, str) and len(value) <= 120:
+            result[field] = value
+    return result or None
+
+
+def _period_start(period, now):
+    if period == "total":
+        return 0.0
+    if period == "day":
+        return now - (now % 86400)
+    if period == "month":
+        current = dt.datetime.fromtimestamp(now, tz=dt.timezone.utc)
+        start = current.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return start.timestamp()
+    raise ValueError("unsupported exposure cap period")
 
 LEDGER_REQUIRED = {
     "request_id", "tenant", "client", "key_source", "state",
@@ -135,20 +188,41 @@ def export(db_path, *, since=None, until=None,
                 "SELECT request_id, attempt_id, tenant, model, route_id, state, "
                 "dispatch_started, provider_status, outcome, reserved_micros, currency, "
                 "pricing_basis, reserved_at, settlement_state, actual_micros, "
-                f"settlement_basis, updated_at, {attempt_optional_select} "
+                f"settlement_basis, updated_at, {attempt_optional_select}, cost_json "
                 "FROM request_attempts "
                 f"WHERE request_id IN ({placeholders}) ORDER BY reserved_at, attempt_id",
                 request_ids).fetchall()
             for row in attempt_rows:
                 attempts_by_request[row[0]].append(row)
         exposure_caps = []
+        reference_ts = (until_ts if until_ts is not None
+                        else dt.datetime.now(dt.timezone.utc).timestamp())
         if "exposure_limits" in tables:
             for scope, limit_micros, currency, period in conn.execute(
                     "SELECT scope, limit_micros, currency, period "
                     "FROM exposure_limits ORDER BY scope"):
+                window_start = _period_start(period, reference_ts)
+                params = [window_start]
+                tenant_clause = ""
+                if scope != "*":
+                    tenant_clause = " AND tenant=?"
+                    params.append(scope)
+                used_row = conn.execute(
+                    "SELECT COALESCE(SUM(CASE WHEN settlement_state='settled' "
+                    "THEN COALESCE(actual_micros,0) "
+                    "WHEN settlement_state IN ('reserved','unknown') "
+                    "THEN COALESCE(reserved_micros,0) ELSE 0 END),0) "
+                    "FROM request_attempts WHERE "
+                    "((settlement_state IN ('reserved','unknown')) OR reserved_at >= ?)"
+                    + tenant_clause, params).fetchone()
+                used = int(used_row[0] or 0)
+                limit_value = int(limit_micros or 0)
                 exposure_caps.append({
                     "scope": scope,
-                    "exposure_cap_micros": limit_micros,
+                    "exposure_cap_micros": limit_value,
+                    "used_micros": used,
+                    "utilization_ratio": (used / limit_value) if limit_value else None,
+                    "window_start": _timestamp(window_start),
                     "currency": currency,
                     "period": period,
                     "kind": "exposure_cap_not_budget_authorization",
@@ -159,6 +233,7 @@ def export(db_path, *, since=None, until=None,
     states = {}
     delivery_states = {}
     by_tenant_client_model = {}
+    by_tenant_provider_model = {}
     by_tenant = {}
     by_tenant_user = {}
     by_session_task = {}
@@ -170,6 +245,16 @@ def export(db_path, *, since=None, until=None,
     requests_without_cost = 0
     unknown_outcome_requests = 0
     completed_not_delivered = 0
+    delivery_attempts_total = 0
+    estimated_replay_requests = 0
+    estimated_replay_deliveries = 0
+    estimated_replay_avoided_micros = 0
+    estimated_replay_unpriced = 0
+    classifier_attempts = 0
+    classifier_monitored_cost_micros = 0
+    classifier_by_model = {}
+    execution_attempts_by_source = {}
+    execution_cost_by_source = {}
 
     for row in ledger_rows:
         (request_id, tenant, client, key_source, state, final_status,
@@ -188,11 +273,13 @@ def export(db_path, *, since=None, until=None,
              attempt_dispatch_started, provider_status, outcome, reserved_micros,
              currency, pricing_basis, reserved_at, settlement_state, actual_micros,
              settlement_basis, attempt_updated_at, route_class,
-             classifier_source, attempt_index) = attempt
+             classifier_source, attempt_index, attempt_cost_json) = attempt
             models.add(model or "unknown")
+            provider = _provider_for_model(model)
             attempts.append({
                 "attempt_id": attempt_id,
                 "model": model,
+                "provider": provider,
                 "route_id": route_id,
                 "route_class": route_class,
                 "classifier_source": classifier_source,
@@ -208,6 +295,7 @@ def export(db_path, *, since=None, until=None,
                 "settlement_state": settlement_state,
                 "monitored_cost_micros": actual_micros,
                 "settlement_basis": settlement_basis,
+                "observed_usage": _observed_usage(attempt_cost_json),
                 "updated_at": _timestamp(attempt_updated_at),
             })
         attempt_count = len(attempts)
@@ -237,6 +325,19 @@ def export(db_path, *, since=None, until=None,
             requests_with_cost += 1
         else:
             requests_without_cost += 1
+        if delivery_attempts is not None:
+            delivery_attempts_total += int(delivery_attempts)
+            extra_deliveries = max(int(delivery_attempts) - 1, 0)
+        else:
+            extra_deliveries = 0
+        replay_cost_basis = request_cost if request_has_cost else unsettled_reserved
+        replay_avoided = extra_deliveries * replay_cost_basis if extra_deliveries else 0
+        if extra_deliveries:
+            estimated_replay_requests += 1
+            estimated_replay_deliveries += extra_deliveries
+            estimated_replay_avoided_micros += replay_avoided
+            if not request_has_cost and not unsettled_reserved:
+                estimated_replay_unpriced += 1
         if state in ("outcome_unknown", "reconciled_unavailable"):
             unknown_outcome_requests += 1
         completed = state in ("completed", "completed_no_replay")
@@ -258,6 +359,8 @@ def export(db_path, *, since=None, until=None,
             "dispatch_started": bool(dispatch_started),
             "delivery_state": delivery_state,
             "delivery_attempts": delivery_attempts,
+            "estimated_replay_attempts": extra_deliveries,
+            "estimated_replay_avoided_monitored_cost_micros": replay_avoided,
             "delivered_at": _timestamp(delivered_at),
             "created_at": _timestamp(created_at),
             "updated_at": _timestamp(updated_at),
@@ -275,9 +378,11 @@ def export(db_path, *, since=None, until=None,
         # Per-model attempt aggregation preserves the true cost of every
         # attempt (including failed/fallback attempts).
         for attempt in attempts:
+            provider = attempt["provider"]
             key = (tenant, client, attempt["model"] or "unknown")
             bucket = by_tenant_client_model.setdefault(key, {
                 "tenant": tenant, "client": client, "model": attempt["model"] or "unknown",
+                "provider": provider,
                 "attempts": 0, "requests": set(), "completed_attempts": 0,
                 "rejected_attempts": 0, "unknown_attempts": 0,
                 "monitored_cost_micros": 0, "reserved_exposure_micros": 0,
@@ -299,6 +404,46 @@ def export(db_path, *, since=None, until=None,
                     bucket["reserved_exposure_micros"] += amount
             task_key = (tenant, client, user_label, session_hash,
                         attempt["route_class"] or "unknown")
+            provider_key = (tenant, provider, attempt["model"] or "unknown")
+            provider_bucket = by_tenant_provider_model.setdefault(provider_key, {
+                "tenant": tenant, "provider": provider,
+                "model": attempt["model"] or "unknown",
+                "attempts": 0, "requests": set(), "completed_attempts": 0,
+                "rejected_attempts": 0, "unknown_attempts": 0,
+                "monitored_cost_micros": 0, "reserved_exposure_micros": 0,
+            })
+            provider_bucket["attempts"] += 1
+            provider_bucket["requests"].add(request_id)
+            if attempt["state"] == "completed":
+                provider_bucket["completed_attempts"] += 1
+            elif attempt["state"] == "rejected":
+                provider_bucket["rejected_attempts"] += 1
+            elif attempt["state"] == "outcome_unknown":
+                provider_bucket["unknown_attempts"] += 1
+            if type(actual) is int and actual >= 0:
+                provider_bucket["monitored_cost_micros"] += actual
+            if attempt["settlement_state"] in ("reserved", "unknown"):
+                amount = attempt["reserved_micros"]
+                if type(amount) is int and amount >= 0:
+                    provider_bucket["reserved_exposure_micros"] += amount
+            if attempt["route_class"] == "classifier":
+                classifier_attempts += 1
+                if type(actual) is int and actual >= 0:
+                    classifier_monitored_cost_micros += actual
+                cm = classifier_by_model.setdefault(attempt["model"] or "unknown", {
+                    "model": attempt["model"] or "unknown", "attempts": 0,
+                    "monitored_cost_micros": 0,
+                })
+                cm["attempts"] += 1
+                if type(actual) is int and actual >= 0:
+                    cm["monitored_cost_micros"] += actual
+            else:
+                source_label = attempt["classifier_source"] or "unknown"
+                execution_attempts_by_source[source_label] = (
+                    execution_attempts_by_source.get(source_label, 0) + 1)
+                if type(actual) is int and actual >= 0:
+                    execution_cost_by_source[source_label] = (
+                        execution_cost_by_source.get(source_label, 0) + actual)
             task_bucket = by_session_task.setdefault(task_key, {
                 "tenant": tenant, "client": client, "user_label": user_label,
                 "session_hash": session_hash,
@@ -361,6 +506,8 @@ def export(db_path, *, since=None, until=None,
 
     for bucket in list(by_tenant_client_model.values()):
         bucket["requests"] = len(bucket["requests"])
+    for bucket in list(by_tenant_provider_model.values()):
+        bucket["requests"] = len(bucket["requests"])
     for bucket in list(by_session_task.values()):
         bucket["requests"] = len(bucket["requests"])
         bucket["models"] = sorted(bucket["models"])
@@ -407,6 +554,24 @@ def export(db_path, *, since=None, until=None,
             "retry_requests": retry_requests,
             "unknown_outcome_requests": unknown_outcome_requests,
             "completed_not_delivered_requests": completed_not_delivered,
+            "delivery_attempts_total": delivery_attempts_total,
+            "estimated_replay_requests": estimated_replay_requests,
+            "estimated_replay_deliveries": estimated_replay_deliveries,
+            "estimated_replay_avoided_monitored_cost_micros": estimated_replay_avoided_micros,
+            "estimated_replay_unpriced_requests": estimated_replay_unpriced,
+            "estimated_replay_cost_basis": "extra delivery attempts beyond the first multiplied by original request monitored or unresolved reserved cost; estimate only, never billed/reconciled cost",
+            "classifier_attempts": classifier_attempts,
+            "classifier_monitored_cost_micros": classifier_monitored_cost_micros,
+            "classifier_cost_share_of_monitored": (
+                (classifier_monitored_cost_micros / monitored_total)
+                if monitored_total > 0 else None),
+            "classifier_attempts_by_model": [
+                classifier_by_model[key] for key in sorted(classifier_by_model)
+            ],
+            "execution_attempts_by_classifier_source": dict(
+                sorted(execution_attempts_by_source.items())),
+            "execution_cost_by_classifier_source_micros": dict(
+                sorted(execution_cost_by_source.items())),
             "billed_cost_micros_total": None,
             "reconciled_cost_micros_total": None,
             "billing_variance_micros_total": None,
@@ -416,6 +581,11 @@ def export(db_path, *, since=None, until=None,
         "by_tenant_client_model": [
             {**bucket, "requests": bucket["requests"]}
             for _, bucket in sorted(by_tenant_client_model.items())
+        ],
+        "by_tenant_provider_model": [
+            {**bucket, "requests": bucket["requests"]}
+            for _, bucket in sorted(by_tenant_provider_model.items(),
+                                   key=lambda item: tuple(str(x) for x in item[0]))
         ],
         "by_tenant_user": list(by_tenant_user.values()),
         "by_session_task": [

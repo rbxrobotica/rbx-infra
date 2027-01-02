@@ -63,9 +63,94 @@ O documento contém:
   `classifier_source`, índice da tentativa) — inclui tentativas
   falhas/fallback. A correlação com uma sessão externa específica continua
   exigindo mapa autorizado separado, pois apenas o hash é persistido.
-- `records`: cada request com tentativas, modelo, status do provedor,
-  `monitored_cost_micros`, `reserved_exposure_micros`, estado de entrega e
-  código de razão; sem conteúdo.
+- `by_tenant_provider_model`: custo monitorado/tentativas por tenant,
+  provedor (`deepseek`/`openai`/`mistral`/`unknown`) e modelo, além do
+  `provider` em cada tentativa e em `by_tenant_client_model`; atende a quebra
+  por provedor sem misturar custo de classificador/execução.
+- `exposure_caps`: teto técnico (`exposure_cap_micros`), `used_micros` da
+  janela, `utilization_ratio`, `window_start`, período e aviso
+  `exposure_cap_not_budget_authorization`; budget autorizado continua `null`
+  (`measures.budget_limit_micros`).
+- `summary`: inclui `delivery_attempts_total`, estimativa de replay por
+  tentativas extras de entrega (`estimated_replay_requests`,
+  `estimated_replay_deliveries`,
+  `estimated_replay_avoided_monitored_cost_micros`, `estimated_replay_unpriced_requests`)
+  e eficiência do classificador (`classifier_attempts`,
+  `classifier_monitored_cost_micros`, `classifier_cost_share_of_monitored`,
+  `classifier_attempts_by_model`, `execution_attempts_by_classifier_source`,
+  `execution_cost_by_classifier_source_micros`).
+- `records`: cada request com tentativas, `provider`, modelo, status do
+  provedor, `monitored_cost_micros`, `reserved_exposure_micros`, estado de
+  entrega, `estimated_replay_attempts`/custo evitado estimado e código de
+  razão; sem conteúdo.
+
+### 2.1 Benefício econômico de idempotência/replay (estimativa explícita)
+
+O ledger não persiste um contador de replays por chave; `delivery_attempts`
+conta escritas de resposta (originais, interrompidas e replays). A estimativa
+do exportador é conservadora e documentada:
+
+1. `extra = max(delivery_attempts - 1, 0)` por request concluído;
+2. `estimated_replay_deliveries = Σ extra`;
+3. `estimated_replay_avoided_monitored_cost_micros = Σ extra × (monitored_cost do
+   request, ou exposição reservada não liquidada)`; requests sem preço entram
+   em `estimated_replay_unpriced_requests`.
+
+É uma **estimativa operacional de custo monitorado evitado**, não custo
+faturado, reconciliado ou pago (ADR-0031), e não inclui cache/latência. Em
+2027-01-02 o backup Mint de produção tinha 1047 requests, 1040 tentativas,
+335 entregas `delivered`, 1 `interrupted`, 711 `unknown` históricos, custo
+monitorado 3.670.808 micros (~USD 3,67) e 1 entrega extra além da primeira;
+2 requests com fallback e 3 com retry. O runtime também expõe
+`thalamus_replay_served_total` e
+`thalamus_replay_estimated_avoided_micros_total`.
+
+### 2.2 Reconciliação com dados dos provedores
+
+Script separado e read-only:
+`scripts/reconcile-thalamus-provider-usage.py`, que recebe o JSON do
+exportador e um arquivo normalizado `rbx.finops.provider-usage.v1` com
+evidências por provedor/janela (`billed_cost_micros`, `paid_amount_micros`,
+`invoice_id`, `source`, `evidence_ref`):
+
+```bash
+python3 -B scripts/export-thalamus-operational-cost.py   --db /tmp/opencode/mint-ledger.sqlite --compact --output /tmp/opencode/mint-cost.json
+python3 -B scripts/reconcile-thalamus-provider-usage.py   --export-file /tmp/opencode/mint-cost.json   --provider-usage-file /tmp/opencode/provider-usage-2027-01.json   --tolerance-ratio 0.01 --output /tmp/opencode/mint-reconciliation.json
+```
+
+O resultado (`rbx.finops.thalamus-provider-reconciliation.v1`) aloca o custo
+monitorado das tentativas por provedor/janela, compara com a evidência do
+provedor (`billing_variance_micros = billed - monitored`), marca cada entrada
+como `reconciled`, `variance` ou `missing_provider_evidence`, preenche
+`reconciled_cost_micros` apenas dentro da tolerância e mantém `paid_amount`
+separado; nunca altera o ledger. Fontes/adaptação investigadas:
+- **OpenAI:** API de organização de usage/costs (chave de admin separada) ou
+  export de fatura; normalizar por janela UTC e moeda USD.
+- **DeepSeek:** export/console de billing/usage por período; sem credencial
+  embutida no gateway, ingestão manual/automatizada em arquivo normalizado.
+- **Mistral:** console/API de usage/faturas (inclui Public Preview/Standard
+  snapshot); conferir moeda/impostos antes de comparar.
+- **rbx-ledger:** conciliação financeira autorizada continua sendo a fonte de
+  `reconciled_cost`/`paid_amount` de governança; este script produz evidência
+  técnica para essa revisão, sem gravar valores no ledger nem em secrets.
+
+### 2.3 Eficiência do classificador
+
+- Frequência/custo: `classifier_attempts` e
+  `classifier_monitored_cost_micros` (tentativas `route_class=classifier`) versus
+  execução; `classifier_cost_share_of_monitored` mostra o peso no gasto
+  monitorado. Em produção 2027-01-02 a afinidade manteve a maioria das
+  requisições sem nova classificação; o backup de 1047 requests registrava
+  apenas 2 tentativas `mistral-5-nano` (de execuções explícitas sintéticas), e
+  a instrumentação de classificação por `route_class` passou a existir no
+  ledger; novas amostras devem ser coletadas antes de concluir frequência.
+- Cache/latência: o ledger guarda tokens/custo em `cost_json` por tentativa,
+  mas não a latência do classificador; frequência e custo vêm do exportador e
+  `thalamus_classifier_*`; latência deve ser observada nos audit logs
+  (`attempt_settled`/timestamps)/futuro histograma. O classificador usa
+  contexto compacto e é chamado apenas em nova seleção/fronteira, não em
+  cache de afinidade; qualquer troca para classificação mais frequente ou
+  modelo maior deve ser comparada por custo/latência antes de habilitar.
 - `anomalies`: custo acima de `--anomaly-threshold-micros` (padrão
   100.000 micros = US$ 0,10 por request), `outcome_unknown`,
   `completed_not_delivered`, `unresolved_exposure` e

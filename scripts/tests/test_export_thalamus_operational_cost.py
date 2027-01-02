@@ -44,6 +44,7 @@ def make_db(path):
     ledger.finish_result(a.request_id, a.owner,
                          RouteResult(200, 'application/json', b'{"ok":true}'), now=1004)
     ledger.record_delivery(a.request_id, True, now=1005)
+    ledger.record_delivery(a.request_id, True, replayed=True, now=1006)
 
     # 2. completed but client never received it
     b = started('request-0002', 'rbx', 'mint', 1100, 'not delivered',
@@ -145,6 +146,97 @@ class ThalamusOperationalCostExportTests(unittest.TestCase):
         self.assertEqual(tasks[('user-b', 'b' * 64, 'affinity')]['monitored_cost_micros'], 300)
         self.assertNotIn('input', json.dumps(doc))
         self.assertIn('session_hash', doc['source']['session_attribution'])
+        self.assertEqual(by_model[('mint', 'deepseek-flash')]['provider'], 'deepseek')
+        self.assertEqual(by_model[('mint', 'gpt-6-luna')]['provider'], 'openai')
+        providers = {(item['provider'], item['model']): item
+                     for item in doc['by_tenant_provider_model']}
+        self.assertEqual(providers[('deepseek', 'deepseek-flash')]['monitored_cost_micros'], 600)
+        self.assertEqual(providers[('openai', 'gpt-6-luna')]['monitored_cost_micros'], 300)
+        self.assertEqual(providers[('deepseek', 'deepseek-flash')]['attempts'], 3)
+        self.assertEqual(doc['summary']['delivery_attempts_total'], 3)
+        self.assertEqual(doc['summary']['estimated_replay_requests'], 1)
+        self.assertEqual(doc['summary']['estimated_replay_deliveries'], 1)
+        self.assertEqual(doc['summary']['estimated_replay_avoided_monitored_cost_micros'], 500)
+        self.assertIsNone(doc['summary']['billed_cost_micros_total'])
+        self.assertIsNone(doc['summary']['reconciled_cost_micros_total'])
+
+    def test_provider_classifier_exposure_cap_and_replay_estimates(self):
+        import datetime as dt
+        t0 = dt.datetime(2027, 1, 2, 12, tzinfo=dt.timezone.utc).timestamp()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / 'routes.sqlite'
+            ledger = RequestLedger(db)
+            ledger.set_limits({'*': {'limit_micros': 100_000_000, 'period': 'month'},
+                               'rbx': {'limit_micros': 100_000_000, 'period': 'month'}})
+
+            def start(key, model, text):
+                req = {'model': model, 'input': text}
+                raw = json.dumps(req).encode()
+                adm = ledger.begin('rbx', 'mint', 'explicit:' + key,
+                                   request_fingerprint('/responses', req),
+                                   key_source='header', user='user-x',
+                                   session_hash='c' * 64, now=t0)
+                return adm, raw
+
+            # Request with a classifier attempt and an execution attempt.
+            b, raw_b = start('req-b', 'thalamus-auto', 'classify and execute')
+            ledger.reserve_attempt(b.request_id, b.owner, 'rbx', 'cls-1',
+                                   'mistral-5-nano', raw_b, 'route-b',
+                                   route_class='classifier', attempt_index=1, now=t0 + 1)
+            ledger.mark_dispatch_started(b.request_id, 'cls-1', b.owner, now=t0 + 2)
+            ledger.settle_attempt(b.request_id, 'cls-1', b.owner, 200,
+                                  {'monitored_cost_micros': 100}, provider_status=200,
+                                  now=t0 + 3)
+            ledger.reserve_attempt(b.request_id, b.owner, 'rbx', 'exec-1',
+                                   'gpt-6-luna', raw_b, 'route-b',
+                                   route_class='affinity', classifier_source='mistral',
+                                   attempt_index=1, now=t0 + 4)
+            ledger.mark_dispatch_started(b.request_id, 'exec-1', b.owner, now=t0 + 5)
+            ledger.settle_attempt(b.request_id, 'exec-1', b.owner, 200,
+                                  {'monitored_cost_micros': 700,
+                                   'input_tokens': 1000, 'output_tokens': 50,
+                                   'cached_input_tokens': 800, 'cache_write_tokens': 200,
+                                   'total_tokens': 1050,
+                                   'cost_basis': 'openai-standard-2026-12-29',
+                                   'monitored_cost_tariff': 'openai-standard-2026-12-29'}, provider_status=200,
+                                  now=t0 + 6)
+            ledger.finish_result(b.request_id, b.owner,
+                                 RouteResult(200, 'application/json', b'{"ok":true}'),
+                                 now=t0 + 7)
+            ledger.record_delivery(b.request_id, True, now=t0 + 8)
+            ledger.record_delivery(b.request_id, True, replayed=True, now=t0 + 9)
+            doc = thalamus_cost.export(db, until='2027-01-02T23:59:59Z')
+        summary = doc['summary']
+        self.assertEqual(summary['monitored_cost_micros_total'], 800)
+        self.assertEqual(summary['classifier_attempts'], 1)
+        self.assertEqual(summary['classifier_monitored_cost_micros'], 100)
+        self.assertEqual(summary['classifier_cost_share_of_monitored'], 0.125)
+        self.assertEqual(summary['classifier_attempts_by_model'],
+                         [{'model': 'mistral-5-nano', 'attempts': 1,
+                           'monitored_cost_micros': 100}])
+        self.assertEqual(summary['execution_attempts_by_classifier_source'],
+                         {'mistral': 1})
+        self.assertEqual(summary['execution_cost_by_classifier_source_micros'],
+                         {'mistral': 700})
+        providers = {item['model']: item['provider']
+                     for item in doc['by_tenant_provider_model']}
+        self.assertEqual(providers['mistral-5-nano'], 'mistral')
+        self.assertEqual(providers['gpt-6-luna'], 'openai')
+        self.assertEqual(summary['estimated_replay_requests'], 1)
+        self.assertEqual(summary['estimated_replay_avoided_monitored_cost_micros'], 800)
+        caps = {item['scope']: item for item in doc['measures']['exposure_caps']}
+        self.assertEqual(caps['*']['used_micros'], 800)
+        self.assertEqual(caps['rbx']['used_micros'], 800)
+        self.assertAlmostEqual(caps['*']['utilization_ratio'], 800 / 100_000_000)
+        self.assertEqual(caps['*']['kind'], 'exposure_cap_not_budget_authorization')
+        execution = [a for r in doc['records'] for a in r['attempts']
+                     if a['attempt_id'] == 'exec-1'][0]
+        self.assertEqual(execution['observed_usage'], {
+            'input_tokens': 1000, 'output_tokens': 50,
+            'cached_input_tokens': 800, 'cache_write_tokens': 200,
+            'cost_basis': 'openai-standard-2026-12-29',
+            'monitored_cost_tariff': 'openai-standard-2026-12-29',
+        })
 
     def test_time_window_filter_and_invalid_schema(self):
         with tempfile.TemporaryDirectory() as tmp:
