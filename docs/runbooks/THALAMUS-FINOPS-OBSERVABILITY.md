@@ -85,6 +85,45 @@ Testes: `python3 -B -m unittest discover -s scripts/tests -p 'test_export_thalam
 - `/readyz` expõe `requests`, `delivery_states`, `exposure_micros`,
   `unresolved_requests` e `response_replay` (sem chave/segredo).
 
+## 3.1 Dashboard Grafana consolidado (P3/P4, 2027-01-02)
+
+Dashboard `Thalamus — Operações, SLOs e FinOps` (UID `thalamus-operational`),
+versionado em
+`apps/prod/llm-gateway/desktop-router/thalamus-dashboard.json` e provisionado
+pelo k8s-sidecar já existente do `kube-prometheus-stack` (ConfigMap gerado
+`thalamus-grafana-dashboard` com label `grafana_dashboard=1`; datasource
+Prometheus UID `prometheus`). Acesse em
+`https://grafana.rbxsystems.ch/d/thalamus-operational`.
+
+Cobertura dos painéis:
+- **Visão geral/SLOs:** `thalamus_ready` em 24h (alerta/indicador SLO 99,9%;
+  retenção Prometheus atual é 7d, então 30d exige armazenamento/gravação
+  histórica futura), continuidade de entrega pelo ledger
+  `delivered/(delivered+interrupted)` (SLO 99,5%), concluídas vs entregues,
+  interrupções de entrega, replays servidos, custo monitorado evitado por
+  replay (estimativa), exposição atual, custo monitorado acumulado, razão de
+  erro 1h, slots ativos, fila e circuitos abertos.
+- **Tráfego/latência/erros/continuidade:** taxa por outcome, erros por
+  reason/source, p50/p95/p99 da latência mediada (histograma de sucesso),
+  taxa de inferência concluída vs resposta entregue/interrompida, replay/s e
+  bytes/s, custo evitado/s estimado.
+- **Admissão/filas/circuitos:** slots/fila/capacidade por pod, rejeições por
+  motivo, espera máxima/média, estado open/half-open/falhas e retry_after por
+  modelo, fallback e tentativas por modelo/estado.
+- **Replay/entrega/SQLite:** `delivery_states` (diferencia inferência
+  concluída de entrega), estados do ledger, ciphertext expirado, replay
+  habilitado/chave, banco/WAL/freelist/páginas, storage_up, WAL e expirados.
+- **FinOps/classificador/limites:** exposição vs custo monitorado (ADR-0031,
+  sem confundir com faturado), custo monitorado por modelo, utilização do
+  exposure cap técnico, tentativas/custo monitorado do classificador por
+  modelo, origem da classificação (`mistral`/`luna`/`rules`) e ready/draining
+  por pod.
+
+O dashboard usa apenas séries Prometheus agregadas e redigidas. A quebra por
+tenant/usuário/sessão/tarefa permanece no exportador read-only JSON
+(`scripts/export-thalamus-operational-cost.py`) para evitar alta
+cardinalidade/identificadores no Prometheus.
+
 ## 4. Correlação e alertas operacionais
 
 Cadeia de correlação sem conteúdo: `X-Correlation-Id` (ou gerado) →
@@ -144,7 +183,12 @@ snapshot do ledger/circuitos):
 O `PrometheusRule` `rbx-thalamus-desktop-observability` (namespace
 `llm-gateway`) alerta para storage indisponível, ciphertext expirado não
 purgado, DB/WAL grandes, replay/chave desabilitados, `outcome_unknown`
-persistente e scrape ausente. Lacuna restante: fila/espera de admissão,
+persistente, scrape ausente, pressão de admissão, rejeições locais, razão de
+erro >5%, circuito aberto e entrega interrompida. Em 2027-01-02 todos os
+grupos `rbx.thalamus.desktop.*` foram carregados no Prometheus com
+`health=ok`, `lastError=None` e estado `inactive` (sem falso disparo), com os 3
+targets Mint/Cauê `up`; a validação de firing sintético/unit tests deve ser
+mantida junto às mudanças de regra. Lacuna restante: fila/espera de admissão,
 latência/circuit breaker/fallback e custo monitorado rateado por request só
 estão nos eventos JSON de auditoria/exporter read-only; não inferir
 custo/falha de entrega apenas de `kube_pod_status_ready`.
