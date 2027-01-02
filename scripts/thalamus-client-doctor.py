@@ -244,6 +244,122 @@ def check_token_file(path):
     return result
 
 
+def _auth_headers(token_file=None):
+    headers = {'Accept': 'application/json'}
+    token_loaded = False
+    if token_file is not None and token_file.is_file():
+        try:
+            token = token_file.read_text().strip()
+            if token:
+                headers['Authorization'] = 'Bearer ' + token
+                token_loaded = True
+        except OSError:
+            pass
+    return headers, token_loaded
+
+
+def probe_readyz(base_url, token_file=None, timeout=5.0):
+    """Read-only authenticated /readyz probe: gateway/storage/draining state."""
+    if not base_url:
+        return {'skipped': True, 'reason': 'no_base_url'}
+    target = base_url.rstrip('/') + '/readyz'
+    headers, token_loaded = _auth_headers(token_file)
+    request = urllib.request.Request(target, headers=headers, method='GET')
+    import time as _time
+    started = _time.monotonic()
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            raw = response.read(65536)
+            elapsed = round((_time.monotonic() - started) * 1000.0, 1)
+            payload = {}
+            try:
+                payload = json.loads(raw)
+            except Exception:
+                payload = {}
+            result = {
+                'ok': response.status == 200 and bool(payload.get('ready', True)),
+                'status': response.status,
+                'url': _safe_url(target),
+                'latency_ms': elapsed,
+                'auth_sent': token_loaded,
+                'ready': bool(payload.get('ready', False)),
+                'draining': bool(payload.get('draining', False)),
+                'storage': payload.get('storage'),
+                'reason': payload.get('reason'),
+                'storage_error': payload.get('storage_error'),
+                'expired_responses': payload.get('expired_responses'),
+                'response_replay': payload.get('response_replay'),
+                'unresolved_requests': payload.get('unresolved_requests'),
+            }
+            if not result['ok']:
+                result['category'] = (
+                    'draining' if result['draining'] else
+                    'storage_unavailable' if result['storage'] == 'unavailable' else
+                    str(result['reason'] or 'not_ready'))
+                result['recommendation'] = (
+                    'gateway is restarting/draining; retry shortly'
+                    if result['draining'] else
+                    'check SQLite/PVC health and THALAMUS-LEDGER-STORAGE runbook'
+                    if result['storage'] == 'unavailable' else
+                    'check /readyz reason and gateway logs/correlation')
+            return result
+    except urllib.error.HTTPError as exc:
+        elapsed = round((_time.monotonic() - started) * 1000.0, 1)
+        payload = {}
+        try:
+            payload = json.loads(exc.read(65536))
+        except Exception:
+            payload = {}
+        result = {
+            'ok': False, 'status': exc.code, 'url': _safe_url(target),
+            'latency_ms': elapsed, 'auth_sent': token_loaded,
+            'ready': bool(payload.get('ready', False)),
+            'draining': bool(payload.get('draining', False)),
+            'storage': payload.get('storage'),
+            'reason': payload.get('reason'),
+            'storage_error': payload.get('storage_error'),
+            'expired_responses': payload.get('expired_responses'),
+            'response_replay': payload.get('response_replay'),
+            'unresolved_requests': payload.get('unresolved_requests'),
+        }
+        try:
+            exc.close()
+        except Exception:
+            pass
+        if exc.code in (401, 403):
+            result['category'] = 'auth_rejected' if token_loaded else 'auth_required'
+            result['recommendation'] = 'verify token/provider auth command for /readyz'
+        elif result['draining']:
+            result['category'] = 'draining'
+            result['recommendation'] = 'gateway is restarting/draining; retry shortly'
+        elif result['storage'] == 'unavailable':
+            result['category'] = 'storage_unavailable'
+            result['recommendation'] = 'check SQLite/PVC health and THALAMUS-LEDGER-STORAGE runbook'
+        elif exc.code >= 500:
+            result['category'] = 'gateway_error'
+            result['recommendation'] = 'gateway reported not ready; check storage/policy/logs'
+        else:
+            result['category'] = 'http_error'
+        return result
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        elapsed = round((_time.monotonic() - started) * 1000.0, 1)
+        if isinstance(reason, socket.timeout) or 'timed out' in str(reason):
+            category = 'timeout'
+        elif isinstance(reason, ConnectionRefusedError) or 'refused' in str(reason):
+            category = 'connection_refused'
+        elif isinstance(reason, socket.gaierror) or 'name or service' in str(reason):
+            category = 'dns_error'
+        else:
+            category = 'connectivity_error'
+        return {'ok': False, 'status': 0, 'url': _safe_url(target),
+                'latency_ms': elapsed, 'auth_sent': token_loaded,
+                'category': category, 'error_type': type(reason).__name__}
+    except Exception as exc:
+        return {'ok': False, 'status': 0, 'url': _safe_url(target),
+                'category': 'probe_error', 'error_type': type(exc).__name__}
+
+
 def probe(base_url, token_file=None, timeout=5.0):
     if not base_url:
         return {'skipped': True, 'reason': 'no_base_url'}
@@ -341,6 +457,7 @@ def diagnose(args):
         issues.extend(token.get('issues', []))
     base_url = args.base_url or codex.get('base_url') or opencode.get('base_url')
     probe_result = {'skipped': True, 'reason': 'disabled'}
+    readyz_result = {'skipped': True, 'reason': 'disabled'}
     if not args.no_probe:
         probe_result = probe(base_url, token_path, timeout=args.timeout)
         if not probe_result.get('skipped') and not probe_result.get('ok'):
@@ -350,6 +467,20 @@ def diagnose(args):
                 severity, 'probe_' + str(category or 'failed'),
                 'Gateway /models probe failed: ' + str(category or probe_result.get('status')),
                 probe_result.get('recommendation')))
+        readyz_result = probe_readyz(base_url, token_path, timeout=args.timeout)
+        if not readyz_result.get('skipped') and not readyz_result.get('ok'):
+            category = readyz_result.get('category') or 'not_ready'
+            if category == 'draining':
+                severity = 'warning'
+            elif category == 'auth_required' and token_path is None:
+                severity = 'warning'
+            else:
+                severity = 'critical'
+            issues.append(_issue(
+                severity, 'readyz_' + str(category),
+                'Gateway /readyz probe failed: ' + str(category),
+                readyz_result.get('recommendation') or
+                'inspect source/error/phase/reconnection and THALAMUS-RESPONSE-RECOVERY.md'))
     critical = [item for item in issues if item['severity'] == 'critical']
     warnings = [item for item in issues if item['severity'] == 'warning']
     result = {
@@ -359,6 +490,7 @@ def diagnose(args):
         'token_file': None if token is None else {
             key: value for key, value in token.items() if key != 'issues'},
         'probe': probe_result,
+        'readyz_probe': readyz_result,
         'issues': issues,
         'ok': not critical,
         'critical_count': len(critical),
@@ -385,6 +517,7 @@ def main(argv=None):
         print('  codex:', result['codex'].get('base_url'), 'present=' + str(result['codex']['present']))
         print('  opencode:', result['opencode'].get('base_url'), 'present=' + str(result['opencode']['present']))
         print('  probe:', result['probe'])
+        print('  readyz probe:', result['readyz_probe'])
         for item in result['issues']:
             print('  [%s] %s: %s' % (item['severity'], item['code'], item['message']))
             if item.get('recommendation'):
