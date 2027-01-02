@@ -117,9 +117,19 @@ Testes gratuitos com o gateway renderizado e provider/policy simulados
 - Cauê normal: 60 lógicas / 72 tentativas, concorrência 8 → 72×200, 12
   replays, 0 duplicado, p50/p95/p99 41/146/289 ms.
 
-Esses números são baseline local de admissão/idempotência; não substituem
-testes em HA/multi-nó nem medem limites de CPU/rede de `tiger`/`altaica`.
-SLIs/SLOs propostos e lacunas de instrumentação em `THALAMUS-SLIS-SLO-LOAD.md`.
+Extensões 2027-01-02 (mesmo harness, sem custo):
+- Mint respostas extensas 1 MiB: 20 lógicas/25 tentativas, concorrência 4 →
+  25×200, 5 replays, 0 duplicado, DB ~22,2 MiB, WAL 0 em repouso.
+- Cauê multi-tenant/usuários: 120 lógicas/138 tentativas, 4 tenants × 8
+  usuários, concorrência 16 → 138×200, 18 replays, 0 duplicado/5xx.
+- Mint subagentes/sessões concorrentes: 160 lógicas/176 tentativas, 32
+  concorrência → 176×200, 16 replays, 0 duplicado/5xx.
+
+Esses números são baseline local de admissão/idempotência/capacidade; não
+substituem testes em HA/multi-nó nem medem limites de CPU/rede de
+`tiger`/`altaica`. Migração PostgreSQL HA e fases/gates estão em
+`THALAMUS-POSTGRES-MIGRATION-PLAN.md`; SLIs/SLOs propostos e lacunas de
+instrumentação em `THALAMUS-SLIS-SLO-LOAD.md`.
 
 ## 5. Fronteira de coordenação e pendências
 

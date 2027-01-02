@@ -17,6 +17,7 @@ Examples (from rbx-infra root):
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import Counter
 import concurrent.futures
 import http.client
@@ -93,11 +94,14 @@ def build_gateway(args, profile):
             calls.append(marker)
             counter['n'] += 1
             number = counter['n']
+        text = 'ok'
+        if args.reply_bytes > 2:
+            text = 'x' * (args.reply_bytes - 2)
         payload = {
             'id': f'resp_load_{number}',
             'output': [{'type': 'message', 'id': f'msg_load_{number}',
                         'role': 'assistant',
-                        'content': [{'type': 'output_text', 'text': 'ok'}]}],
+                        'content': [{'type': 'output_text', 'text': text}]}],
             'usage': {'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15,
                       'input_tokens_details': {'cached_tokens': 0,
                                                'cache_write_tokens': 0}},
@@ -157,6 +161,14 @@ def run(args):
         payload = {'model': 'deepseek-flash', 'input': marker}
         headers = {'Idempotency-Key': f'{marker}-key',
                    'x-session-id': f'{marker}-session'}
+        if args.multi_tenant_users > 0:
+            tenant = f'tenant-{index % max(1, args.tenants)}'
+            subject = f'user-{index % args.multi_tenant_users}'
+            claims = {'sub': subject, 'urn:zitadel:iam:org:id': tenant}
+            encoded = base64.urlsafe_b64encode(json.dumps(
+                claims, separators=(',', ':')).encode()).decode().rstrip('=')
+            headers['Authorization'] = 'Bearer header.' + encoded + '.signature'
+            headers['x-session-id'] = f'{marker}-session-{tenant}-{subject}'
         logical.append((marker, payload, headers))
     attempts = []
     for index, item in enumerate(logical):
@@ -198,6 +210,9 @@ def run(args):
             'retry_noise': args.retry_noise,
             'concurrency': args.concurrency,
             'provider_delay_ms': args.provider_delay_ms,
+            'reply_bytes': args.reply_bytes,
+            'multi_tenant_users': args.multi_tenant_users,
+            'tenants': args.tenants,
             'max_active': args.max_active,
             'max_queue': args.max_queue,
             'max_per_tenant': args.max_per_tenant,
@@ -247,6 +262,11 @@ def main():
     parser.add_argument('--duplicate-ratio', type=float, default=0.0)
     parser.add_argument('--retry-noise', type=float, default=0.0)
     parser.add_argument('--provider-delay-ms', type=int, default=25)
+    parser.add_argument('--reply-bytes', type=int, default=0,
+                        help='pad simulated provider response text to this many bytes (0=small)')
+    parser.add_argument('--multi-tenant-users', type=int, default=0,
+                        help='for caue: derive JWT tenant/user claims per request (0=default token)')
+    parser.add_argument('--tenants', type=int, default=1)
     parser.add_argument('--timeout', type=float, default=60.0)
     parser.add_argument('--run-id', default='local')
     parser.add_argument('--seed', type=int, default=7)
