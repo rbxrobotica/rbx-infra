@@ -54,6 +54,23 @@ Fora de escopo nesta preparação:
 
 ### 3.1 B0 — replay offline zero-custo (primeiro passo, sem mudança de runtime)
 
+**Implementado em 2027-01-02 (Verentir PR #18, sem chamadas de provedor):**
+`verentir/demo/desktop-router/shadow_b0.py` (+4 testes) consome o export
+redigido do ledger e labels opcionais congelados (`task_class`, `boundary`),
+usa o mesmo modelo de tarifa/cache/transferência/anti-thrashing do Verentir e
+emite oportunidades com `break_even_turns`, `net_expected_saving_usd`,
+`policy_switch`/`policy_reason` e aviso explícito de que não é evidência de
+qualidade. Evidência preliminar no backup Mint (arquivos em
+`/home/psyctl/merovelis/backups/thalamus-p3d-finops-shadow-20270102/`): 1038
+turnos com tokens/cache, custo monitorado 3.670.808 micros, cache hit 96,93%
+DeepSeek e 94,54% Luna, 5 sessões multi-turn (294 turnos), 0 policy switches
+multi-turn; oportunidades só em sessões single-turn (classificação unknown,
+sem rubrica de qualidade). Conclusão: manter afinidade/cache como default e
+repetir B0 com casos multi-turn congelados do TruthMetal antes de promover
+qualquer política. Orçamento comparativo proposto separado (USD 2.00, **não
+autorizado**) e matriz de 6 categorias × 4 casos × 2 braços em
+`verentir/openspec/changes/desktop-model-routing-evaluation/adaptive-budget-proposal.md`.
+
 1. Exportar do ledger/audit logs apenas campos redigidos já existentes:
    `request_id`/`scope_hash`, modelo executado, `route_class`,
    `classifier_source`, `attempt_index`, tokens/uso observados, custo
