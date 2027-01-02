@@ -408,7 +408,22 @@ def render(profile):
             if getattr(result, "idempotency_request_id", None):
                 extra_headers["X-Idempotency-Request-Id"] = result.idempotency_request_id
                 extra_headers["X-Idempotency-Replayed"] = "true" if replay else "false"
-            self.reply(code, data, kind, extra_headers=extra_headers)
+            try:
+                self.reply(code, data, kind, extra_headers=extra_headers)
+            except (BrokenPipeError, ConnectionResetError):
+                if getattr(result, "idempotency_request_id", None):
+                    try:
+                        IDEMPOTENCY.record_delivery(result.idempotency_request_id, False,
+                                                    replayed=replay)
+                    except Exception:
+                        pass
+                raise
+            if getattr(result, "idempotency_request_id", None):
+                try:
+                    IDEMPOTENCY.record_delivery(result.idempotency_request_id, True,
+                                                replayed=replay)
+                except Exception:
+                    pass
             if not is_backend:
                 log_event("inference_response", correlation_id=self.correlation_id,
                           tenant=tenant, user=user, path=path, status=code,
@@ -561,6 +576,8 @@ IDEMPOTENCY = RequestLedger(
     replay_enabled=os.environ.get("THALAMUS_RESPONSE_REPLAY", "0") == "1",
     response_retention_seconds=float(
         os.environ.get("THALAMUS_RESPONSE_RETENTION_SECONDS", "900")),
+    response_store_limit_bytes=int(
+        os.environ.get("THALAMUS_RESPONSE_STORE_LIMIT_BYTES", "134217728")),
     lease_seconds=float(os.environ.get("THALAMUS_REQUEST_LEASE_SECONDS", "600")),
     limits=_LEDGER_LIMITS or None,
 )
@@ -606,6 +623,7 @@ def readiness_state():
     payload["storage"] = "ok" if ROUTER.database else "ephemeral"
     payload["coordination"] = coordination
     payload["requests"] = summary.get("requests", {{}})
+    payload["delivery_states"] = summary.get("delivery_states", {{}})
     payload["exposure_micros"] = summary.get("exposure_micros", 0)
     payload["unresolved_requests"] = sum(
         int(summary.get("requests", {{}}).get(name, 0))
