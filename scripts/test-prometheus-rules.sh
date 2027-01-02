@@ -31,7 +31,8 @@ podman run --rm -v "$root:/repo:ro" -v "$work/rules:/rules" "$python_image" sh -
     --only-binary :all: --require-hashes \
     -r /repo/scripts/tests/prometheus-rules/requirements.txt
   python -I /repo/scripts/extract-prometheus-rules.py \
-    /repo/platform/monitoring/kube-prometheus-stack.yml /rules'
+    /repo/platform/monitoring/kube-prometheus-stack.yml /rules
+  python -I /repo/scripts/extract-thalamus-prometheus-rules.py /repo /rules'
 cp "$root"/scripts/tests/prometheus-rules/*.test.yml "$work/"
 # The prometheus image runs as nobody, and mktemp -d is 0700.
 chmod -R a+rX "$work"

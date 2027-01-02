@@ -159,7 +159,7 @@ spec:
             description: "Ledger rows remain outcome_unknown for 15m. Reconcile against provider/audit evidence using THALAMUS-RESPONSE-RECOVERY.md; never redispatched automatically."
         - alert: RBXThalamusDesktopScrapeMissing
           expr: |
-            (count(up{kubernetes_namespace="llm-gateway",kubernetes_pod_name=~"mint-deepseek-.*|thalamus-caue-.*"}) == 0)
+            absent(up{kubernetes_namespace="llm-gateway",kubernetes_pod_name=~"mint-deepseek-.*|thalamus-caue-.*"})
           for: 5m
           labels:
             severity: warning
