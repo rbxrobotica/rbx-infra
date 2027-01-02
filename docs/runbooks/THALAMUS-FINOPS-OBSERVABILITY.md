@@ -94,11 +94,35 @@ Cadeia de correlação sem conteúdo: `X-Correlation-Id` (ou gerado) →
 `response_delivery`/`inference_response`.
 
 Alertas Kubernetes já existentes (`RBXThalamus*`, `RBXDesktopGateway*`,
-`RBXNode*`). Lacuna conhecida: métricas Prometheus de fila/circuit/disconnect/
-`outcome_unknown`/custo monitorado ainda dependem de exporter/coletor
-dedicado; até lá, os eventos JSON de auditoria e este exportador são a fonte
-operacional diagnóstica. Não inferir custo/falha de entrega apenas de
-`kube_pod_status_ready`.
+`RBXNode*`) e, desde 2027-01-02, o endpoint `/metrics` dos gateways desktop
+(Mint `:18192` no listener desktop; Cauê `:4000` no listener de callback,
+necessário porque o front Cauê é loopback-only para Tailscale). O endpoint
+expõe somente gauges agregados do ledger/armazenamento/coordenação, sem
+prompt/resposta/token/segredo; o scrape do Prometheus usa as anotações
+`prometheus.io/scrape` (job `kubernetes-pods-annotations`) e o NetworkPolicy
+`mint-deepseek` permite ingress do namespace `monitoring` na porta 18192.
+
+Métricas principais (`thalamus_*`):
+- `thalamus_ready`, `thalamus_draining`, `thalamus_storage_up`;
+- `thalamus_request_states{state}`, `thalamus_attempt_states{settlement_state}`,
+  `thalamus_delivery_states{delivery_state}`, `thalamus_unresolved_requests`;
+- `thalamus_expired_responses`, `thalamus_expired_response_ciphertext_bytes`;
+- `thalamus_exposure_micros` (exposição corrente ADR-0031; não é custo
+  monitorado nem faturado);
+- `thalamus_response_replay_enabled`, `_key_present`, `_retention_seconds`,
+  `thalamus_response_store_limit_bytes`;
+- `thalamus_storage_database_bytes`, `_wal_bytes`, `_page_size`,
+  `_page_count`, `_freelist_count`, `_auto_vacuum`;
+- `thalamus_coordination_active_slots`, `_expired_slots`,
+  `_active_conversations`, `_expired_conversations`.
+
+O `PrometheusRule` `rbx-thalamus-desktop-observability` (namespace
+`llm-gateway`) alerta para storage indisponível, ciphertext expirado não
+purgado, DB/WAL grandes, replay/chave desabilitados, `outcome_unknown`
+persistente e scrape ausente. Lacuna restante: fila/espera de admissão,
+latência/circuit breaker/fallback e custo monitorado rateado por request só
+estão nos eventos JSON de auditoria/exporter read-only; não inferir
+custo/falha de entrega apenas de `kube_pod_status_ready`.
 
 ## 5. Limites e governança
 

@@ -483,7 +483,17 @@ cost and delivery/audit anomalies without prompts or credentials
   supported by setting the new active `THALAMUS_RESPONSE_KEY` while listing
   previous keys in `THALAMUS_RESPONSE_PREVIOUS_KEYS`: old ciphertext decrypts
   during the retention window and new responses encrypt with the active key
-  (see `docs/runbooks/THALAMUS-LEDGER-STORAGE.md`). Expired or corrupted ciphertext is purged, never delivered,
+  (see `docs/runbooks/THALAMUS-LEDGER-STORAGE.md`).
+
+`/metrics` exposes aggregate Prometheus gauges for the ledger (request,
+attempt and delivery states, expired ciphertext, exposure, replay
+configuration, SQLite page/freelist/WAL sizes) and shared coordination
+(active/expired slots and conversations). It contains no prompts, response
+bodies, keys or identifiers. Mint serves it on the desktop listener (`18192`);
+Cauê serves it on the callback listener (`4000`) because its front listener is
+loopback-only behind Tailscale. Both deployments carry `prometheus.io/scrape`
+annotations and `apps/prod/llm-gateway/desktop-router/thalamus-desktop-metrics-prometheusrule.yml`
+defines the alerts; see `docs/runbooks/THALAMUS-FINOPS-OBSERVABILITY.md`. Expired or corrupted ciphertext is purged, never delivered,
   and the request becomes `completed_no_replay`; reuse returns 409
   `idempotency_response_unavailable` rather than dispatching again. Replayed
   responses avoid admission and provider dispatch and include

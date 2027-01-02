@@ -15,6 +15,7 @@ resources:
   - thalamus-caue-serviceaccount.yml
   - thalamus-caue-deploy.yml
   - thalamus-caue-callback-service.yml
+  - thalamus-desktop-metrics-prometheusrule.yml
 
 configMapGenerator:
   - name: mint-deepseek-code
