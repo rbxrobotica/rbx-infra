@@ -725,7 +725,7 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
                 maintenance()
             except Exception as exc:
                 log_event("desktop_maintenance_failed",
-                          error=type(exc).__name__)
+                          error=type(exc).__name__, detail=str(exc)[:200])
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -737,7 +737,8 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
         try:
             maintenance()
         except Exception as exc:
-            log_event("desktop_maintenance_failed", error=type(exc).__name__)
+            log_event("desktop_maintenance_failed", error=type(exc).__name__,
+                      detail=str(exc)[:200])
         threading.Thread(target=maintenance_loop, daemon=True).start()
     while drain.ready():
         time.sleep(0.1)

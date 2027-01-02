@@ -24,9 +24,29 @@ API de coordenação autenticada**, sem perder:
 - isolamento multi-tenant/usuário, filas/limites e circuit breaker;
 - rotação de chaves de resposta sem indisponibilidade de replay.
 
-Não-objetivos da primeira migração: mover ciphertext para object storage
-(reavaliar apenas se o ciphertext ativo exceder materialmente 128 MiB),
-roteamento adaptativo/live ou mudanças de UX.
+Não-objetivos da primeira migração: roteamento adaptativo/live ou mudanças de
+UX. O armazenamento de ciphertext grande deve ser avaliado já na Fase 1
+(separar blobs do caminho transacional/objeto/compressão) por causa da
+recorrência P0; a decisão final depende de benchmark/custo.
+
+## 1.1 Gatilho de antecipação (recorrência P0 em 2027-01-02 ~18:17 UTC)
+
+A recorrência de contenção de lock SQLite (detalhes em
+`THALAMUS-LEDGER-STORAGE.md` §1.1 e ADR-0506) — segundo P0 de persistência no
+mesmo dia — ativa a recomendação de **antecipar a preparação da migração**:
+
+- Concluir os gates de Fase 0 com prioridade (N-1/CPU do `tiger`, PostgreSQL
+  HA/DCS/PgBouncer/PgBackRest/PITR) e autorizar o início da Fase 1
+  (schema/coordination API/fencing/testes) em paralelo, sem migrar produção.
+- Incluir no desenho da Fase 1 o desacoplamento dos BLOBs grandes de resposta
+  (~2 MiB/resposta) do caminho transacional principal (armazenamento
+  dedicado/objeto/compressão) e teste de contenção sob CPU/IO pressionados;
+  apenas trocar SQLite por PostgreSQL mantendo um único writer/locks longos
+  não elimina a causa de saturação de CPU/I/O do nó.
+- Definir gatilho operacional: nova falha P0 de persistência que afete
+  requests em produção => congelar novas funcionalidades/tenants e escalar
+  orçamento/capacidade para executar a migração; não fazer cutover emergencial
+  sem HA, fencing, backfill/reconciliação e rollback aprovados.
 
 ## 2. Estado observado do SQLite (produção, 2027-01-02)
 
@@ -184,5 +204,7 @@ roteamento adaptativo/live ou mudanças de UX.
   storage/rede e agenda de drills; confirmar orçamento.
 - **Thalamus:** após autorização, iniciar Fase 1 (API/schema/testes) sem
   tocar produção; manter SQLite endurecido e monitorado até cutover aprovado.
+  Em paralelo, prototipar o desacoplamento/compressão de respostas grandes e
+  testes de contenção sob CPU/IO pressionados, para não repetir o P0 no alvo.
 - **Operador:** autorização explícita por fase; nenhuma contratação/migração
   implícita nesta rodada.

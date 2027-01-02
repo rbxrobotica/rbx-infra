@@ -29,6 +29,63 @@ como modo interino). Nenhuma migração arquitetural foi executada nesta rodada.
   `response_purge_failed` e sem bloquear o ledger (linha expirada permanece
   não-replayable por `response_expires <= now`).
 
+## 1.1 Recorrência P0: contenção de lock SQLite (2027-01-02 ~18:17 UTC)
+
+- **Evidência:** `response_purge_failed` com `OperationalError` em
+  `phase=select`; `desktop_maintenance_failed` (`OperationalError`);
+  `request_ledger_error` em `phase=finish_exception` para o request
+  `eabbcaf6...`/correlation `60037b725a09835040ec40cc39202b5a`; HTTP 503
+  `gateway_unavailable` com `dispatch_occurred=false` em `n47wb` (18:17:24
+  `bdaaf...`, 18:17:33 `60037...`, 18:17:39 `b0a0...`) e uma 503 adjacente em
+  `7s986` (18:17:55 `295c...`); pods continuaram Ready (probes TCP);
+  `/metrics` não foi raspado nos ciclos ~18:17:30/18:18:00. O request
+  `eabb...` ficou `active` após falha do `finish_exception`, sem
+  `provider_dispatch_recorded`/tentativa dispatchada, e só foi recuperado
+  como `not_executed`/`process_crash_before_dispatch` (tentativa
+  `not_dispatched/released`, `actual_micros=0`) no ciclo de manutenção de
+  18:27:05 (lease 600 s).
+- **Causa raiz:** respostas `gpt-6-luna` têm ~2,1–2,4 MiB de ciphertext por
+  resposta (observado no ledger: 2.109.884–2.445.136 bytes; 14 respostas
+  ativas ≈30,9 MiB). Cada resposta era cifrada e gravada dentro de uma
+  transação `BEGIN IMMEDIATE` de escrita (`finish_result`);
+  `begin`/`finish_result` também executavam purge de BLOBs expirados no
+  caminho de request, e `snapshot()`/`readyz`/coordenação/circuito usavam
+  `BEGIN IMMEDIATE` até para leituras. Em 18:16–18:18 o nó `tiger` estava
+  saturado (load1 ~18–23, CPU idle muito baixo, picos de espera de disco);
+  uma transação de conclusão de resposta (~6,7 s no request `f23c...`) e
+  reescritas de BLOBs mantiveram o write lock além do `busy_timeout=5 s`,
+  fazendo os demais writers das duas réplicas falharem com `OperationalError`
+  (classe `database is locked`/timeout; o log antigo registrava apenas o nome
+  da exceção). A leitura de `/metrics` também bloqueou por depender de
+  `BEGIN IMMEDIATE`.
+- **Correção aplicada:** cifrar a resposta **antes** da transação de escrita;
+  caminho rápido read-only para replay/expiração/`in_progress`/terminais e
+  para `snapshot`/`lookup`/estimativa/estatísticas (transações WAL deferidas,
+  sem writer lock); purge de ciphertext removido do caminho de request e
+  mantido apenas na manutenção periódica; `busy_timeout` configurável via
+  `THALAMUS_SQLITE_BUSY_TIMEOUT_MS` (padrão **15000 ms**) aplicado a
+  ledger/coordenação/circuito/afinidade; `finish_exception` com falha é
+  enfileirado em memória e redrenado pela manutenção (mesmo owner/lease;
+  nunca redespacha; se o lease expirar, recovery normal assume); logs de
+  falha incluem `detail` da exceção SQLite (truncado, sem conteúdo de
+  request/resposta); testes de regressão cobrem replay/leitura sob lock,
+  cifragem fora da transação, finalização adiada e lock fail-closed.
+- **Impacto financeiro/continuidade:** as 503 ocorreram antes de dispatch
+  (`dispatch_occurred=false`), sem custo de provedor; o request `eabb...` foi
+  liquidado como `not_executed`/exposição liberada; nenhuma duplicata foi
+  despachada; a resposta concluída `f23c...` permaneceu no ledger e foi
+  entregue ao cliente (o registro de delivery falhou durante o lock e ficou
+  `not_delivered`, sem impacto de cobrança). O replay e a idempotência foram
+  preservados.
+- **Recomendação ADR-0506:** este é o segundo P0 de persistência SQLite no
+  mesmo dia (purge em massa + contenção de lock). **Antecipar a migração**
+  como prioridade: concluir Fase 0 (capacidade/N-1/PostgreSQL HA) e iniciar
+  Fase 1 (schema/API/fencing) em paralelo; incluir no desenho a separação
+  dos BLOBs grandes de resposta do caminho transacional (ex.: armazenamento
+  dedicado/objeto/compressão) e benchmarking de escrita sob CPU/IO
+  pressionados; não executar cutover emergencial sem HA/fencing/rollback
+  aprovados.
+
 ## 2. Estado medido do armazenamento (2027-01-02; atualizado após P2/P3)
 
 - Banco Mint após manutenção/purga e métricas P3 (2027-01-02): **139.669.504
@@ -57,13 +114,15 @@ como modo interino). Nenhuma migração arquitetural foi executada nesta rodada.
 
 ## 3. Endurecimento operacional implementado (SQLite interino)
 
-- **Purge contínuo mesmo sem tráfego:** thread daemon no bridge executa
-  `RequestLedger.maintenance()` no startup e a cada 30 s
+- **Purge contínuo mesmo sem tráfego (somente manutenção):** thread daemon no
+  bridge executa `RequestLedger.maintenance()` no startup e a cada 30 s
   (`THALAMUS_MAINTENANCE_INTERVAL_SECONDS`), drenando até 16 linhas expiradas
-  por ciclo (`THALAMUS_MAINTENANCE_PURGE_LIMIT`), recuperando leases expirados,
-  limpando `shared_slots/shared_conversations` expirados e executando
+  por ciclo (`THALAMUS_MAINTENANCE_PURGE_LIMIT`), retentando finalizações
+  adiadas, recuperando leases expirados, limpando
+  `shared_slots/shared_conversations` expirados e executando
   `PRAGMA wal_checkpoint(PASSIVE)` após purgas. Log `ledger_maintenance` só
-  quando há trabalho; falhas não bloqueiam requests.
+  quando há trabalho; falhas não bloqueiam requests e registram `detail`.
+  Caminhos de request não executam purge de BLOBs grandes.
 - `/readyz` expõe `expired_responses: {count, ciphertext_bytes}` para detectar
   retenção vencida/purge atrasado.
 - **Rotação de chaves:** `ResponseVault` aceita chaves anteriores
@@ -75,6 +134,11 @@ como modo interino). Nenhuma migração arquitetural foi executada nesta rodada.
 - **Retenção/limites:** retenção máxima 900 s (rejeita >900 no startup),
   12 MiB por resposta, 128 MiB de ciphertext total; não armazenar acima do
   limite (`completed_no_replay`, `response_replay_skipped`).
+- **Contenção de escrita:** `THALAMUS_SQLITE_BUSY_TIMEOUT_MS` (padrão
+  15000 ms); cifragem de resposta fora de `BEGIN IMMEDIATE`; leituras de
+  métricas/snapshot/lookup/replay usando transações WAL deferidas; purge de
+  BLOBs apenas na manutenção; `finish_exception` adiado e redrenado sem
+  aguardar o lease de 600 s. Detalhes em §1.1.
 - **Interrupções abruptas:** WAL/transações preservam respostas concluídas
   (replay após reinício); requests `active` após crash permanecem reservados
   até o lease de 600 s e são reconciliáveis (`outcome_unknown`), sem

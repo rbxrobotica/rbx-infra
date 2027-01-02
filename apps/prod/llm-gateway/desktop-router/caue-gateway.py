@@ -709,6 +709,15 @@ ADMISSION_DEADLINE_SECONDS = 30.0
 CORRELATION_PATTERN = re.compile(r'[A-Za-z0-9_.:-]{8,128}')
 
 
+def sqlite_connect(database, busy_timeout_ms=None):
+    """Open SQLite with explicit busy timeout for shared-volume writers."""
+    if busy_timeout_ms is None:
+        busy_timeout_ms = int(os.environ.get('THALAMUS_SQLITE_BUSY_TIMEOUT_MS', '15000'))
+    conn = sqlite3.connect(database, timeout=max(0, busy_timeout_ms) / 1000.0)
+    conn.execute(f'PRAGMA busy_timeout={int(max(0, busy_timeout_ms))}')
+    return conn
+
+
 def log_event(event, **fields):
     """Emit a credential-free, machine-readable operational event."""
     payload = {'event': event}
@@ -1287,10 +1296,27 @@ class CircuitBreaker:
     @contextlib.contextmanager
     def transaction(self):
         with self.lock, contextlib.ExitStack() as stack:
-            conn = self.memory if self.memory is not None else stack.enter_context(contextlib.closing(sqlite3.connect(self.database)))
+            conn = self.memory if self.memory is not None else stack.enter_context(contextlib.closing(sqlite_connect(self.database)))
             with conn:
                 conn.execute('BEGIN IMMEDIATE')
                 yield conn
+
+    @contextlib.contextmanager
+    def _read_transaction(self):
+        with self.lock, contextlib.ExitStack() as stack:
+            if self.memory is not None:
+                yield self.memory
+                return
+            conn = stack.enter_context(contextlib.closing(sqlite_connect(self.database)))
+            try:
+                conn.execute('PRAGMA query_only=ON')
+                conn.execute('BEGIN')
+                yield conn
+            finally:
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
 
     def acquire(self, model):
         now = self.clock()
@@ -1309,7 +1335,7 @@ class CircuitBreaker:
     def wait_info(self, model):
         """Return (retry_after_seconds, absolute_epoch) when a circuit blocks dispatch."""
         now = self.clock()
-        with self.transaction() as conn:
+        with self._read_transaction() as conn:
             row = conn.execute('SELECT state, eligible FROM circuits WHERE model=?', (model,)).fetchone()
         if row and row[0] in ('open', 'half_open') and row[1] > now:
             remaining = row[1] - now
@@ -1320,7 +1346,7 @@ class CircuitBreaker:
     def snapshot(self, now=None):
         """Return circuit-breaker state for /metrics (no prompt/user data)."""
         now = self.clock() if now is None else now
-        with self.transaction() as conn:
+        with self._read_transaction() as conn:
             rows = conn.execute(
                 'SELECT model,state,failures,eligible,last_failure '
                 'FROM circuits ORDER BY model').fetchall()
@@ -1379,7 +1405,7 @@ class RouteState:
         else:
             self.coordination = None
         if database:
-            with contextlib.closing(sqlite3.connect(database)) as conn, conn:
+            with contextlib.closing(sqlite_connect(database)) as conn, conn:
                 conn.execute('CREATE TABLE IF NOT EXISTS affinity (key TEXT PRIMARY KEY, model TEXT NOT NULL)')
                 conn.execute('CREATE TABLE IF NOT EXISTS replays (thread TEXT PRIMARY KEY, retired TEXT NOT NULL)')
                 conn.execute('CREATE TABLE IF NOT EXISTS callbacks (handle TEXT PRIMARY KEY, digest TEXT NOT NULL, summary TEXT NOT NULL, expires REAL NOT NULL, audit TEXT)')
@@ -1635,7 +1661,7 @@ class RouteState:
     @contextlib.contextmanager
     def callback_connection(self):
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn, conn:
                 yield conn
         except sqlite3.Error as exc:
             raise OSError('callback storage unavailable') from exc
@@ -1678,7 +1704,7 @@ class RouteState:
             return {self.pins[self._scoped(tenant, key)]
                     for key in keys if self._scoped(tenant, key) in self.pins}
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn:
                 self._check_owner(conn, tenant, keys)
                 models, legacy = set(), {}
                 for key in set(keys):
@@ -1736,7 +1762,7 @@ class RouteState:
                 self.pins.popitem(last=False)
             return
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn, conn:
                 conn.execute('BEGIN IMMEDIATE')
                 self._check_owner(conn, tenant, keys)
                 self._record_owners(conn, tenant, keys)
@@ -1768,7 +1794,7 @@ class RouteState:
         if not self.database:
             return self.migrated.get(scoped)
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn:
                 row = conn.execute('SELECT retired FROM replays WHERE thread = ?', (self.fingerprint(scoped),)).fetchone()
                 if not row:
                     row = conn.execute(
@@ -1818,7 +1844,7 @@ class RouteState:
                 self.migrated[replay_key] = recorded
                 return
             try:
-                with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+                with contextlib.closing(sqlite_connect(self.database)) as conn, conn:
                     conn.execute('BEGIN IMMEDIATE')
                     self._check_owner(conn, tenant, keys)
                     self._record_owners(conn, tenant, keys)
@@ -2627,9 +2653,18 @@ class RequestLedger:
                  response_previous_keys=None,
                  response_retention_seconds=DEFAULT_RESPONSE_RETENTION_SECONDS,
                  response_store_limit_bytes=DEFAULT_RESPONSE_STORE_LIMIT_BYTES,
-                 lease_seconds=DEFAULT_LEASE_SECONDS, limits=None, clock=time.time):
+                 lease_seconds=DEFAULT_LEASE_SECONDS, limits=None, clock=time.time,
+                 busy_timeout_ms=None):
         self.database = database or None
         self.clock = clock
+        if busy_timeout_ms is None:
+            busy_timeout_ms = int(os.environ.get(
+                'THALAMUS_SQLITE_BUSY_TIMEOUT_MS', '15000'))
+        if type(busy_timeout_ms) is not int or busy_timeout_ms < 0:
+            raise ValueError('busy_timeout_ms must be a non-negative integer')
+        self.busy_timeout_ms = busy_timeout_ms
+        self._deferred_exceptions = []
+        self._deferred_lock = threading.Lock()
         self.lease_seconds = float(lease_seconds)
         requested_retention = float(response_retention_seconds)
         if requested_retention > MAX_RESPONSE_RETENTION_SECONDS:
@@ -2763,9 +2798,9 @@ class RequestLedger:
                     conn.rollback()
                     raise
             return
-        conn = sqlite3.connect(self.database, timeout=5.0)
+        conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
         try:
-            conn.execute('PRAGMA busy_timeout=5000')
+            conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
             conn.execute('BEGIN IMMEDIATE')
             yield conn
             conn.commit()
@@ -2773,6 +2808,26 @@ class RequestLedger:
             conn.rollback()
             raise
         finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def _read_transaction(self):
+        """Deferred read transaction: WAL readers never take the writer lock."""
+        if self._memory is not None:
+            with self._lock:
+                yield self._memory
+            return
+        conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
+        try:
+            conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            yield conn
+        finally:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
             conn.close()
 
     def health(self, now=None):
@@ -2819,14 +2874,15 @@ class RequestLedger:
         """
         now = self.clock() if now is None else now
         try:
-            with self._transaction() as conn:
+            with self._read_transaction() as conn:
                 rows = conn.execute(
                     'SELECT request_id FROM request_ledger '
                     'WHERE response_expires IS NOT NULL AND response_expires <= ? '
                     'ORDER BY response_expires, request_id LIMIT ?',
                     (now, max(1, int(limit)))).fetchall()
         except sqlite3.Error as exc:
-            _log('response_purge_failed', error=type(exc).__name__, phase='select')
+            _log('response_purge_failed', error=type(exc).__name__,
+                 detail=str(exc)[:200], phase='select')
             return 0
         purged = 0
         for (request_id,) in rows:
@@ -2840,7 +2896,7 @@ class RequestLedger:
                         'AND response_expires <= ?', (request_id, now)).rowcount
             except sqlite3.Error as exc:
                 _log('response_purge_failed', error=type(exc).__name__,
-                     request_id=request_id, phase='update')
+                     detail=str(exc)[:200], request_id=request_id, phase='update')
                 break
         return purged
 
@@ -2955,7 +3011,61 @@ class RequestLedger:
         now = self.clock() if now is None else now
         request_id = hashlib.sha256(f'{tenant}\0{client}\0{key}'.encode('utf-8')).hexdigest()
         owner = secrets.token_hex(16)
-        self._purge_expired_responses(now)
+        # Read-only fast path: replay, expired responses, in-progress lease
+        # checks and terminal states do not need the SQLite writer lock. This
+        # keeps retries observable/serving even while another process writes
+        # a large encrypted response.
+        try:
+            with self._read_transaction() as conn:
+                row = conn.execute(
+                    'SELECT request_id,fingerprint,state,owner,lease_expires,response_status,'
+                    'response_kind,response_enc,response_expires,response_stored,dispatch_started '
+                    'FROM request_ledger WHERE request_id=?', (request_id,)).fetchone()
+        except sqlite3.Error:
+            row = None
+        if row is not None:
+            (_, stored_fp, state, current_owner, lease, response_status, response_kind,
+             response_enc, response_expires, response_stored, stored_dispatch) = row
+            if stored_fp != fingerprint:
+                raise LedgerDenied('idempotency_key_conflict',
+                                   'Idempotency key is bound to a different request payload',
+                                   status=409, phase='idempotency', category='conflict')
+            if state == 'active' and current_owner and lease and lease > now:
+                return RequestAdmission('in_progress', request_id=request_id,
+                                        fingerprint=fingerprint, state=state,
+                                        request_key_source=key_source)
+            if state in ('completed', 'completed_no_replay'):
+                if (state == 'completed' and response_stored and response_enc
+                        and self.replay_enabled):
+                    if response_expires and response_expires > now and self.vault:
+                        try:
+                            plain = self.vault.decrypt(bytes(response_enc), request_id)
+                            return RequestAdmission(
+                                'replay', request_id=request_id, fingerprint=fingerprint,
+                                state=state, response_status=response_status or 200,
+                                response_kind=response_kind or 'application/json',
+                                response_body=plain, request_key_source=key_source)
+                        except (ValueError, TypeError):
+                            with self._transaction() as conn:
+                                conn.execute(
+                                    "UPDATE request_ledger SET state='completed_no_replay', "
+                                    'response_enc=NULL, response_stored=0, updated_at=? '
+                                    "WHERE request_id=? AND state='completed'",
+                                    (now, request_id))
+                            _log('response_replay_failed', request_id=request_id)
+                            return RequestAdmission('replay_unavailable', request_id=request_id,
+                                                    fingerprint=fingerprint,
+                                                    state='completed_no_replay',
+                                                    request_key_source=key_source)
+                return RequestAdmission('replay_unavailable', request_id=request_id,
+                                        fingerprint=fingerprint, state=state,
+                                        request_key_source=key_source)
+            if state in ('outcome_unknown', 'rejected', 'reconciled_not_executed',
+                         'reconciled_unavailable'):
+                outcome = state if state != 'reconciled_not_executed' else 'not_executed'
+                return RequestAdmission(outcome, request_id=request_id,
+                                        fingerprint=fingerprint, state=state,
+                                        request_key_source=key_source)
         with self._transaction() as conn:
             row = conn.execute(
                 'SELECT request_id,fingerprint,state,owner,lease_expires,response_status,'
@@ -3315,9 +3425,10 @@ class RequestLedger:
                     ambiguous = True
         return ambiguous
 
-    def finish_exception(self, request_id, owner, exc, *, now=None):
+    def finish_exception(self, request_id, owner, exc=None, *, now=None, reason=None):
         now = self.clock() if now is None else now
-        reason = getattr(exc, 'reason_code', None) or type(exc).__name__
+        reason = (reason or getattr(exc, 'reason_code', None)
+                  or (type(exc).__name__ if exc is not None else 'unknown'))
         with self._transaction() as conn:
             if not self._owns_active_request_locked(conn, request_id, owner, now):
                 return None
@@ -3336,6 +3447,44 @@ class RequestLedger:
              reason=final_reason, exception=True)
         return state
 
+    def defer_finish_exception(self, request_id, owner, exc=None, *, reason=None):
+        """Queue a failed exception finalization for bounded in-process retry."""
+        reason = (reason or getattr(exc, 'reason_code', None)
+                  or (type(exc).__name__ if exc is not None else 'unknown'))
+        with self._deferred_lock:
+            if len(self._deferred_exceptions) >= 1024:
+                self._deferred_exceptions = self._deferred_exceptions[-512:]
+            self._deferred_exceptions.append((request_id, owner, str(reason)[:120]))
+        return True
+
+    def drain_deferred_exceptions(self, now=None):
+        """Retry failed finish_exception calls after transient storage errors.
+
+        If ownership/lease was already lost, finish_exception returns None and
+        the normal lease recovery path owns the row. Transient sqlite errors
+        are re-queued for the next maintenance cycle; no provider dispatch is
+        performed here and dispatch/outcome_unknown markers in SQLite remain
+        authoritative.
+        """
+        now = self.clock() if now is None else now
+        with self._deferred_lock:
+            pending = self._deferred_exceptions
+            self._deferred_exceptions = []
+        finalized = 0
+        requeue = []
+        for request_id, owner, reason in pending:
+            try:
+                self.finish_exception(request_id, owner, now=now, reason=reason)
+                finalized += 1
+            except sqlite3.Error as exc:
+                _log('deferred_finalization_failed', request_id=request_id,
+                     error=type(exc).__name__, detail=str(exc)[:200])
+                requeue.append((request_id, owner, reason))
+        if requeue:
+            with self._deferred_lock:
+                self._deferred_exceptions = requeue + self._deferred_exceptions
+        return finalized
+
     def finish_result(self, request_id, owner, result, *, now=None):
         now = self.clock() if now is None else now
         status = int(result[0])
@@ -3343,7 +3492,17 @@ class RequestLedger:
         data = result[2]
         reason = getattr(result, 'reason', None)
         provider_status = getattr(result, 'provider_status', None)
-        self._purge_expired_responses(now)
+        prepared_enc = None
+        encrypt_failed = False
+        if (status == 200 and self.replay_enabled and self.vault is not None
+                and isinstance(data, (bytes, bytearray))
+                and len(data) <= MAX_RESPONSE_BYTES):
+            try:
+                prepared_enc = self.vault.encrypt(bytes(data), request_id)
+            except (ValueError, TypeError) as exc:
+                encrypt_failed = True
+                _log('response_replay_skipped', request_id=request_id,
+                     reason='encrypt_failed', error=type(exc).__name__)
         with self._transaction() as conn:
             if not self._owns_active_request_locked(conn, request_id, owner, now):
                 return None
@@ -3356,22 +3515,18 @@ class RequestLedger:
             response_expires = None
             if status == 200 and completed_attempt and not ambiguous:
                 state = 'completed_no_replay'
-                if (self.replay_enabled and self.vault is not None
-                        and isinstance(data, (bytes, bytearray)) and len(data) <= MAX_RESPONSE_BYTES):
+                if prepared_enc is not None:
                     stored_bytes = conn.execute(
                         'SELECT COALESCE(SUM(LENGTH(response_enc)),0) FROM request_ledger '
                         'WHERE response_enc IS NOT NULL').fetchone()[0]
-                    if stored_bytes + len(data) + 32 > self.response_store_limit_bytes:
+                    if stored_bytes + len(prepared_enc) + 32 > self.response_store_limit_bytes:
                         _log('response_replay_skipped', request_id=request_id,
                              reason='store_limit', response_bytes=len(data))
                     else:
-                        try:
-                            response_enc = self.vault.encrypt(bytes(data), request_id)
-                            response_stored = 1
-                            response_expires = now + self.retention_seconds
-                            state = 'completed'
-                        except (ValueError, TypeError):
-                            state = 'completed_no_replay'
+                        response_enc = prepared_enc
+                        response_stored = 1
+                        response_expires = now + self.retention_seconds
+                        state = 'completed'
             elif status == 200:
                 # Never record a completed paid receipt without a dispatch marker.
                 state = 'outcome_unknown' if ambiguous else 'not_executed'
@@ -3519,7 +3674,7 @@ class RequestLedger:
         return target_state
 
     def lookup(self, request_id):
-        with self._transaction() as conn:
+        with self._read_transaction() as conn:
             row = conn.execute(
                 'SELECT tenant,client,user_label,session_hash,key_source,fingerprint,'
                 'state,owner,lease_expires,'
@@ -3550,7 +3705,7 @@ class RequestLedger:
 
     def snapshot(self):
         now = self.clock()
-        with self._transaction() as conn:
+        with self._read_transaction() as conn:
             states = dict(conn.execute(
                 'SELECT state,COUNT(*) FROM request_ledger GROUP BY state').fetchall())
             attempts = dict(conn.execute(
@@ -3641,7 +3796,7 @@ class RequestLedger:
         This is an estimate for operational benefit tracking, never billed or
         reconciled cost (ADR-0031).
         """
-        with self._transaction() as conn:
+        with self._read_transaction() as conn:
             row = conn.execute(
                 "SELECT COALESCE(SUM(CASE WHEN settlement_state='settled' "
                 'THEN COALESCE(actual_micros,0) '
@@ -3660,9 +3815,9 @@ class RequestLedger:
                   'wal_bytes': (path.parent / (path.name + '-wal')).stat().st_size
                   if (path.parent / (path.name + '-wal')).exists() else 0}
         try:
-            conn = sqlite3.connect(self.database, timeout=5.0)
+            conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
             try:
-                conn.execute('PRAGMA busy_timeout=5000')
+                conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
                 page_size = conn.execute('PRAGMA page_size').fetchone()[0]
                 page_count = conn.execute('PRAGMA page_count').fetchone()[0]
                 freelist_count = conn.execute('PRAGMA freelist_count').fetchone()[0]
@@ -3688,9 +3843,9 @@ class RequestLedger:
             return None
         if mode not in ('PASSIVE', 'FULL', 'RESTART', 'TRUNCATE'):
             raise ValueError('unsupported checkpoint mode')
-        conn = sqlite3.connect(self.database, timeout=5.0)
+        conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
         try:
-            conn.execute('PRAGMA busy_timeout=5000')
+            conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
             return conn.execute(f'PRAGMA wal_checkpoint({mode})').fetchone()
         except sqlite3.Error:
             return None
@@ -3700,14 +3855,16 @@ class RequestLedger:
     def maintenance(self, now=None, purge_limit=16):
         """Periodic safe cleanup even when no new requests arrive."""
         now = self.clock() if now is None else now
+        deferred = self.drain_deferred_exceptions(now)
         recovered = self.recover_expired(now)
         purged = self._purge_expired_responses(now, limit=purge_limit)
         checkpoint = self.checkpoint('PASSIVE') if purged else None
-        if recovered or purged:
+        if deferred or recovered or purged:
             _log('ledger_maintenance', recovered=len(recovered),
-                 purged_responses=purged, checkpoint=checkpoint)
+                 purged_responses=purged, deferred_finalized=deferred,
+                 checkpoint=checkpoint)
         return {'recovered': len(recovered), 'purged_responses': purged,
-                'checkpoint': checkpoint}
+                'deferred_finalized': deferred, 'checkpoint': checkpoint}
 
 """Shared, expiring coordination leases for desktop bridge replicas.
 
@@ -3749,6 +3906,8 @@ class SharedCoordination:
         if not configured:
             configured = f'{socket.gethostname()}-{os.getpid()}-{secrets.token_hex(4)}'
         self.instance_id = re.sub(r'[^A-Za-z0-9_.:-]', '_', str(configured))[:128]
+        self.busy_timeout_ms = max(0, int(os.environ.get(
+            'THALAMUS_SQLITE_BUSY_TIMEOUT_MS', '15000')))
         # Even if an operator gives two replicas the same instance label, each
         # process owns only its own nonce-scoped leases: heartbeat renewal and
         # release must never touch another live process's tokens.
@@ -3798,9 +3957,9 @@ class SharedCoordination:
                     conn.rollback()
                     raise
             return
-        conn = sqlite3.connect(self.database, timeout=5.0)
+        conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
         try:
-            conn.execute('PRAGMA busy_timeout=5000')
+            conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
             conn.execute('BEGIN IMMEDIATE')
             yield conn
             conn.commit()
@@ -3808,6 +3967,25 @@ class SharedCoordination:
             conn.rollback()
             raise
         finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def _read_transaction(self):
+        if self._memory is not None:
+            with self._lock:
+                yield self._memory
+            return
+        conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
+        try:
+            conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            yield conn
+        finally:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
             conn.close()
 
     def _new_token(self):
@@ -3905,7 +4083,7 @@ class SharedCoordination:
             return False
         now = self.clock() if now is None else now
         try:
-            with self._transaction() as conn:
+            with self._read_transaction() as conn:
                 row = conn.execute(
                     'SELECT owner,expires FROM shared_conversations WHERE scope=?',
                     (scope,)).fetchone()
@@ -3983,7 +4161,7 @@ class SharedCoordination:
 
     def stats(self, now=None):
         now = self.clock() if now is None else now
-        with self._transaction() as conn:
+        with self._read_transaction() as conn:
             active_slots = conn.execute(
                 'SELECT COUNT(*) FROM shared_slots WHERE expires > ?', (now,)).fetchone()[0]
             expired_slots = conn.execute(
@@ -4736,7 +4914,7 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
                 maintenance()
             except Exception as exc:
                 log_event("desktop_maintenance_failed",
-                          error=type(exc).__name__)
+                          error=type(exc).__name__, detail=str(exc)[:200])
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -4748,7 +4926,8 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
         try:
             maintenance()
         except Exception as exc:
-            log_event("desktop_maintenance_failed", error=type(exc).__name__)
+            log_event("desktop_maintenance_failed", error=type(exc).__name__,
+                      detail=str(exc)[:200])
         threading.Thread(target=maintenance_loop, daemon=True).start()
     while drain.ready():
         time.sleep(0.1)
@@ -5418,15 +5597,23 @@ def mediate_impl(path, body, thread=None, correlation_id=None, tenant=TENANT, us
     except BaseException as exc:
         try:
             IDEMPOTENCY.finish_exception(admission.request_id, admission.owner, exc)
-        except Exception:
+        except Exception as ledger_exc:
             log_event("request_ledger_error", correlation_id=correlation_id,
-                      request_id=admission.request_id, phase="finish_exception")
+                      request_id=admission.request_id, phase="finish_exception",
+                      error=type(ledger_exc).__name__,
+                      detail=str(ledger_exc)[:200])
+            try:
+                IDEMPOTENCY.defer_finish_exception(admission.request_id,
+                                                   admission.owner, exc)
+            except Exception:
+                pass
         raise
     try:
         IDEMPOTENCY.finish_result(admission.request_id, admission.owner, result)
-    except Exception:
+    except Exception as ledger_exc:
         log_event("request_ledger_error", correlation_id=correlation_id,
-                  request_id=admission.request_id, phase="finish_result")
+                  request_id=admission.request_id, phase="finish_result",
+                  error=type(ledger_exc).__name__, detail=str(ledger_exc)[:200])
     result.idempotency_request_id = admission.request_id
     result.idempotency_replayed = False
     result.idempotency_source = admission.request_key_source

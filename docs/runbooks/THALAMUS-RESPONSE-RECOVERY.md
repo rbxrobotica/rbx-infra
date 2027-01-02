@@ -41,10 +41,11 @@ US$ 0,003734 (3.734 micros), mas a resposta não foi entregue nem retida
   tracing rotativos (`traceparent`/`b3`) não entram na chave.
 - Requisições sem chave explícita nem metadados válidos permanecem ephemeral e
   não criam linha de ledger.
-- **Contrato validado antes de qualquer retry automático:** clientes continuam
-  com retries automáticos desligados (`request_max_retries=0`,
-  `stream_max_retries=0`), e o gateway não redespacha automaticamente
-  requisições com desfecho desconhecido.
+- **Contrato validado:** o Codex foi validado com
+  `request_max_retries=1`/`stream_max_retries=1` (replay sem novo dispatch);
+  OpenCode faz retry automático; o gateway nunca redespacha automaticamente
+  requisições com desfecho desconhecido e a finalização de exceção com falha
+  de storage é adiada/retentada pela manutenção sem redispatch.
 
 ## 3. Implementação P1
 
@@ -136,12 +137,25 @@ Novos testes relevantes:
   em um único `UPDATE` em modo WAL e retornou `sqlite3.OperationalError: disk
   I/O error`; como o purge rodava dentro de `begin`, novos requests `/responses`
   passaram a retornar HTTP 503 `gateway_unavailable` sem dispatch. O purge foi
-  corrigido para lotes limitados (4 linhas por request), cada linha em
-  transação isolada, com falha registrada em `response_purge_failed` e sem
-  bloquear o ledger (linha expirada continua explicitamente não-replayable por
-  `response_expires <= now`). A produção foi recuperada com purge individual
-  das linhas expiradas; teste de regressão cobre lote limitado, reuso terminal
-  e falha de I/O simulada.
+  corrigido para lotes limitados em transações isoladas, com falha registrada
+  em `response_purge_failed` e sem bloquear o ledger (linha expirada continua
+  explicitamente não-replayable por `response_expires <= now`). A produção foi
+  recuperada com purge individual das linhas expiradas; teste de regressão
+  cobre lote limitado, reuso terminal e falha de I/O simulada.
+- **Recorrência P0 de lock SQLite (2027-01-02 ~18:17 UTC):** respostas
+  grandes (~2,2 MiB) cifradas/gravadas dentro de `BEGIN IMMEDIATE` + purge de
+  BLOBs no caminho de request + leituras de métricas usando writer lock, sob
+  saturação de CPU/IO do `tiger`, excederam o `busy_timeout=5 s` e causaram
+  `OperationalError` em `response_purge_failed`/`finish_exception`, 503
+  `gateway_unavailable` pré-dispatch (`dispatch_occurred=false`) e request
+  `eabb...` preso em `active` até o lease de 600 s. Correção: cifragem fora
+  da transação; replay/expiração/`in_progress`/métricas/lookup/coordenação em
+  transações WAL somente leitura; purge de ciphertext apenas na manutenção
+  periódica; `busy_timeout` configurável (padrão 15000 ms); `finish_exception`
+  adiado e redrenado pela manutenção (sem redispatch; resolveu `not_executed`
+  sem aguardar o lease). Detalhes/evidências em
+  `THALAMUS-LEDGER-STORAGE.md` §1.1 e ADR-0506; testes de regressão cobrem os
+  cenários e a continuidade de replay/entrega sob lock.
 - Compactação: contrato exercitado com payload compactado distinto sob os
   mesmos headers de thread/sessão (nova chave, novo dispatch) e retry
   idêntico do payload compactado (mesma chave/replay); comportamento é o

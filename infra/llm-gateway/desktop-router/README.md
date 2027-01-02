@@ -238,7 +238,8 @@ bridge at startup:
 | `THALAMUS_MAX_QUEUED_PER_USER` | `4` | Maximum pending requests for one tenant+user identity |
 | `THALAMUS_IDEMPOTENCY_WAIT_SECONDS` | `30` | Bounded wait for an identical in-flight request before returning `idempotency_request_in_progress`; enables client retries to receive replay without a second dispatch |
 | `THALAMUS_MAINTENANCE_INTERVAL_SECONDS` | `30` | Background ledger maintenance cycle (expired ciphertext purge, lease recovery, stale coordination cleanup, passive WAL checkpoint after purge) |
-| `THALAMUS_MAINTENANCE_PURGE_LIMIT` | `16` | Maximum expired response rows purged per maintenance/request cycle (each row its own small transaction) |
+| `THALAMUS_MAINTENANCE_PURGE_LIMIT` | `16` | Maximum expired response rows purged per background maintenance cycle (each row its own small transaction; request paths no longer purge) |
+| `THALAMUS_SQLITE_BUSY_TIMEOUT_MS` | `15000` | SQLite busy timeout for ledger/coordination/circuit/affinity writers; bounded wait for transient lock contention under CPU/disk pressure |
 | `THALAMUS_RESPONSE_PREVIOUS_KEYS` | unset | Whitespace/comma-separated previous vault keys for rotation decryption; active `THALAMUS_RESPONSE_KEY` encrypts new responses |
 | `THALAMUS_AFFINITY_DB` | unset | Durable affinity/callback/circuit/lock state path |
 
@@ -472,18 +473,24 @@ cost and delivery/audit anomalies without prompts or credentials
   (default 134217728 / 128 MiB), and a single response by 12 MiB; a response
   that does not fit becomes `completed_no_replay` with a
   `response_replay_skipped` audit event instead of evicting another or
-  filling the PVC. Expired ciphertext is purged in bounded, isolated
-  transactions (4 rows per request, 16 per background maintenance cycle); a
-  purge I/O error logs `response_purge_failed` and never blocks new inference
-  or makes an expired row replayable. The bridge's daemon maintenance thread
-  runs even with no traffic (startup + every 30s), purges expired rows,
-  recovers expired request leases, cleans stale coordination rows and performs
-  a non-blocking passive WAL checkpoint after purges. `/readyz` reports
-  `expired_responses` count/ciphertext bytes for monitoring. Key rotation is
-  supported by setting the new active `THALAMUS_RESPONSE_KEY` while listing
-  previous keys in `THALAMUS_RESPONSE_PREVIOUS_KEYS`: old ciphertext decrypts
-  during the retention window and new responses encrypt with the active key
-  (see `docs/runbooks/THALAMUS-LEDGER-STORAGE.md`).
+  filling the PVC. Expired ciphertext is purged **only by the background
+  maintenance cycle** in bounded, isolated transactions (16 rows per cycle by
+  default; request paths do not rewrite large expired BLOBs); a purge error
+  logs `response_purge_failed` with error detail and never blocks new
+  inference or makes an expired row replayable. Response encryption happens
+  before the `BEGIN IMMEDIATE` write transaction; replay/expiry checks,
+  `/metrics` snapshots, lookup, coordination/circuit reads use deferred WAL
+  read transactions so they do not need the writer lock; a bounded
+  `finish_exception` failure is queued and retried by maintenance instead of
+  waiting for the 600 s lease. The daemon maintenance thread runs even with no
+  traffic (startup + every 30s), drains deferred finalizations, purges expired
+  rows, recovers expired request leases, cleans stale coordination rows and
+  performs a non-blocking passive WAL checkpoint after purges. `/readyz`
+  reports `expired_responses` count/ciphertext bytes for monitoring. Key
+  rotation is supported by setting the new active `THALAMUS_RESPONSE_KEY`
+  while listing previous keys in `THALAMUS_RESPONSE_PREVIOUS_KEYS`: old
+  ciphertext decrypts during the retention window and new responses encrypt
+  with the active key (see `docs/runbooks/THALAMUS-LEDGER-STORAGE.md`).
 
 `/metrics` exposes aggregate Prometheus gauges for the ledger (request,
 attempt and delivery states, expired ciphertext, exposure, monitored cost by

@@ -1161,15 +1161,23 @@ def mediate_impl(path, body, thread=None, correlation_id=None, tenant=TENANT, us
     except BaseException as exc:
         try:
             IDEMPOTENCY.finish_exception(admission.request_id, admission.owner, exc)
-        except Exception:
+        except Exception as ledger_exc:
             log_event("request_ledger_error", correlation_id=correlation_id,
-                      request_id=admission.request_id, phase="finish_exception")
+                      request_id=admission.request_id, phase="finish_exception",
+                      error=type(ledger_exc).__name__,
+                      detail=str(ledger_exc)[:200])
+            try:
+                IDEMPOTENCY.defer_finish_exception(admission.request_id,
+                                                   admission.owner, exc)
+            except Exception:
+                pass
         raise
     try:
         IDEMPOTENCY.finish_result(admission.request_id, admission.owner, result)
-    except Exception:
+    except Exception as ledger_exc:
         log_event("request_ledger_error", correlation_id=correlation_id,
-                  request_id=admission.request_id, phase="finish_result")
+                  request_id=admission.request_id, phase="finish_result",
+                  error=type(ledger_exc).__name__, detail=str(ledger_exc)[:200])
     result.idempotency_request_id = admission.request_id
     result.idempotency_replayed = False
     result.idempotency_source = admission.request_key_source
