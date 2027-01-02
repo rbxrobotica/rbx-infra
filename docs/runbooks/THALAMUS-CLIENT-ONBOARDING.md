@@ -154,10 +154,12 @@ python3 -B scripts/thalamus-client-doctor.py --json --no-probe
 python3 -B scripts/thalamus-client-doctor.py --token-file ~/.config/rbx-thalamus-desktop/client.token --json
 ```
 
-Saída JSON inclui `codex`, `opencode`, `probe`, `issues` com severidade
+Saída JSON inclui `codex`, `opencode`, `probe` (`/models`), `readyz_probe`
+(`/readyz`: ready/storage/draining/replay/expired), `issues` com severidade
 (`critical`/`warning`/`info`), `ok`, `critical_count` e `warning_count`; exit
 1 quando há `critical`. Nunca usar para testar credenciais em logs; o token é
-lido apenas do arquivo privado e enviado ao endpoint configurado.
+lido apenas do arquivo privado e enviado ao endpoint configurado. O guia de
+suporte por sintoma/mensagem acionável está em `THALAMUS-CLIENT-SUPPORT.md`.
 
 ## 6. Testes de aceitação representativos
 

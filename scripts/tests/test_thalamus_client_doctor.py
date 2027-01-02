@@ -18,8 +18,10 @@ def _load_doctor():
 
 
 class ProbeServer:
-    def __init__(self, status=200):
+    def __init__(self, status=200, readyz_status=None, readyz_doc=None):
         self.status = status
+        self.readyz_status = readyz_status
+        self.readyz_doc = readyz_doc
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -27,6 +29,20 @@ class ProbeServer:
                 if self.path == '/models':
                     body = json.dumps({'object': 'list', 'data': [{'id': 'thalamus-auto'}]}).encode()
                     self.send_response(outer.status)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == '/readyz':
+                    code = outer.readyz_status if outer.readyz_status is not None else outer.status
+                    doc = outer.readyz_doc or {
+                        'ready': code == 200, 'draining': False,
+                        'storage': 'ok' if code == 200 else 'unavailable',
+                        'expired_responses': {'count': 0, 'ciphertext_bytes': 0},
+                        'response_replay': {'enabled': True, 'key_present': True},
+                    }
+                    body = json.dumps(doc).encode()
+                    self.send_response(code)
                     self.send_header('Content-Type', 'application/json')
                     self.send_header('Content-Length', str(len(body)))
                     self.end_headers()
@@ -102,10 +118,42 @@ class ClientDoctorTests(unittest.TestCase):
             self.assertEqual(result['probe']['status'], 200)
             self.assertEqual(result['probe']['model_count'], 1)
             self.assertTrue(result['probe']['auth_sent'])
+            self.assertTrue(result['readyz_probe']['ok'])
+            self.assertTrue(result['readyz_probe']['ready'])
+            self.assertEqual(result['readyz_probe']['storage'], 'ok')
+            self.assertTrue(result['readyz_probe']['auth_sent'])
             rendered = json.dumps(result)
             self.assertNotIn('super-secret-token-value', rendered)
             self.assertNotIn('/secret/token', rendered)
             self.assertEqual(result['codex']['request_max_retries'], 1)
+
+    def test_readyz_not_ready_or_draining_is_actionable(self):
+        doctor = _load_doctor()
+        with ProbeServer(200, readyz_status=503, readyz_doc={
+                'ready': False, 'draining': False, 'storage': 'unavailable',
+                'reason': 'storage_unavailable', 'storage_error': 'OperationalError',
+                'expired_responses': {'count': 2, 'ciphertext_bytes': 1024},
+                'response_replay': {'enabled': True, 'key_present': True}}) as port:
+            args = doctor.argparse.Namespace(
+                codex_config=str(self._codex(port)),
+                opencode_config=str(self.dir / 'missing.json'),
+                token_file=None, base_url=None, timeout=2, no_probe=False, json=True)
+            result = doctor.diagnose(args)
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['readyz_probe']['status'], 503)
+            self.assertEqual(result['readyz_probe']['storage'], 'unavailable')
+            codes = {item['code'] for item in result['issues']}
+            self.assertIn('readyz_storage_unavailable', codes)
+        with ProbeServer(200, readyz_status=200, readyz_doc={
+                'ready': False, 'draining': True, 'storage': 'ok'}) as port:
+            args = doctor.argparse.Namespace(
+                codex_config=str(self._codex(port)),
+                opencode_config=str(self.dir / 'missing.json'),
+                token_file=None, base_url=None, timeout=2, no_probe=False, json=True)
+            result = doctor.diagnose(args)
+            self.assertEqual(result['readyz_probe']['category'], 'draining')
+            self.assertTrue(result['readyz_probe']['ok'] is False)
+            self.assertTrue(result['ok'])
 
     def test_retry_disabled_and_insecure_token_warn(self):
         doctor = _load_doctor()

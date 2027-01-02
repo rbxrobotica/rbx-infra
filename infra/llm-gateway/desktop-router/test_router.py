@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 from router import (AUTO, DEEPSEEK, LUNA, MISTRAL, CIRCUIT_OPEN, UNKNOWN_OUTCOME,
                     CircuitBreaker, GatewayDenied, ProviderResponse, RouteState,
-                    classify, cost_observation, policy_denied, route_request,
-                    semantic_classify)
+                    classify, cost_observation, error_body, policy_denied,
+                    route_request, semantic_classify)
 from render import render
 
 
@@ -21,6 +21,35 @@ def ok(model):
 
 
 class RouterTests(unittest.TestCase):
+    def test_error_messages_are_actionable_and_keep_machine_fields(self):
+        cases = {
+            'local_admission_queue_full': ('retry', 'no provider request was sent'),
+            'budget_denied': ('budget', 'no provider request was sent'),
+            'institutional_quota_denied': ('quota', 'operator'),
+            'provider_quota_exhausted': ('quota', 'operator'),
+            'provider_rate_limited': ('retry', 'retry-after'),
+            'provider_outcome_unknown': ('do not resend', 'correlation_id'),
+            'circuit_open': ('retry later', 'no provider request was sent'),
+            'idempotency_request_in_progress': ('same request', 'no duplicate'),
+            'idempotency_response_unavailable': ('new request', 'expired'),
+            'idempotency_key_conflict': ('new idempotency key', 'different payload'),
+            'auth_required': ('token', 'thalamus-client-doctor'),
+            'gateway_unavailable': ('retry later', 'no provider request was sent'),
+        }
+        for reason, required in cases.items():
+            with self.subTest(reason=reason):
+                payload = json.loads(error_body(
+                    429 if reason.startswith('local_admission') else 409,
+                    reason, source='local', phase='admission',
+                    retryable=True, correlation_id='corr-12345678'))
+                error = payload['error']
+                self.assertEqual(error['reason'], reason)
+                self.assertEqual(error['code'], reason)
+                self.assertEqual(error['correlation_id'], 'corr-12345678')
+                message = error['message'].lower()
+                for fragment in required:
+                    self.assertIn(fragment, message)
+
     def test_classification(self):
         self.assertEqual(classify('Classifique estes registros'), 'bounded')
         self.assertEqual(classify('Resuma este bug de Kubernetes'), 'engineering')
