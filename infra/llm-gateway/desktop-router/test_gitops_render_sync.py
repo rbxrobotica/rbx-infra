@@ -27,6 +27,20 @@ class GitOpsRenderSyncTest(unittest.TestCase):
                     f"{committed} is stale; regenerate with render.py {profile}",
                 )
 
+    def test_generated_gateway_configmaps_use_replace_for_large_payload(self):
+        # Rendered bridges are >256KiB, which exceeds kubectl client-side
+        # apply's last-applied-configuration annotation limit (incident
+        # 2027-01-02). The ConfigMapGenerator must keep per-resource
+        # Replace=true so ArgoCD does not fail to create/prune the CM pair.
+        kustomization = (GITOPS / "kustomization.yml").read_text()
+        self.assertEqual(kustomization.count(
+            "argocd.argoproj.io/sync-options: Replace=true"), 2)
+        for profile in ("mint", "caue"):
+            with self.subTest(profile=profile):
+                source = (GITOPS / f"{profile}-gateway.py").read_bytes()
+                self.assertGreater(len(source), 256 * 1024)
+                self.assertLess(len(source), 900 * 1024)
+
     def test_caue_serve_config_matches_live_contract(self):
         text = (GITOPS / "caue-serve.json").read_text()
         self.assertIn('"Proxy": "http://127.0.0.1:8080"', text)
