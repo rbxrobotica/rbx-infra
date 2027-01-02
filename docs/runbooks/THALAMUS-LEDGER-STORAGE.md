@@ -29,11 +29,22 @@ como modo interino). Nenhuma migração arquitetural foi executada nesta rodada.
   `response_purge_failed` e sem bloquear o ledger (linha expirada permanece
   não-replayable por `response_expires <= now`).
 
-## 2. Estado medido do armazenamento (2027-01-02, ~10h após ativação)
+## 2. Estado medido do armazenamento (2027-01-02; atualizado após P2/P3)
 
-- Banco Mint: **134 MiB** (`page_count=34099`, `freelist_count=22693` ~88 MiB
-  livres), 20 respostas ativas armazenadas (~42 MiB), 335 entregas, 1 entrega
-  interrompida, 700 históricos `unknown` de delivery anteriores ao tracking.
+- Banco Mint após manutenção/purga e métricas P3 (2027-01-02): **139.669.504
+  bytes** (~133,2 MiB; `page_count=34099`, `freelist_count=32923` ~128,6 MiB
+  de páginas livres reutilizáveis), **WAL 0 em repouso**,
+  `expired_responses=0`, `storage_up=1`, `thalamus_ready=1`; respostas
+  cifradas ativas limitadas a 128 MiB/12 MiB por resposta. Entregas no ledger:
+  391 `delivered`, 1 `interrupted`, 700 `unknown` históricos; 1092
+  `completed_no_replay`, 11 `not_executed`; custo monitorado acumulado
+  ~3.964.910 micros (ADR-0031, não faturado). Cauê ~1.9 MiB com WAL 0,
+  expirados 0. Alertas `RBXThalamusDesktopDatabaseLarge` (>800 MiB) e
+  `RBXThalamusDesktopWALLarge` (>64 MiB) ativos; dashboard Grafana
+  `thalamus-operational` expõe banco/WAL/freelist/expiração. Incidente
+  original ~10h após ativação registrou 134 MiB (`freelist_count=22693`),
+  20 respostas armazenadas (~42 MiB), 335 entregas, 1 interrompida e 700
+  históricos `unknown`.
 - `local-path` RWO preso a `tiger`; duas réplicas Mint no mesmo nó/volume;
   Cauê ~1.9 MiB. PVC 1 GiB, host com 42 GiB livres.
 - O arquivo SQLite **não encolhe** após purge (`auto_vacuum=0`): o freelist é
@@ -107,6 +118,15 @@ como modo interino). Nenhuma migração arquitetural foi executada nesta rodada.
 | PostgreSQL HA + API de coordenação autenticada | transações/row locks/fencing forte | multi-nó com Patroni/etcd, PgBouncer, PITR | médio (nós DB+DCS+ops) | alta (migração/dual-read/API) | alta | **alvo (ADR-0503/0506)** |
 | Serviço dedicado de ledger com PostgreSQL por trás | forte (implementa fencing/contrato) | replicado atrás de Service | médio | médio/alto | alta | forma de implementar o alvo sem driver no bridge |
 | Object storage (S3/B2/rsync) apenas para blobs cifrados | eventual/objeto, não transacional com ledger | alta | baixo por GB, +latência/dependência | médio | alta | avaliar se ciphertext ativo crescer >>128 MiB; hoje não necessário |
+
+## 5.1 Estratégia de migração e coordenação (2027-01-02)
+
+A estratégia detalhada de migração para PostgreSQL HA (contrato da API,
+schema/fencing, dual-read/backfill, cutover Mint→Cauê, rollback e critérios
+objetivos de aceitação) está em `THALAMUS-POSTGRES-MIGRATION-PLAN.md`.
+Requisitos de N-1/HA PostgreSQL/PgBouncer/PITR foram encaminhados à
+Infra-resiliência em `rbx-resilience/docs/experiments/2027-01-02-thalamus-ha-requirements.md`;
+nada foi contratado/migrado e a autorização continua pendente.
 
 ## 6. Próximos gates (P2/Infra-resiliência)
 
