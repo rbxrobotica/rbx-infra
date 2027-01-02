@@ -150,15 +150,17 @@ cmd_create() {
     info "Creating dev sandbox: ${ns}"
     echo ""
 
-    # Create namespace with labels
-    kubectl create namespace "$ns" --dry-run=client -o yaml | \
-        kubectl apply -f -
+    # Reapplying a changed pod template can discard an existing emptyDir.
+    # Let the API reject duplicate names atomically, including concurrent creates.
+    if ! kubectl create namespace "$ns"; then
+        fail "Could not create a fresh namespace. Stopping before labels or manifests."
+        exit 1
+    fi
     kubectl label namespace "$ns" \
         rbx.io/env=dev-sandbox \
         rbx.io/app=robson \
         rbx.io/owner="${owner}" \
-        rbx.io/ttl=24h \
-        --overwrite
+        rbx.io/ttl=24h
 
     # Apply manifests
     kubectl apply -n "$ns" -f "${MANIFEST_DIR}/postgres.yml"
