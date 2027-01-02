@@ -60,6 +60,12 @@ spec:
                 secretKeyRef:
                   name: mint-response-vault
                   key: key
+            - name: THALAMUS_RESPONSE_PREVIOUS_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: mint-response-vault
+                  key: previous-key
+                  optional: true
           ports:
             - name: desktop
               containerPort: 18192

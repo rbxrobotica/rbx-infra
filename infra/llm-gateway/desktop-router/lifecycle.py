@@ -562,16 +562,37 @@ class GracefulDrain:
             return self.condition.wait_for(lambda: self.active == 0, timeout)
 
 
-def run_servers(front, back, drain, timeout=600, summary=None):
+def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
+                maintenance_interval=30.0):
     def stop(signum, frame):
         drain.begin()
+
+    maintenance_stop = threading.Event()
+
+    def maintenance_loop():
+        interval = max(1.0, float(maintenance_interval))
+        while not maintenance_stop.wait(interval):
+            try:
+                maintenance()
+            except Exception as exc:
+                log_event("desktop_maintenance_failed",
+                          error=type(exc).__name__)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     for server in (front, back):
         threading.Thread(target=server.serve_forever, daemon=True).start()
+    if maintenance is not None:
+        # Run one cycle immediately so expired ciphertext is purged after a
+        # restart even before new traffic arrives.
+        try:
+            maintenance()
+        except Exception as exc:
+            log_event("desktop_maintenance_failed", error=type(exc).__name__)
+        threading.Thread(target=maintenance_loop, daemon=True).start()
     while drain.ready():
         time.sleep(0.1)
+    maintenance_stop.set()
     snapshot = drain.snapshot()
     log_event("desktop_drain_started", active=snapshot.get("active"),
               queued=snapshot.get("queued"), timeout_seconds=timeout)

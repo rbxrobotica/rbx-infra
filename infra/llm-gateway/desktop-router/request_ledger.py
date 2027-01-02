@@ -301,12 +301,25 @@ class ResponseVault:
     VERSION = b'v2'
     AAD_PREFIX = b'thalamus-response-v2\0'
 
-    def __init__(self, key):
-        self.key = response_vault_key(key)
-        if self.key is None:
+    def __init__(self, key, previous_keys=None):
+        primary = response_vault_key(key)
+        if primary is None:
             raise ValueError('response vault key required')
-        if len(self.key) != _AES_256_GCM_KEY_BYTES:
+        if len(primary) != _AES_256_GCM_KEY_BYTES:
             raise ValueError('response vault key derivation failed')
+        keys = [primary]
+        for previous in previous_keys or []:
+            derived = response_vault_key(previous)
+            if derived is None:
+                continue
+            if len(derived) != _AES_256_GCM_KEY_BYTES:
+                raise ValueError('response vault previous key derivation failed')
+            if derived not in keys:
+                keys.append(derived)
+        # `key` remains the active encryption key; `keys` includes previous
+        # rotation keys for decrypting responses written before rotation.
+        self.key = primary
+        self.keys = tuple(keys)
         _load_libcrypto()
 
     def encrypt(self, plaintext, associated):
@@ -355,22 +368,7 @@ class ResponseVault:
         finally:
             lib.EVP_CIPHER_CTX_free(ctx)
 
-    def decrypt(self, blob, associated):
-        if not isinstance(blob, (bytes, bytearray)):
-            raise ValueError('invalid encrypted response')
-        blob = bytes(blob)
-        header = len(self.VERSION) + _GCM_NONCE_BYTES + _GCM_TAG_BYTES
-        if len(blob) < header:
-            raise ValueError('invalid encrypted response')
-        if blob[:len(self.VERSION)] != self.VERSION:
-            raise ValueError('unsupported encrypted response version')
-        nonce_start = len(self.VERSION)
-        tag_start = nonce_start + _GCM_NONCE_BYTES
-        body_start = tag_start + _GCM_TAG_BYTES
-        nonce = blob[nonce_start:tag_start]
-        tag = blob[tag_start:body_start]
-        ciphertext = blob[body_start:]
-        aad = self.AAD_PREFIX + associated.encode('utf-8')
+    def _decrypt_with_key(self, key, blob, nonce, tag, ciphertext, aad):
         lib = _load_libcrypto()
         plaintext = (ctypes.c_ubyte * (len(ciphertext) + 16))()
         outlen = ctypes.c_int(0)
@@ -383,7 +381,7 @@ class ResponseVault:
             if lib.EVP_CIPHER_CTX_ctrl(
                     ctx, _EVP_CTRL_GCM_SET_IVLEN, _GCM_NONCE_BYTES, None) != 1:
                 raise ValueError('response vault nonce setup failed')
-            key_buf = _c_buffer(self.key)
+            key_buf = _c_buffer(key)
             nonce_buf = _c_buffer(nonce)
             if lib.EVP_DecryptInit_ex(ctx, None, None, key_buf, nonce_buf) != 1:
                 raise ValueError('response vault key setup failed')
@@ -410,6 +408,30 @@ class ResponseVault:
             return bytes(plaintext[:total])
         finally:
             lib.EVP_CIPHER_CTX_free(ctx)
+
+    def decrypt(self, blob, associated):
+        if not isinstance(blob, (bytes, bytearray)):
+            raise ValueError('invalid encrypted response')
+        blob = bytes(blob)
+        header = len(self.VERSION) + _GCM_NONCE_BYTES + _GCM_TAG_BYTES
+        if len(blob) < header:
+            raise ValueError('invalid encrypted response')
+        if blob[:len(self.VERSION)] != self.VERSION:
+            raise ValueError('unsupported encrypted response version')
+        nonce_start = len(self.VERSION)
+        tag_start = nonce_start + _GCM_NONCE_BYTES
+        body_start = tag_start + _GCM_TAG_BYTES
+        nonce = blob[nonce_start:tag_start]
+        tag = blob[tag_start:body_start]
+        ciphertext = blob[body_start:]
+        aad = self.AAD_PREFIX + associated.encode('utf-8')
+        last_error = None
+        for key in self.keys:
+            try:
+                return self._decrypt_with_key(key, blob, nonce, tag, ciphertext, aad)
+            except ValueError as exc:
+                last_error = exc
+        raise last_error or ValueError('encrypted response authentication failed')
 
 
 def _period_start(period, now):
@@ -481,6 +503,7 @@ class RequestLedger:
     """SQLite request ledger shared by processes mounting the affinity volume."""
 
     def __init__(self, database=None, *, response_key=None, replay_enabled=False,
+                 response_previous_keys=None,
                  response_retention_seconds=DEFAULT_RESPONSE_RETENTION_SECONDS,
                  response_store_limit_bytes=DEFAULT_RESPONSE_STORE_LIMIT_BYTES,
                  lease_seconds=DEFAULT_LEASE_SECONDS, limits=None, clock=time.time):
@@ -496,7 +519,8 @@ class RequestLedger:
             raise ValueError('response store limit must be a non-negative integer')
         self.response_store_limit_bytes = response_store_limit_bytes
         self.replay_enabled = bool(replay_enabled)
-        self.vault = ResponseVault(response_key) if response_key else None
+        self.vault = (ResponseVault(response_key, response_previous_keys)
+                      if response_key else None)
         if self.replay_enabled and self.vault is None:
             raise ValueError('response replay requires a response vault key')
         self._lock = threading.RLock()
@@ -1414,6 +1438,10 @@ class RequestLedger:
                 "SELECT delivery_state,COUNT(*) FROM request_ledger "
                 "WHERE state IN ('completed','completed_no_replay') "
                 'GROUP BY delivery_state').fetchall())
+            expired_row = conn.execute(
+                'SELECT COUNT(*), COALESCE(SUM(LENGTH(response_enc)),0) '
+                'FROM request_ledger WHERE response_expires IS NOT NULL '
+                'AND response_expires <= ?', (self.clock(),)).fetchone()
             exposure = conn.execute(
                 'SELECT COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
                 'THEN COALESCE(actual_micros,0) '
@@ -1422,4 +1450,33 @@ class RequestLedger:
                 'FROM request_attempts').fetchone()[0]
         return {'requests': states, 'attempts': attempts,
                 'delivery_states': delivery,
+                'expired_responses': {'count': int(expired_row[0]),
+                                      'ciphertext_bytes': int(expired_row[1] or 0)},
                 'exposure_micros': int(exposure or 0)}
+
+    def checkpoint(self, mode='PASSIVE'):
+        """Bound WAL growth with a non-blocking SQLite checkpoint attempt."""
+        if self.database is None:
+            return None
+        if mode not in ('PASSIVE', 'FULL', 'RESTART', 'TRUNCATE'):
+            raise ValueError('unsupported checkpoint mode')
+        conn = sqlite3.connect(self.database, timeout=5.0)
+        try:
+            conn.execute('PRAGMA busy_timeout=5000')
+            return conn.execute(f'PRAGMA wal_checkpoint({mode})').fetchone()
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+
+    def maintenance(self, now=None, purge_limit=16):
+        """Periodic safe cleanup even when no new requests arrive."""
+        now = self.clock() if now is None else now
+        recovered = self.recover_expired(now)
+        purged = self._purge_expired_responses(now, limit=purge_limit)
+        checkpoint = self.checkpoint('PASSIVE') if purged else None
+        if recovered or purged:
+            _log('ledger_maintenance', recovered=len(recovered),
+                 purged_responses=purged, checkpoint=checkpoint)
+        return {'recovered': len(recovered), 'purged_responses': purged,
+                'checkpoint': checkpoint}

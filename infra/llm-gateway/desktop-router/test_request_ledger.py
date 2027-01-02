@@ -101,6 +101,20 @@ class RequestIdentityTests(unittest.TestCase):
         self.assertEqual(compacted['key'], compacted_retry['key'])
         self.assertIsNone(identify_request({}, '/responses', body()))
 
+    def test_response_vault_rotation_decrypts_old_and_encrypts_with_active_key(self):
+        old_key = '11' * 32
+        new_key = '22' * 32
+        old_vault = ResponseVault(old_key)
+        blob = old_vault.encrypt(b'old response', 'request-rotation')
+        rotated = ResponseVault(new_key, previous_keys=[old_key])
+        self.assertEqual(rotated.decrypt(blob, 'request-rotation'), b'old response')
+        new_blob = rotated.encrypt(b'new response', 'request-rotation')
+        self.assertEqual(rotated.decrypt(new_blob, 'request-rotation'), b'new response')
+        with self.assertRaises(ValueError):
+            old_vault.decrypt(new_blob, 'request-rotation')
+        with self.assertRaises(ValueError):
+            ResponseVault('33' * 32).decrypt(blob, 'request-rotation')
+
     def test_response_vault_authenticates_ciphertext_and_request_id(self):
         vault = ResponseVault('ab' * 32)
         blob = vault.encrypt(b'secret response', 'request-a')
@@ -299,6 +313,36 @@ class RequestLedgerTests(unittest.TestCase):
         self.assertIsNone(row['session_hash'])
         self.assertIsNone(row['attempts'][0]['route_class'])
         self.assertIsNone(row['attempts'][0]['attempt_index'])
+
+    def test_maintenance_purges_expired_responses_and_reports_metrics(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
+                             response_retention_seconds=1)
+        ids = []
+        for index in range(6):
+            admission = self.admit(ledger, key=f'maint-{index:04d}')
+            ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                                   f'att-{index}', 'deepseek-flash', body(), 'route')
+            ledger.mark_dispatch_started(admission.request_id, f'att-{index}',
+                                         admission.owner)
+            ledger.settle_attempt(admission.request_id, f'att-{index}', admission.owner,
+                                  200, {'monitored_cost_micros': 5}, provider_status=200)
+            ledger.finish_result(admission.request_id, admission.owner,
+                                 RouteResult(200, 'application/json',
+                                             f'{{"id":"resp_{index}"}}'.encode()))
+            ids.append(admission.request_id)
+        self.clock.advance(5)
+        expired = ledger.snapshot()['expired_responses']
+        self.assertEqual(expired['count'], 6)
+        self.assertGreater(expired['ciphertext_bytes'], 0)
+        first = ledger.maintenance(purge_limit=4)
+        self.assertEqual(first['purged_responses'], 4)
+        self.assertEqual(ledger.snapshot()['expired_responses']['count'], 2)
+        second = ledger.maintenance(purge_limit=4)
+        self.assertEqual(second['purged_responses'], 2)
+        self.assertEqual(ledger.snapshot()['expired_responses']['count'], 0)
+        for request_id in ids:
+            self.assertEqual(ledger.lookup(request_id)['response_stored'], 0)
+        self.assertIsInstance(ledger.checkpoint('TRUNCATE'), tuple)
 
     def test_expired_response_purge_is_bounded_and_non_blocking(self):
         ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
@@ -1044,6 +1088,8 @@ class RenderedP1Tests(unittest.TestCase):
         self.assertTrue(replay['key_present'])
         self.assertEqual(replay['retention_seconds'], 120.0)
         self.assertEqual(replay['store_limit_bytes'], 134217728)
+        self.assertIn('expired_responses', payload)
+        self.assertEqual(namespace['periodic_maintenance']()['purged_responses'], 0)
         self.assertNotIn('cd' * 32, json.dumps(payload))
 
     def test_rendered_denial_and_rejection_release_or_block_without_dispatch(self):
