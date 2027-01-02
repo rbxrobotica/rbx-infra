@@ -136,10 +136,15 @@ mesmo dia — ativa a recomendação de **antecipar a preparação da migração
 transacional (`CoordinationStore`) com fencing monotônico/leases/idempotência
 durável/exposure caps/delivery/reconciliação, `BlobStore` desacoplado
 (postgres/filesystem), servidor HTTP autenticado, cliente stdlib e backfill
-`migrate_sqlite.py` com reconciliação; 9 testes de integração PostgreSQL + HTTP
-passaram em PostgreSQL 16 local (inclui perda abrupta de réplica/lease,
-`outcome_unknown`, concorrência de exposure cap/cap, replay/postgres/filesystem,
-reconciliação financeira e backfill SQLite→PG). Detalhes/limitações em
+`migrate_sqlite.py` com reconciliação atômica/rollback; 16 testes de integração
+PostgreSQL + HTTP passaram em PostgreSQL 16 local (inclui perda abrupta de
+réplica/lease, `outcome_unknown`, concorrência de exposure cap/cap,
+replay/postgres/filesystem, falha entre blob/conclusão/entrega, órfãos,
+isolamento multi-tenant, reconciliação financeira e backfill SQLite→PG com
+rollback). Overlay de staging e gates objetivos em
+`apps/staging/thalamus-coordination-api/` e
+`THALAMUS-COORDINATION-STAGING-GATES.md` (G0–G6, incluindo ensaio de rollback e
+PITR); smoke sintético em `scripts/thalamus-coordination-smoke.py`. Detalhes/limitações em
 `THALAMUS-PHASE1-COORDINATION-API.md` e
 `THALAMUS-REPLAY-BLOB-STORAGE.md`. Produção permanece no SQLite endurecido;
 nenhuma API foi exposta/deployada e nenhum dado foi migrado.

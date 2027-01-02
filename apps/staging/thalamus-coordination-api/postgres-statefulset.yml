@@ -1,0 +1,90 @@
+# Dedicated staging PostgreSQL for the Phase 1 coordination API. This is a
+# single-node staging database, not the production HA target (HA/DCS/PITR
+# remains an Infra-resiliencia prerequisite per ADR-0503/ADR-0506).
+apiVersion: v1
+kind: Service
+metadata:
+  name: thalamus-coordination-pg
+  labels:
+    app.kubernetes.io/name: thalamus-coordination-pg
+spec:
+  clusterIP: None
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+  selector:
+    app.kubernetes.io/name: thalamus-coordination-pg
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: thalamus-coordination-pg
+  labels:
+    app.kubernetes.io/name: thalamus-coordination-pg
+spec:
+  serviceName: thalamus-coordination-pg
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: thalamus-coordination-pg
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: thalamus-coordination-pg
+    spec:
+      securityContext:
+        fsGroup: 999
+        runAsUser: 999
+        runAsNonRoot: true
+      containers:
+        - name: postgres
+          image: postgres@sha256:73e58c1416f6a41db12def341b6ae0b2da6f279e7a8474c866ea7f81c5634986
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: thalamus
+            - name: POSTGRES_DB
+              value: thalamus
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: thalamus-coordination-pg
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: [pg_isready, -U, thalamus, -d, thalamus]
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command: [pg_isready, -U, thalamus, -d, thalamus]
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 2Gi

@@ -1,0 +1,69 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: thalamus-coordination-api
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: thalamus-coordination-api-staging
+      rules:
+        - alert: RBXThalamusCoordinationApiDown
+          expr: up{namespace="staging",service="thalamus-coordination-api"} == 0
+          for: 2m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus coordination API scrape target is down"
+            description: >-
+              No healthy staging coordination API replica is scrapeable. Check
+              pods/readiness and PostgreSQL availability; production remains on
+              hardened SQLite and is not affected by staging coordination.
+        - alert: RBXThalamusCoordinationNotReady
+          expr: thalamus_coordination_ready{namespace="staging"} == 0
+          for: 1m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus coordination API reports not ready"
+            description: >-
+              The staging coordination API cannot confirm database/schema
+              readiness. Inspect /readyz, PostgreSQL and schema_migrations.
+        - alert: RBXThalamusCoordinationHttp5xx
+          expr: >-
+            sum by (service) (rate(thalamus_coordination_http_requests_total{namespace="staging",status=~"5.."}[5m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus coordination API is returning 5xx responses"
+            description: >-
+              Coordination API 5xx responses indicate storage/API failure;
+              callers must treat them as retryable without duplicate provider
+              dispatch and check fencing/outcome_unknown reconciliation.
+        - alert: RBXThalamusCoordinationExpiredReplayBacklog
+          expr: thalamus_coordination_expired_responses{namespace="staging"} > 100
+          for: 15m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus coordination expired replay responses are not being purged"
+            description: >-
+              Maintenance purge is not clearing expired replay responses.
+              Check maintenance logs and response blob storage health.
+        - alert: RBXThalamusCoordinationBlobStoreHigh
+          expr: thalamus_coordination_blob_bytes{namespace="staging"} > 125829120
+          for: 10m
+          labels:
+            severity: warning
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus coordination replay blob store is near its cap"
+            description: >-
+              Stored replay blob bytes exceed 120 MiB of the 128 MiB fail-closed
+              store limit; new completions will become completed_no_replay or
+              require maintenance purge/storage expansion.

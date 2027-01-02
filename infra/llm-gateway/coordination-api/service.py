@@ -456,6 +456,11 @@ class CoordinationStore:
             with conn.transaction():
                 row = self._require_active_owner(conn, request_id, owner, fencing_token, now,
                                                  require_lease=True)
+                if tenant is not None and tenant != row["tenant"]:
+                    raise CoordinationError(
+                        "tenant_mismatch",
+                        "Attempt tenant does not match request tenant",
+                        status=403, category="isolation")
                 if self._recover_due_locked(conn, now):
                     row = self._require_active_owner(conn, request_id, owner, fencing_token,
                                                      now, require_lease=True)
@@ -693,6 +698,11 @@ class CoordinationStore:
                 row = self._row(conn, request_id, lock=True)
                 if row is None:
                     return None
+                if row["state"] not in ("completed", "completed_no_replay"):
+                    raise CoordinationError(
+                        "request_not_completed",
+                        "Delivery evidence requires a completed request",
+                        status=409, category="delivery")
                 delivered_at = row["delivered_at"]
                 if delivered:
                     delivered_at = delivered_at or now
@@ -745,24 +755,89 @@ class CoordinationStore:
 
     def purge_expired(self, limit=16):
         now = self.clock()
-        with self._connect() as conn:
-            with conn.transaction():
-                blobs_removed, blob_bytes = self.blob_store.purge_expired(conn, now, limit)
-                rows = conn.execute(
-                    "SELECT request_id FROM request_ledger WHERE response_expires IS NOT NULL "
-                    "AND response_expires <= %s ORDER BY response_expires LIMIT %s FOR UPDATE",
-                    (now, max(1, int(limit)))).fetchall()
-                purged = 0
-                for row in rows:
-                    result = conn.execute(
-                        "UPDATE request_ledger SET response_ref=NULL, response_size=NULL, "
-                        "response_status=NULL, response_kind=NULL, response_expires=NULL, "
-                        "response_stored=0, state=CASE WHEN state='completed' "
-                        "THEN 'completed_no_replay' ELSE state END, updated_at=%s "
-                        "WHERE request_id=%s", (now, row["request_id"]))
-                    purged += result.rowcount
+        try:
+            with self._connect() as conn:
+                with conn.transaction():
+                    blobs_removed, blob_bytes = self.blob_store.purge_expired(conn, now, limit)
+                    rows = conn.execute(
+                        "SELECT request_id FROM request_ledger WHERE response_expires IS NOT NULL "
+                        "AND response_expires <= %s ORDER BY response_expires LIMIT %s FOR UPDATE",
+                        (now, max(1, int(limit)))).fetchall()
+                    purged = 0
+                    for row in rows:
+                        result = conn.execute(
+                            "UPDATE request_ledger SET response_ref=NULL, response_size=NULL, "
+                            "response_status=NULL, response_kind=NULL, response_expires=NULL, "
+                            "response_stored=0, state=CASE WHEN state='completed' "
+                            "THEN 'completed_no_replay' ELSE state END, updated_at=%s "
+                            "WHERE request_id=%s", (now, row["request_id"]))
+                        purged += result.rowcount
+            self.blob_store.flush_deletions()
+        except BaseException:
+            self.blob_store.discard_deletions()
+            raise
         return {"purged_responses": purged, "blobs_removed": blobs_removed,
                 "blob_bytes": blob_bytes}
+
+    def reconcile_blob_storage(self):
+        """Repair orphan blobs/files and ledger rows without usable blobs."""
+        now = self.clock()
+        marked = 0
+        orphan_metadata = 0
+        try:
+            with self._connect() as conn:
+                with conn.transaction():
+                    blob_rows = conn.execute(
+                        "SELECT ref,backend,sha256 FROM response_blobs").fetchall()
+                    by_ref = {row["ref"]: row for row in blob_rows}
+                    referenced = {row["response_ref"] for row in conn.execute(
+                        "SELECT DISTINCT response_ref FROM request_ledger "
+                        "WHERE response_ref IS NOT NULL").fetchall()}
+                    dangling = []
+                    for row in conn.execute(
+                            "SELECT request_id,response_ref FROM request_ledger "
+                            "WHERE response_stored=1").fetchall():
+                        ref = row["response_ref"]
+                        meta = by_ref.get(ref)
+                        missing = meta is None
+                        if not missing and meta["backend"] == "filesystem":
+                            object_key = str(ref).split(":", 1)[1]
+                            missing = not self.blob_store._path(object_key).is_file()
+                        elif not missing and meta["backend"] == "postgres":
+                            missing = not conn.execute(
+                                "SELECT 1 FROM response_blobs WHERE ref=%s "
+                                "AND ciphertext IS NOT NULL", (ref,)).fetchone()
+                        if missing:
+                            dangling.append(row["request_id"])
+                    for request_id in dangling:
+                        conn.execute(
+                            "UPDATE request_ledger SET response_ref=NULL, response_size=NULL, "
+                            "response_status=NULL, response_kind=NULL, response_expires=NULL, "
+                            "response_stored=0, state=CASE WHEN state='completed' "
+                            "THEN 'completed_no_replay' ELSE state END, updated_at=%s "
+                            "WHERE request_id=%s", (now, request_id))
+                        marked += 1
+                    # Recompute references after clearing dangling ledger rows;
+                    # otherwise their metadata would survive as an orphan.
+                    referenced = {row["response_ref"] for row in conn.execute(
+                        "SELECT DISTINCT response_ref FROM request_ledger "
+                        "WHERE response_ref IS NOT NULL").fetchall()}
+                    removed_refs = set()
+                    for ref in sorted(set(by_ref) - referenced):
+                        self.blob_store.delete(conn, ref)
+                        removed_refs.add(ref)
+                        orphan_metadata += 1
+                    remaining = [row for row in blob_rows if row["ref"] not in removed_refs]
+                    known_objects = {str(row["ref"]).split(":", 1)[1] for row in remaining}
+                    orphan_files = self.blob_store.schedule_orphan_files(known_objects)
+            removed_files = self.blob_store.flush_deletions()
+        except BaseException:
+            self.blob_store.discard_deletions()
+            raise
+        return {"dangling_responses_marked_no_replay": marked,
+                "orphan_metadata_removed": orphan_metadata,
+                "orphan_files_scheduled": orphan_files,
+                "orphan_files_removed": removed_files}
 
     def reconcile(self, request_id, decision, *, billed_micros=None, reason=None):
         if decision not in ("not_executed", "billed", "unavailable"):
@@ -789,6 +864,12 @@ class CoordinationStore:
                                             f"Request in state {state} cannot be reconciled",
                                             status=409)
                 attempts = self._attempts(conn, request_id)
+                if decision in ("billed", "unavailable") and not any(
+                        a["dispatch_started"] for a in attempts):
+                    raise CoordinationError(
+                        "reconciliation_conflict",
+                        "Request has no dispatched attempt to reconcile as billed/unavailable",
+                        status=409)
                 if decision == "not_executed" and any(
                         a["dispatch_started"] and (a["state"] == "completed"
                                                    or a["settlement_state"] == "settled")
@@ -835,10 +916,12 @@ class CoordinationStore:
 
     def lookup(self, request_id):
         with self._connect() as conn:
-            row = self._row(conn, request_id, lock=False)
-            if not row:
-                return None
-            attempts = self._attempts(conn, request_id)
+            with conn.transaction():
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                row = self._row(conn, request_id, lock=False)
+                if not row:
+                    return None
+                attempts = self._attempts(conn, request_id)
         result = dict(row)
         result["attempts"] = [dict(a) for a in attempts]
         return result
@@ -846,27 +929,47 @@ class CoordinationStore:
     def snapshot(self):
         now = self.clock()
         with self._connect() as conn:
-            states = {row["state"]: int(row["n"]) for row in conn.execute(
-                "SELECT state,COUNT(*) AS n FROM request_ledger GROUP BY state").fetchall()}
-            attempts = {row["settlement_state"]: int(row["n"]) for row in conn.execute(
-                "SELECT settlement_state,COUNT(*) AS n FROM request_attempts GROUP BY settlement_state").fetchall()}
-            delivery = {row["delivery_state"]: int(row["n"]) for row in conn.execute(
-                "SELECT delivery_state,COUNT(*) AS n FROM request_ledger "
-                "WHERE state IN ('completed','completed_no_replay') GROUP BY delivery_state").fetchall()}
-            expired = conn.execute(
-                "SELECT COUNT(*) AS n, COALESCE(SUM(response_size),0) AS b FROM request_ledger "
-                "WHERE response_expires IS NOT NULL AND response_expires <= %s", (now,)).fetchone()
-            exposure = conn.execute(
-                "SELECT COALESCE(SUM(CASE WHEN settlement_state='settled' "
-                "THEN COALESCE(actual_micros,0) "
-                "WHEN settlement_state IN ('reserved','unknown') "
-                "THEN COALESCE(reserved_micros,0) ELSE 0 END),0) AS e FROM request_attempts").fetchone()
-            blobs = self.blob_store.stats(conn)
-            instances = conn.execute(
-                "SELECT COUNT(*) AS n FROM coordination_instances WHERE lease_expires > %s",
-                (now,)).fetchone()
-            leases = conn.execute(
-                "SELECT COUNT(*) AS n FROM coord_leases WHERE expires_at > %s", (now,)).fetchone()
+            # One repeatable snapshot so gauges are mutually consistent.
+            with conn.transaction():
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                return self._snapshot_locked(conn, now)
+
+    def _snapshot_locked(self, conn, now):
+        states = {row["state"]: int(row["n"]) for row in conn.execute(
+            "SELECT state,COUNT(*) AS n FROM request_ledger GROUP BY state").fetchall()}
+        attempts = {row["settlement_state"]: int(row["n"]) for row in conn.execute(
+            "SELECT settlement_state,COUNT(*) AS n FROM request_attempts "
+            "GROUP BY settlement_state").fetchall()}
+        delivery = {row["delivery_state"]: int(row["n"]) for row in conn.execute(
+            "SELECT delivery_state,COUNT(*) AS n FROM request_ledger "
+            "WHERE state IN ('completed','completed_no_replay') "
+            "GROUP BY delivery_state").fetchall()}
+        expired = conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(response_size),0) AS b FROM request_ledger "
+            "WHERE response_expires IS NOT NULL AND response_expires <= %s",
+            (now,)).fetchone()
+        exposure = conn.execute(
+            "SELECT COALESCE(SUM(CASE WHEN settlement_state='settled' "
+            "THEN COALESCE(actual_micros,0) "
+            "WHEN settlement_state IN ('reserved','unknown') "
+            "THEN COALESCE(reserved_micros,0) ELSE 0 END),0) AS e "
+            "FROM request_attempts").fetchone()
+        monitored = conn.execute(
+            "SELECT COALESCE(SUM(COALESCE(actual_micros,0)),0) AS m "
+            "FROM request_attempts WHERE settlement_state='settled'").fetchone()
+        monitored_by_model = {
+            row["model"]: int(row["m"] or 0) for row in conn.execute(
+                "SELECT COALESCE(model,'unknown') AS model, "
+                "COALESCE(SUM(COALESCE(actual_micros,0)),0) AS m "
+                "FROM request_attempts WHERE settlement_state='settled' "
+                "GROUP BY model").fetchall()}
+        blobs = self.blob_store.stats(conn)
+        instances = conn.execute(
+            "SELECT COUNT(*) AS n FROM coordination_instances WHERE lease_expires > %s",
+            (now,)).fetchone()
+        leases = conn.execute(
+            "SELECT COUNT(*) AS n FROM coord_leases WHERE expires_at > %s",
+            (now,)).fetchone()
         return {
             "requests": states,
             "attempts": attempts,
@@ -874,6 +977,8 @@ class CoordinationStore:
             "expired_responses": {"count": int(expired["n"] or 0),
                                   "ciphertext_bytes": int(expired["b"] or 0)},
             "exposure_micros": int(exposure["e"] or 0),
+            "monitored_cost_micros": int(monitored["m"] or 0),
+            "monitored_cost_by_model_micros": monitored_by_model,
             "blobs": blobs,
             "active_instances": int(instances["n"] or 0),
             "active_coord_leases": int(leases["n"] or 0),
@@ -905,8 +1010,15 @@ class CoordinationStore:
                "Expired replay ciphertext bytes not yet purged.", "gauge",
                [("", int(snap["expired_responses"]["ciphertext_bytes"]))])
         metric("thalamus_coordination_exposure_micros",
-               "Current exposure in micros (ADR-0031).", "gauge",
-               [("", int(snap["exposure_micros"]))])
+               "Current exposure in micros (ADR-0031; not billed/monitored cost).",
+               "gauge", [("", int(snap["exposure_micros"]))])
+        metric("thalamus_coordination_monitored_cost_micros",
+               "Settled monitored operational cost in micros (ADR-0031; not billed).",
+               "gauge", [("", int(snap["monitored_cost_micros"]))])
+        metric("thalamus_coordination_monitored_cost_by_model_micros",
+               "Settled monitored cost by model in micros.", "gauge",
+               [(f'model="{k}"', int(v))
+                for k, v in sorted(snap["monitored_cost_by_model_micros"].items())])
         metric("thalamus_coordination_blobs", "Replay blobs stored.", "gauge",
                [("", int(snap["blobs"]["count"]))])
         metric("thalamus_coordination_blob_bytes", "Replay blob bytes stored.", "gauge",

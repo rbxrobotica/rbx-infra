@@ -1,0 +1,98 @@
+# Staging deployment of the Phase 1 coordination API. Secrets are created
+# out of band (README.md); the production gateway is not wired to this API.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: thalamus-coordination-api
+  labels:
+    app.kubernetes.io/name: thalamus-coordination-api
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: thalamus-coordination-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: thalamus-coordination-api
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: ghcr.io/rbxrobotica/thalamus-coordination-api:staging
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: THALAMUS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: thalamus-coordination-db
+                  key: database-url
+            - name: THALAMUS_COORDINATION_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: thalamus-coordination-api
+                  key: token
+            - name: THALAMUS_BLOB_BACKEND
+              value: postgres
+            - name: THALAMUS_RESPONSE_REPLAY
+              value: "1"
+            - name: THALAMUS_COORDINATION_MAINTENANCE_INTERVAL_SECONDS
+              value: "15"
+            - name: THALAMUS_COORDINATION_RECONCILE_INTERVAL_SECONDS
+              value: "300"
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi

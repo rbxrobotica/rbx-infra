@@ -37,6 +37,7 @@ class BlobStore:
                 raise ValueError("filesystem blob backend requires directory")
             (self.directory / "objects").mkdir(parents=True, exist_ok=True)
         self.created_files = set()
+        self._pending_deletions = set()
 
     def _path(self, digest):
         if not digest or any(ch not in "0123456789abcdef" for ch in digest):
@@ -48,7 +49,12 @@ class BlobStore:
             raise BlobStoreError("blob must be bytes")
         data = bytes(data)
         digest = hashlib.sha256(data).hexdigest()
-        ref = f"{self.backend}:{digest}"
+        # Scope the object key by request_id as well as content so two tenants
+        # or retries with identical ciphertext never share an expiry/deletion
+        # lifecycle. The stored sha256 still verifies the payload itself.
+        object_key = hashlib.sha256(
+            f"{request_id}\0".encode("utf-8") + data).hexdigest()
+        ref = f"{self.backend}:{object_key}"
         row = conn.execute(
             "SELECT ref,bytes,sha256 FROM response_blobs WHERE ref=%s", (ref,)).fetchone()
         if row is None:
@@ -59,7 +65,7 @@ class BlobStore:
                     (ref, request_id, "postgres", data, len(data), digest,
                      now if now is not None else 0.0, expires_at))
             else:
-                path = self._path(digest)
+                path = self._path(object_key)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 fd, tmp_name = tempfile.mkstemp(prefix=".blob-", dir=str(path.parent))
                 try:
@@ -95,10 +101,11 @@ class BlobStore:
             raise BlobStoreError("blob not found")
         backend, ciphertext, size, digest = (
             row["backend"], row["ciphertext"], row["bytes"], row["sha256"])
+        object_key = str(ref).split(":", 1)[1]
         if backend == "postgres":
             data = bytes(ciphertext or b"")
         elif backend == "filesystem":
-            path = self._path(digest)
+            path = self._path(object_key)
             try:
                 data = path.read_bytes()
             except OSError as exc:
@@ -117,15 +124,9 @@ class BlobStore:
         backend, digest, size = row["backend"], row["sha256"], row["bytes"]
         conn.execute("DELETE FROM response_blobs WHERE ref=%s", (ref,))
         if backend == "filesystem":
-            path = self._path(digest)
-            # Keep the file if another ledger reference exists? refs are
-            # content-addressed and unique; delete metadata first, file last.
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                pass
+            # Defer unlink until the surrounding DB transaction commits; a
+            # rollback must leave the file available for its restored row.
+            self._pending_deletions.add(digest)
         self.created_files.discard(ref)
         return int(size or 0)
 
@@ -139,14 +140,61 @@ class BlobStore:
             ref, size = row["ref"], row["bytes"]
             conn.execute("DELETE FROM response_blobs WHERE ref=%s", (ref,))
             if self.backend == "filesystem" or str(ref).startswith("filesystem:"):
-                digest = str(ref).split(":", 1)[1]
-                try:
-                    self._path(digest).unlink()
-                except OSError:
-                    pass
+                self._pending_deletions.add(str(ref).split(":", 1)[1])
             removed += 1
             total += int(size or 0)
         return removed, total
+
+    def flush_deletions(self):
+        removed = 0
+        for digest in sorted(self._pending_deletions):
+            path = self._path(digest)
+            try:
+                path.unlink()
+                removed += 1
+            except FileNotFoundError:
+                pass
+            except (OSError, BlobStoreError):
+                pass
+        self._pending_deletions.clear()
+        return removed
+
+    def discard_deletions(self):
+        self._pending_deletions.clear()
+
+    def cleanup_created(self):
+        """Remove files written before a rolled-back transaction (migration)."""
+        removed = 0
+        for ref in list(self.created_files):
+            if not str(ref).startswith("filesystem:"):
+                continue
+            object_key = str(ref).split(":", 1)[1]
+            try:
+                self._path(object_key).unlink()
+                removed += 1
+            except FileNotFoundError:
+                pass
+            except (OSError, BlobStoreError):
+                pass
+        self.created_files.clear()
+        return removed
+
+    def mark_committed(self):
+        self.created_files.clear()
+
+    def schedule_orphan_files(self, known_objects):
+        if self.backend != "filesystem" or self.directory is None:
+            return 0
+        objects = self.directory / "objects"
+        known = set(known_objects)
+        orphans = []
+        if objects.exists():
+            for path in objects.rglob("*"):
+                if path.is_file() and path.name not in known:
+                    orphans.append(path.name)
+        for digest in orphans:
+            self._pending_deletions.add(digest)
+        return len(orphans)
 
     def stored_bytes(self, conn):
         row = conn.execute(

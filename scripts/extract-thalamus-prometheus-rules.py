@@ -16,6 +16,8 @@ def main():
          "thalamus-desktop"),
         ("apps/prod/thalamus/thalamus-observability-prometheusrule.yml",
          "thalamus-observability"),
+        ("apps/staging/thalamus-coordination-api/prometheusrule.yml",
+         "thalamus-coordination-staging"),
     )
     for source, name in sources:
         doc = yaml.safe_load((root / source).read_text())

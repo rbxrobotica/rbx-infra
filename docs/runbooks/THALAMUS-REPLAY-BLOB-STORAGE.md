@@ -45,6 +45,12 @@ mas **não foi ativada em produção**.
   backends desacoplados;
 - `response_store_limit_bytes` (128 MiB), retenção 900 s e `purge_expired`
   continuam aplicados; expirado/corrompido nunca é replayable;
+- `BlobStore` filesystem usa objeto content-addressed com chave única por
+  `request_id` (evita colisão de expiração/exclusão entre tenants/requests) e
+  remoção diferida até commit; `reconcile_blob_storage`/endpoint
+  `/v1/maintenance/reconcile_blobs` remove metadados/arquivos órfãos e marca
+  registros sem blob como `completed_no_replay` (replay `replay_unavailable`,
+  sem nova tentativa/custo);
 - `ResponseVault` no gateway suporta compressão opt-in `v3` (gzip no plaintext
   antes da cifra; cabeçalho/versão distinguem v2/v3; rotação de chave
   compatível); padrão `none` preserva v2 até benchmark/rollout aprovados;
