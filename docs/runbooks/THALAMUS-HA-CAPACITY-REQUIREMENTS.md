@@ -38,6 +38,14 @@ headroom, storage compartilhado transacional e desacoplamento de respostas
 grandes são necessários; recomenda-se priorizar a revisão de capacidade e os
 gates da migração PostgreSQL HA, sem migração emergencial sem pré-requisitos.
 
+**Artefatos Fase 1 para revisão (2027-01-02):** a coordination API PostgreSQL
+com fencing/leases/idempotência durável, o backfill SQLite→PG reconciliado e a
+avaliação de blob storage desacoplado/compressão/objeto estão em
+`infra/llm-gateway/coordination-api/`,
+`THALAMUS-PHASE1-COORDINATION-API.md` e `THALAMUS-REPLAY-BLOB-STORAGE.md`;
+pendem da Infra-resiliência os recursos HA PostgreSQL/PgBouncer/PgBackRest/PITR,
+rede/endpoint privado para eventual object store e capacidade N-1.
+
 ## 2. Requisitos de disponibilidade do Thalamus
 
 | Componente | Requisito P2 | Estado atual / lacuna |

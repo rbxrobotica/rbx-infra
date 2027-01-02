@@ -134,6 +134,14 @@ como modo interino). Nenhuma migração arquitetural foi executada nesta rodada.
 - **Retenção/limites:** retenção máxima 900 s (rejeita >900 no startup),
   12 MiB por resposta, 128 MiB de ciphertext total; não armazenar acima do
   limite (`completed_no_replay`, `response_replay_skipped`).
+- **Sonda leve/detecção de degradação:** thread daemon separada executa
+  `probe_storage()` a cada 10 s (`THALAMUS_STORAGE_PROBE_INTERVAL_SECONDS`)
+  com timeout curto de 250 ms (`THALAMUS_STORAGE_PROBE_TIMEOUT_MS`), gravando
+  apenas `ledger_probe`; duas falhas consecutivas marcam
+  `thalamus_storage_degraded=1` e a admissão responde 503
+  `local_storage_unavailable` (`dispatch_occurred=false`, retryable) sem
+  esperar writer lock/policy/provedor; probe bem-sucedido limpa a degradação.
+  `/readyz` expõe `storage_health`; alerta `RBXThalamusDesktopStorageDegraded`.
 - **Contenção de escrita:** `THALAMUS_SQLITE_BUSY_TIMEOUT_MS` (padrão
   15000 ms); cifragem de resposta fora de `BEGIN IMMEDIATE`; leituras de
   métricas/snapshot/lookup/replay usando transações WAL deferidas; purge de

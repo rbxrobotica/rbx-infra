@@ -131,6 +131,19 @@ mesmo dia — ativa a recomendação de **antecipar a preparação da migração
 
 ### Fase 1 — implementação e validação local/staging
 
+**Status 2027-01-02 (implementado localmente, não implantado/migrado):**
+`infra/llm-gateway/coordination-api/` contém schema PostgreSQL, serviço
+transacional (`CoordinationStore`) com fencing monotônico/leases/idempotência
+durável/exposure caps/delivery/reconciliação, `BlobStore` desacoplado
+(postgres/filesystem), servidor HTTP autenticado, cliente stdlib e backfill
+`migrate_sqlite.py` com reconciliação; 9 testes de integração PostgreSQL + HTTP
+passaram em PostgreSQL 16 local (inclui perda abrupta de réplica/lease,
+`outcome_unknown`, concorrência de exposure cap/cap, replay/postgres/filesystem,
+reconciliação financeira e backfill SQLite→PG). Detalhes/limitações em
+`THALAMUS-PHASE1-COORDINATION-API.md` e
+`THALAMUS-REPLAY-BLOB-STORAGE.md`. Produção permanece no SQLite endurecido;
+nenhuma API foi exposta/deployada e nenhum dado foi migrado.
+
 - Implementar schema/migrations + API + cliente no gateway atrás de flag,
   mantendo SQLite como autoritativo por padrão.
 - Testes obrigatórios (sem custo de provedor): idempotência concorrente,

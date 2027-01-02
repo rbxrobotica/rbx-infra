@@ -712,7 +712,8 @@ class GracefulDrain:
 
 
 def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
-                maintenance_interval=30.0):
+                maintenance_interval=30.0, storage_probe=None,
+                storage_probe_interval=10.0):
     def stop(signum, frame):
         drain.begin()
 
@@ -725,6 +726,26 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
                 maintenance()
             except Exception as exc:
                 log_event("desktop_maintenance_failed",
+                          error=type(exc).__name__, detail=str(exc)[:200])
+
+    probe_stop = threading.Event()
+
+    def storage_probe_loop():
+        interval = max(0.5, float(storage_probe_interval))
+        previous = None
+        while not probe_stop.wait(interval):
+            try:
+                result = storage_probe()
+                degraded = bool(result.get("degraded"))
+                if previous is not None and degraded != previous:
+                    log_event("storage_probe_state", degraded=degraded,
+                              probe_ok=result.get("probe_ok"),
+                              consecutive_failures=result.get("consecutive_failures"),
+                              latency_ms=result.get("latency_ms"),
+                              error=result.get("error"), detail=result.get("error_detail"))
+                previous = degraded
+            except Exception as exc:
+                log_event("desktop_storage_probe_failed",
                           error=type(exc).__name__, detail=str(exc)[:200])
 
     signal.signal(signal.SIGTERM, stop)
@@ -740,9 +761,17 @@ def run_servers(front, back, drain, timeout=600, summary=None, maintenance=None,
             log_event("desktop_maintenance_failed", error=type(exc).__name__,
                       detail=str(exc)[:200])
         threading.Thread(target=maintenance_loop, daemon=True).start()
+    if storage_probe is not None:
+        try:
+            storage_probe()
+        except Exception as exc:
+            log_event("desktop_storage_probe_failed",
+                      error=type(exc).__name__, detail=str(exc)[:200])
+        threading.Thread(target=storage_probe_loop, daemon=True).start()
     while drain.ready():
         time.sleep(0.1)
     maintenance_stop.set()
+    probe_stop.set()
     snapshot = drain.snapshot()
     log_event("desktop_drain_started", active=snapshot.get("active"),
               queued=snapshot.get("queued"), timeout_seconds=timeout)

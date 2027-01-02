@@ -25,6 +25,19 @@ spec:
           annotations:
             summary: "Thalamus desktop ledger storage read failed"
             description: "A Mint/Cauê gateway reports thalamus_storage_up=0. Check SQLite/PVC health, purge errors and restore/rollback runbook THALAMUS-LEDGER-STORAGE.md before dispatching traffic."
+        - alert: RBXThalamusDesktopStorageDegraded
+          expr: |
+            thalamus_storage_degraded{kubernetes_namespace="llm-gateway"} == 1
+          for: 1m
+          labels:
+            severity: critical
+            rbx_workstream: thalamus-resilience
+          annotations:
+            summary: "Thalamus desktop ledger storage write probe degraded"
+            description: >-
+              The lightweight write probe failed repeatedly; admission fails
+              closed with local_storage_unavailable and no provider request is
+              sent. Check SQLite/PVC lock or I/O pressure and recovery logs.
         - alert: RBXThalamusDesktopExpiredResponses
           expr: |
             thalamus_expired_responses{kubernetes_namespace="llm-gateway"} > 0
