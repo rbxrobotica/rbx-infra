@@ -23,17 +23,20 @@ def make_db(path):
     def body(text):
         return json.dumps({'model': 'deepseek-flash', 'input': text}).encode()
 
-    def started(key, tenant, client, now, text):
+    def started(key, tenant, client, now, text, user=None, session_hash=None):
         req = json.loads(body(text))
         admission = ledger.begin(tenant, client, 'explicit:' + key,
                                  request_fingerprint('/responses', req),
-                                 key_source='header', now=now)
+                                 key_source='header', user=user,
+                                 session_hash=session_hash, now=now)
         return admission
 
     # 1. completed + delivered
-    a = started('request-0001', 'rbx', 'mint', 1000, 'delivered')
+    a = started('request-0001', 'rbx', 'mint', 1000, 'delivered',
+                user='user-a', session_hash='a' * 64)
     ledger.reserve_attempt(a.request_id, a.owner, 'rbx', 'att-1', 'deepseek-flash',
-                           body('delivered'), 'route-1', now=1001)
+                           body('delivered'), 'route-1', route_class='general',
+                           classifier_source='rules', attempt_index=1, now=1001)
     ledger.mark_dispatch_started(a.request_id, 'att-1', a.owner, now=1002)
     ledger.settle_attempt(a.request_id, 'att-1', a.owner, 200,
                           {'monitored_cost_micros': 500, 'monitored_cost_currency': 'USD',
@@ -43,9 +46,11 @@ def make_db(path):
     ledger.record_delivery(a.request_id, True, now=1005)
 
     # 2. completed but client never received it
-    b = started('request-0002', 'rbx', 'mint', 1100, 'not delivered')
+    b = started('request-0002', 'rbx', 'mint', 1100, 'not delivered',
+                user='user-b', session_hash='b' * 64)
     ledger.reserve_attempt(b.request_id, b.owner, 'rbx', 'att-2', 'gpt-6-luna',
-                           body('not delivered'), 'route-2', now=1101)
+                           body('not delivered'), 'route-2', route_class='affinity',
+                           classifier_source='rules', attempt_index=1, now=1101)
     ledger.mark_dispatch_started(b.request_id, 'att-2', b.owner, now=1102)
     ledger.settle_attempt(b.request_id, 'att-2', b.owner, 200,
                           {'monitored_cost_micros': 300, 'monitored_cost_currency': 'USD'},
@@ -66,12 +71,14 @@ def make_db(path):
     # 4. rejected attempt followed by successful fallback; delivered
     d = started('request-0004', 'rbx', 'mint', 1300, 'fallback')
     ledger.reserve_attempt(d.request_id, d.owner, 'rbx', 'att-4a', 'gpt-6-luna',
-                           body('fallback'), 'route-4', now=1301)
+                           body('fallback'), 'route-4', route_class='general',
+                           classifier_source='rules', attempt_index=1, now=1301)
     ledger.mark_dispatch_started(d.request_id, 'att-4a', d.owner, now=1302)
     ledger.settle_attempt(d.request_id, 'att-4a', d.owner, 429, error=False,
                           provider_status=429, now=1303)
     ledger.reserve_attempt(d.request_id, d.owner, 'rbx', 'att-4b', 'deepseek-flash',
-                           body('fallback'), 'route-4', now=1304)
+                           body('fallback'), 'route-4', route_class='affinity_fallback',
+                           classifier_source='mistral', attempt_index=2, now=1304)
     ledger.mark_dispatch_started(d.request_id, 'att-4b', d.owner, now=1305)
     ledger.settle_attempt(d.request_id, 'att-4b', d.owner, 200,
                           {'monitored_cost_micros': 100, 'monitored_cost_currency': 'USD'},
@@ -118,9 +125,26 @@ class ThalamusOperationalCostExportTests(unittest.TestCase):
         self.assertIn('unknown_outcome', kinds)
         self.assertIn('completed_not_delivered', kinds)
         self.assertIn('unresolved_exposure', kinds)
+        first = doc['records'][0]
+        self.assertEqual(first['user_label'], 'user-a')
+        self.assertEqual(first['session_hash'], 'a' * 64)
+        self.assertEqual(first['attempts'][0]['route_class'], 'general')
+        self.assertEqual(first['attempts'][0]['classifier_source'], 'rules')
+        self.assertEqual(first['attempts'][0]['attempt_index'], 1)
+        fallback = [r for r in doc['records'] if r['fallback']][0]
+        self.assertEqual([a['route_class'] for a in fallback['attempts']],
+                         ['general', 'affinity_fallback'])
+        self.assertEqual({a['attempt_index'] for a in fallback['attempts']}, {1, 2})
+        users = {(item['client'], item['user_label']): item
+                 for item in doc['by_tenant_user']}
+        self.assertEqual(users[('mint', 'user-a')]['monitored_cost_micros'], 500)
+        self.assertEqual(users[('mint', 'user-b')]['completed_not_delivered'], 1)
+        tasks = {(item['user_label'], item['session_hash'], item['route_class']): item
+                 for item in doc['by_session_task']}
+        self.assertEqual(tasks[('user-a', 'a' * 64, 'general')]['monitored_cost_micros'], 500)
+        self.assertEqual(tasks[('user-b', 'b' * 64, 'affinity')]['monitored_cost_micros'], 300)
         self.assertNotIn('input', json.dumps(doc))
-        self.assertEqual(doc['source']['session_attribution'].split(';')[0],
-                         'not available in ledger')
+        self.assertIn('session_hash', doc['source']['session_attribution'])
 
     def test_time_window_filter_and_invalid_schema(self):
         with tempfile.TemporaryDirectory() as tmp:

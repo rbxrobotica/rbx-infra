@@ -672,7 +672,10 @@ def governed_attempt(path, body, details=None):
         try:
             IDEMPOTENCY.reserve_attempt(
                 ledger_request, ledger_owner, details.get("ledger_tenant", TENANT),
-                ledger_attempt, model, body, details.get("route_id"))
+                ledger_attempt, model, body, details.get("route_id"),
+                route_class=details.get("route_class"),
+                classifier_source=details.get("classifier_source"),
+                attempt_index=details.get("attempt"))
         except LedgerDenied as exc:
             raise GatewayDenied(exc.reason_code, str(exc), status=exc.status,
                                 source=exc.source, phase=exc.phase,
@@ -903,8 +906,17 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
         req = json.loads(body, object_pairs_hook=unique_fields)
         idempotency = dict(idempotency, fingerprint=request_fingerprint(path, req))
         fingerprint = idempotency["fingerprint"]
+    try:
+        scope_doc = json.loads(body, object_pairs_hook=unique_fields)
+        scope_key = (conversation_scope(scope_doc, thread)
+                     if isinstance(scope_doc, dict) else None)
+    except (ValueError, TypeError):
+        scope_key = None
+    session_hash = (hashlib.sha256((tenant + "\\0" + scope_key).encode()).hexdigest()
+                    if scope_key else None)
     admission = IDEMPOTENCY.begin(tenant, CLIENT, idempotency["key"], fingerprint,
-                                  key_source=idempotency.get("source", "unknown"))
+                                  key_source=idempotency.get("source", "unknown"),
+                                  user=user, session_hash=session_hash)
     if admission.outcome == "replay":
         return RouteResult(200, admission.response_kind or "application/json",
                            admission.response_body or b"", reason="ok",

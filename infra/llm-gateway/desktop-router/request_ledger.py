@@ -519,6 +519,8 @@ class RequestLedger:
                 request_id TEXT PRIMARY KEY,
                 tenant TEXT NOT NULL,
                 client TEXT NOT NULL,
+                user_label TEXT,
+                session_hash TEXT,
                 key_source TEXT NOT NULL,
                 fingerprint TEXT NOT NULL,
                 state TEXT NOT NULL,
@@ -551,12 +553,19 @@ class RequestLedger:
             if 'delivery_attempts' not in columns:
                 conn.execute('ALTER TABLE request_ledger ADD COLUMN '
                              'delivery_attempts INTEGER NOT NULL DEFAULT 0')
+            if 'user_label' not in columns:
+                conn.execute('ALTER TABLE request_ledger ADD COLUMN user_label TEXT')
+            if 'session_hash' not in columns:
+                conn.execute('ALTER TABLE request_ledger ADD COLUMN session_hash TEXT')
             conn.execute('''CREATE TABLE IF NOT EXISTS request_attempts (
                 request_id TEXT NOT NULL,
                 attempt_id TEXT NOT NULL,
                 tenant TEXT NOT NULL,
                 model TEXT,
                 route_id TEXT,
+                route_class TEXT,
+                classifier_source TEXT,
+                attempt_index INTEGER,
                 state TEXT NOT NULL,
                 dispatch_started INTEGER NOT NULL DEFAULT 0,
                 dispatch_at REAL,
@@ -574,6 +583,15 @@ class RequestLedger:
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (request_id, attempt_id)
             )''')
+            attempt_columns = {row[1] for row in conn.execute(
+                'PRAGMA table_info(request_attempts)').fetchall()}
+            if 'route_class' not in attempt_columns:
+                conn.execute('ALTER TABLE request_attempts ADD COLUMN route_class TEXT')
+            if 'classifier_source' not in attempt_columns:
+                conn.execute('ALTER TABLE request_attempts ADD COLUMN '
+                             'classifier_source TEXT')
+            if 'attempt_index' not in attempt_columns:
+                conn.execute('ALTER TABLE request_attempts ADD COLUMN attempt_index INTEGER')
             conn.execute('''CREATE TABLE IF NOT EXISTS exposure_limits (
                 scope TEXT PRIMARY KEY,
                 limit_micros INTEGER NOT NULL,
@@ -721,12 +739,20 @@ class RequestLedger:
             _log('request_recovered', request_id=request_id, state=state)
         return recovered
 
-    def begin(self, tenant, client, key, fingerprint, *, key_source='unknown', now=None):
+    def begin(self, tenant, client, key, fingerprint, *, key_source='unknown',
+              user=None, session_hash=None, now=None):
         if not all(isinstance(value, str) and value for value in (tenant, client, key)):
             raise LedgerDenied('invalid_idempotency_key', 'Invalid idempotency scope',
                                status=400, phase='validation')
         if not isinstance(fingerprint, str) or len(fingerprint) != 64:
             raise LedgerDenied('invalid_request', 'Invalid request fingerprint',
+                               status=400, phase='validation')
+        if user is not None and (not isinstance(user, str) or not 1 <= len(user) <= 200):
+            raise LedgerDenied('invalid_request', 'Invalid user attribution',
+                               status=400, phase='validation')
+        if session_hash is not None and (not isinstance(session_hash, str)
+                                         or not re.fullmatch(r'[0-9a-f]{64}', session_hash)):
+            raise LedgerDenied('invalid_request', 'Invalid session attribution',
                                status=400, phase='validation')
         now = self.clock() if now is None else now
         request_id = hashlib.sha256(f'{tenant}\0{client}\0{key}'.encode('utf-8')).hexdigest()
@@ -739,11 +765,12 @@ class RequestLedger:
                 'FROM request_ledger WHERE request_id=?', (request_id,)).fetchone()
             if row is None:
                 conn.execute(
-                    'INSERT INTO request_ledger(request_id,tenant,client,key_source,fingerprint,'
+                    'INSERT INTO request_ledger(request_id,tenant,client,user_label,'
+                    'session_hash,key_source,fingerprint,'
                     'state,owner,lease_expires,created_at,updated_at) '
-                    "VALUES (?,?,?,?,?,'active',?,?,?,?)",
-                    (request_id, tenant, client, key_source, fingerprint, owner,
-                     now + self.lease_seconds, now, now))
+                    "VALUES (?,?,?,?,?,?,?,'active',?,?,?,?)",
+                    (request_id, tenant, client, user, session_hash, key_source, fingerprint,
+                     owner, now + self.lease_seconds, now, now))
                 return RequestAdmission('new', request_id=request_id, owner=owner,
                                         fingerprint=fingerprint, state='active',
                                         request_key_source=key_source)
@@ -763,12 +790,14 @@ class RequestLedger:
             if state == 'not_executed':
                 conn.execute(
                     "UPDATE request_ledger SET state='active', owner=?, lease_expires=?, "
+                    'user_label=COALESCE(?, user_label), '
+                    'session_hash=COALESCE(?, session_hash), '
                     'dispatch_started=0, final_status=NULL, final_reason=NULL, '
                     'final_provider_status=NULL, response_status=NULL, response_kind=NULL, '
                     'response_enc=NULL, response_expires=NULL, response_stored=0, '
                     "delivered_at=NULL, delivery_state='unknown', delivery_attempts=0, "
                     'completed_at=NULL, updated_at=? WHERE request_id=?',
-                    (owner, now + self.lease_seconds, now, request_id))
+                    (owner, now + self.lease_seconds, user, session_hash, now, request_id))
                 return RequestAdmission('new', request_id=request_id, owner=owner,
                                         fingerprint=fingerprint, state='active',
                                         request_key_source=key_source, recovered=True)
@@ -829,8 +858,21 @@ class RequestLedger:
                 'window_start': window_start, 'used_micros': int(row[0] or 0)}
 
     def reserve_attempt(self, request_id, owner, tenant, attempt_id, model, body,
-                        route_id=None, *, now=None):
+                        route_id=None, *, route_class=None, classifier_source=None,
+                        attempt_index=None, now=None):
         now = self.clock() if now is None else now
+        if route_class is not None and (not isinstance(route_class, str)
+                                        or len(route_class) > 80):
+            raise LedgerDenied('invalid_request', 'Invalid route attribution',
+                               status=400, phase='validation')
+        if classifier_source is not None and (not isinstance(classifier_source, str)
+                                              or len(classifier_source) > 80):
+            raise LedgerDenied('invalid_request', 'Invalid classifier attribution',
+                               status=400, phase='validation')
+        if attempt_index is not None and (type(attempt_index) is not int
+                                          or attempt_index < 1):
+            raise LedgerDenied('invalid_request', 'Invalid attempt index',
+                               status=400, phase='validation')
         estimate = estimate_exposure(model, body)
         reserved_micros = estimate['reserved_micros']
         pricing_basis = estimate['pricing_basis']
@@ -879,11 +921,14 @@ class RequestLedger:
                             'Conservative exposure reservation exceeds the configured cap',
                             status=403, phase='pre_dispatch', category='quota')
             conn.execute(
-                'INSERT INTO request_attempts(request_id,attempt_id,tenant,model,route_id,state,'
-                'reserved_micros,currency,pricing_basis,reserved_at,settlement_state,updated_at) '
-                "VALUES (?,?,?,?,?,'reserved',?,?,?,?,'reserved',?)",
-                (request_id, attempt_id, tenant, model, route_id, reserved_micros,
-                 currency, pricing_basis, now, now))
+                'INSERT INTO request_attempts(request_id,attempt_id,tenant,model,route_id,'
+                'route_class,classifier_source,attempt_index,state,'
+                'reserved_micros,currency,pricing_basis,reserved_at,settlement_state,'
+                'updated_at) '
+                "VALUES (?,?,?,?,?,?,?,?,'reserved',?,?,?,?, 'reserved',?)",
+                (request_id, attempt_id, tenant, model, route_id, route_class,
+                 classifier_source, attempt_index, reserved_micros, currency,
+                 pricing_basis, now, now))
             conn.execute(
                 'UPDATE request_ledger SET lease_expires=?, updated_at=? WHERE request_id=?',
                 (max(request[2] or 0, now + self.lease_seconds), now, request_id))
@@ -1278,7 +1323,8 @@ class RequestLedger:
     def lookup(self, request_id):
         with self._transaction() as conn:
             row = conn.execute(
-                'SELECT tenant,client,key_source,fingerprint,state,owner,lease_expires,'
+                'SELECT tenant,client,user_label,session_hash,key_source,fingerprint,'
+                'state,owner,lease_expires,'
                 'final_status,final_reason,response_stored,response_expires,dispatch_started,'
                 'delivered_at,delivery_state,delivery_attempts,'
                 'created_at,updated_at,completed_at FROM request_ledger WHERE request_id=?',
@@ -1286,17 +1332,20 @@ class RequestLedger:
             if not row:
                 return None
             attempts = conn.execute(
-                'SELECT attempt_id,model,state,dispatch_started,settlement_state,'
+                'SELECT attempt_id,model,route_class,classifier_source,attempt_index,'
+                'state,dispatch_started,settlement_state,'
                 'reserved_micros,actual_micros,provider_status,outcome,pricing_basis,'
                 'settlement_basis FROM request_attempts WHERE request_id=? '
                 'ORDER BY reserved_at, attempt_id', (request_id,)).fetchall()
-        keys = ('tenant', 'client', 'key_source', 'fingerprint', 'state', 'owner',
+        keys = ('tenant', 'client', 'user_label', 'session_hash', 'key_source',
+                'fingerprint', 'state', 'owner',
                 'lease_expires', 'final_status', 'final_reason', 'response_stored',
                 'response_expires', 'dispatch_started', 'delivered_at', 'delivery_state',
                 'delivery_attempts', 'created_at', 'updated_at', 'completed_at')
         value = dict(zip(keys, row))
         value['attempts'] = [dict(zip((
-            'attempt_id', 'model', 'state', 'dispatch_started', 'settlement_state',
+            'attempt_id', 'model', 'route_class', 'classifier_source', 'attempt_index',
+            'state', 'dispatch_started', 'settlement_state',
             'reserved_micros', 'actual_micros', 'provider_status', 'outcome',
             'pricing_basis', 'settlement_basis'), attempt)) for attempt in attempts]
         return value

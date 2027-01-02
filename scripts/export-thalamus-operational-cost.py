@@ -103,9 +103,16 @@ def export(db_path, *, since=None, until=None,
             "delivery_attempts": "delivery_attempts" in ledger_columns,
             "delivered_at": "delivered_at" in ledger_columns,
         }
-        delivery_select = ", ".join(
-            name if available else f"NULL AS {name}"
-            for name, available in delivery_available.items())
+        ledger_optional = (
+            "user_label", "session_hash", "delivery_state",
+            "delivery_attempts", "delivered_at")
+        ledger_optional_select = ", ".join(
+            name if name in ledger_columns else f"NULL AS {name}"
+            for name in ledger_optional)
+        attempt_optional = ("route_class", "classifier_source", "attempt_index")
+        attempt_optional_select = ", ".join(
+            name if name in attempt_columns else f"NULL AS {name}"
+            for name in attempt_optional)
         clauses = []
         params = []
         if since_ts is not None:
@@ -118,7 +125,7 @@ def export(db_path, *, since=None, until=None,
         ledger_rows = conn.execute(
             "SELECT request_id, tenant, client, key_source, state, final_status, "
             "final_reason, final_provider_status, response_stored, dispatch_started, "
-            f"created_at, updated_at, completed_at, {delivery_select} "
+            f"created_at, updated_at, completed_at, {ledger_optional_select} "
             f"FROM request_ledger{where} ORDER BY created_at, request_id", params).fetchall()
         request_ids = [row[0] for row in ledger_rows]
         attempts_by_request = {request_id: [] for request_id in request_ids}
@@ -128,7 +135,8 @@ def export(db_path, *, since=None, until=None,
                 "SELECT request_id, attempt_id, tenant, model, route_id, state, "
                 "dispatch_started, provider_status, outcome, reserved_micros, currency, "
                 "pricing_basis, reserved_at, settlement_state, actual_micros, "
-                "settlement_basis, updated_at FROM request_attempts "
+                f"settlement_basis, updated_at, {attempt_optional_select} "
+                "FROM request_attempts "
                 f"WHERE request_id IN ({placeholders}) ORDER BY reserved_at, attempt_id",
                 request_ids).fetchall()
             for row in attempt_rows:
@@ -152,6 +160,8 @@ def export(db_path, *, since=None, until=None,
     delivery_states = {}
     by_tenant_client_model = {}
     by_tenant = {}
+    by_tenant_user = {}
+    by_session_task = {}
     monitored_total = 0
     attempt_count_total = 0
     fallback_requests = 0
@@ -164,8 +174,8 @@ def export(db_path, *, since=None, until=None,
     for row in ledger_rows:
         (request_id, tenant, client, key_source, state, final_status,
          final_reason, final_provider_status, response_stored, dispatch_started,
-         created_at, updated_at, completed_at, delivery_state,
-         delivery_attempts, delivered_at) = row
+         created_at, updated_at, completed_at, user_label, session_hash,
+         delivery_state, delivery_attempts, delivered_at) = row
         delivery_state = delivery_state if delivery_available["delivery_state"] else "unknown"
         delivery_attempts = delivery_attempts if delivery_available["delivery_attempts"] else None
         delivered_at = delivered_at if delivery_available["delivered_at"] else None
@@ -177,12 +187,16 @@ def export(db_path, *, since=None, until=None,
             (_, attempt_id, attempt_tenant, model, route_id, attempt_state,
              attempt_dispatch_started, provider_status, outcome, reserved_micros,
              currency, pricing_basis, reserved_at, settlement_state, actual_micros,
-             settlement_basis, attempt_updated_at) = attempt
+             settlement_basis, attempt_updated_at, route_class,
+             classifier_source, attempt_index) = attempt
             models.add(model or "unknown")
             attempts.append({
                 "attempt_id": attempt_id,
                 "model": model,
                 "route_id": route_id,
+                "route_class": route_class,
+                "classifier_source": classifier_source,
+                "attempt_index": attempt_index,
                 "state": attempt_state,
                 "dispatch_started": bool(attempt_dispatch_started),
                 "provider_status": provider_status,
@@ -233,6 +247,8 @@ def export(db_path, *, since=None, until=None,
             "request_id": request_id,
             "tenant": tenant,
             "client": client,
+            "user_label": user_label,
+            "session_hash": session_hash,
             "key_source": key_source,
             "state": state,
             "final_status": final_status,
@@ -281,6 +297,24 @@ def export(db_path, *, since=None, until=None,
                 amount = attempt["reserved_micros"]
                 if type(amount) is int and amount >= 0:
                     bucket["reserved_exposure_micros"] += amount
+            task_key = (tenant, client, user_label, session_hash,
+                        attempt["route_class"] or "unknown")
+            task_bucket = by_session_task.setdefault(task_key, {
+                "tenant": tenant, "client": client, "user_label": user_label,
+                "session_hash": session_hash,
+                "route_class": attempt["route_class"] or "unknown",
+                "attempts": 0, "requests": set(), "models": set(),
+                "monitored_cost_micros": 0, "reserved_exposure_micros": 0,
+            })
+            task_bucket["attempts"] += 1
+            task_bucket["requests"].add(request_id)
+            task_bucket["models"].add(attempt["model"] or "unknown")
+            if type(actual) is int and actual >= 0:
+                task_bucket["monitored_cost_micros"] += actual
+            if attempt["settlement_state"] in ("reserved", "unknown"):
+                amount = attempt["reserved_micros"]
+                if type(amount) is int and amount >= 0:
+                    task_bucket["reserved_exposure_micros"] += amount
         tenant_bucket = by_tenant.setdefault(tenant, {
             "tenant": tenant, "requests": 0, "monitored_cost_micros": 0,
             "reserved_exposure_micros": 0, "completed_not_delivered": 0,
@@ -293,6 +327,18 @@ def export(db_path, *, since=None, until=None,
             tenant_bucket["completed_not_delivered"] += 1
         if state in ("outcome_unknown", "reconciled_unavailable"):
             tenant_bucket["unknown_outcome_requests"] += 1
+        user_bucket = by_tenant_user.setdefault((tenant, client, user_label), {
+            "tenant": tenant, "client": client, "user_label": user_label,
+            "requests": 0, "monitored_cost_micros": 0, "reserved_exposure_micros": 0,
+            "completed_not_delivered": 0, "unknown_outcome_requests": 0,
+        })
+        user_bucket["requests"] += 1
+        user_bucket["monitored_cost_micros"] += request_cost
+        user_bucket["reserved_exposure_micros"] += unsettled_reserved
+        if not_delivered:
+            user_bucket["completed_not_delivered"] += 1
+        if state in ("outcome_unknown", "reconciled_unavailable"):
+            user_bucket["unknown_outcome_requests"] += 1
 
         if (request_has_cost and request_cost >= anomaly_threshold_micros):
             anomalies.append({"kind": "monitored_cost_above_threshold",
@@ -315,6 +361,9 @@ def export(db_path, *, since=None, until=None,
 
     for bucket in list(by_tenant_client_model.values()):
         bucket["requests"] = len(bucket["requests"])
+    for bucket in list(by_session_task.values()):
+        bucket["requests"] = len(bucket["requests"])
+        bucket["models"] = sorted(bucket["models"])
     generated = now or dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     # Normalize total reserved exposure from per-attempt unsettled values.
     reserved_total = sum(
@@ -327,8 +376,8 @@ def export(db_path, *, since=None, until=None,
         "source": {
             "system": "thalamus-desktop-ledger",
             "read_only": True,
-            "privacy": "hashed request identifiers and operational metadata only; no prompts, responses, headers, tokens or secrets",
-            "session_attribution": "not available in ledger; request_id is a one-way tenant/client/key hash",
+            "privacy": "hashed request identifiers/session hashes and operational metadata only; no prompts, responses, headers, tokens or secrets",
+            "session_attribution": "session_hash is sha256(tenant + conversation scope); raw thread/session headers are not stored; user_label, route_class and classifier_source attribute user/task/model where recorded",
             "currency": "USD",
         },
         "measures": {
@@ -367,6 +416,12 @@ def export(db_path, *, since=None, until=None,
         "by_tenant_client_model": [
             {**bucket, "requests": bucket["requests"]}
             for _, bucket in sorted(by_tenant_client_model.items())
+        ],
+        "by_tenant_user": list(by_tenant_user.values()),
+        "by_session_task": [
+            {**bucket, "models": sorted(bucket["models"])}
+            for _, bucket in sorted(by_session_task.items(),
+                                     key=lambda item: tuple(str(x) for x in item[0]))
         ],
         "anomalies": anomalies,
         "records": records,

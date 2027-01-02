@@ -409,7 +409,13 @@ Prometheus counters.
 existing affinity volume for its SQLite tables (`request_ledger`,
 `request_attempts`, `exposure_limits`). The ledger is scoped by authenticated
 `tenant` and bridge `client` (`mint` or `caue`), so identical keys from
-different tenants or profiles never collide.
+different tenants or profiles never collide. Non-sensitive attribution is
+stored explicitly: `user_label`, `session_hash` (SHA-256 of tenant + logical
+conversation scope, never raw headers), and per-attempt `route_class`,
+`classifier_source` and `attempt_index`; `scripts/export-thalamus-operational-cost.py`
+(read-only, ADR-0031 vocabulary) exposes redacted per-user/session/task/model
+cost and delivery/audit anomalies without prompts or credentials
+(`docs/runbooks/THALAMUS-FINOPS-OBSERVABILITY.md`).
 
 * **Stable identity.** An explicit `Idempotency-Key` (or
   `X-Idempotency-Key`) of 8–200 safe characters is authoritative and is bound
@@ -514,7 +520,7 @@ crash before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish,
 cancellation after policy authorization before provider dispatch, and rendered
 Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 75 tests
-(89 with `test_p2_failover.py`, 105 including rollout/GitOps suites).
+(89 with `test_p2_failover.py`, 106 including rollout/GitOps suites).
 
 ## P2 — graceful termination and rollout patch
 
