@@ -243,6 +243,7 @@ bridge at startup:
 | `THALAMUS_STORAGE_PROBE_INTERVAL_SECONDS` | `10` | Background lightweight write-probe interval for storage degradation detection (separate daemon from maintenance) |
 | `THALAMUS_STORAGE_PROBE_TIMEOUT_MS` | `250` | Short busy timeout for the lightweight storage write probe; two consecutive failures mark storage degraded and fail closed admission |
 | `THALAMUS_RESPONSE_PREVIOUS_KEYS` | unset | Whitespace/comma-separated previous vault keys for rotation decryption; active `THALAMUS_RESPONSE_KEY` encrypts new responses |
+| `THALAMUS_RESPONSE_COMPRESSION` | `none` | Replay response encoding: `none` (v2) or `gzip` (v3, only when compressed is smaller; gzip before AES-GCM; decrypts v2+v3; default off/staged pending rollout) |
 | `THALAMUS_AFFINITY_DB` | unset | Durable affinity/callback/circuit/lock state path |
 
 Actionable failures use `{"type":"error","error":{...}}` with `code`/`reason`,

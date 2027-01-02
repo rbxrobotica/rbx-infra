@@ -400,6 +400,58 @@ class CoordinationApiTests(unittest.TestCase):
         self.assertEqual(client.recover()["count"], 0)
         self.assertEqual(client.purge_expired()["blobs_removed"], 0)
 
+    def test_two_http_servers_abrupt_replica_recovery_renew_and_metrics(self):
+        store_a = CoordinationStore(
+            DSN, blob_store=BlobStore("postgres"), clock=self.clock,
+            instance_lease_seconds=1, request_lease_seconds=600)
+        store_b = CoordinationStore(
+            DSN, blob_store=BlobStore("postgres"), clock=self.clock,
+            instance_lease_seconds=1, request_lease_seconds=600)
+        server_a = make_server(store_a, port=0, token="token-a")
+        server_b = make_server(store_b, port=0, token="token-b")
+        thread_a = threading.Thread(target=server_a.serve_forever, daemon=True)
+        thread_b = threading.Thread(target=server_b.serve_forever, daemon=True)
+        thread_a.start()
+        thread_b.start()
+        self.addCleanup(server_a.server_close)
+        self.addCleanup(server_b.server_close)
+        self.addCleanup(server_a.shutdown)
+        self.addCleanup(server_b.shutdown)
+        client_a = CoordinationApiClient(f"http://127.0.0.1:{server_a.server_port}", "token-a")
+        client_b = CoordinationApiClient(f"http://127.0.0.1:{server_b.server_port}", "token-b")
+        client_a.heartbeat_instance("replica-a", 1)
+        adm = client_a.begin("rbx", "mint", "http-crash", FP, key_source="header",
+                             owner_instance="replica-a", lease_seconds=600)
+        client_a.reserve_attempt(adm["request_id"], adm["owner"],
+                                 adm["fencing_token"], "att-crash",
+                                 model="gpt-6-luna", reserved_micros=50)
+        renewed = client_a.renew_request(adm["request_id"], adm["owner"],
+                                         adm["fencing_token"], lease_seconds=600)
+        self.assertEqual(renewed["lease_expires"], self.clock.value + 600)
+        with self.assertRaises(CoordinationApiError) as caught:
+            client_a.renew_request(adm["request_id"], adm["owner"],
+                                   adm["fencing_token"] + 1)
+        self.assertEqual(caught.exception.status, 409)
+        # Simulate abrupt replica/API death, then recovery by the peer server.
+        server_a.shutdown()
+        server_a.server_close()
+        self.clock.advance(2)
+        recovered = client_b.recover()
+        self.assertEqual(recovered["recovered"][adm["request_id"]], "not_executed")
+        self.assertEqual(client_b.lookup(adm["request_id"])["state"], "not_executed")
+        with self.assertRaises(CoordinationApiError) as caught:
+            client_b.finish_exception(adm["request_id"], adm["owner"],
+                                      adm["fencing_token"], "late")
+        self.assertEqual(caught.exception.reason, "request_owner_lost")
+        reclaimed = client_b.begin("rbx", "mint", "http-crash", FP, key_source="header",
+                                   owner_instance="replica-b")
+        self.assertEqual(reclaimed["outcome"], "new")
+        self.assertTrue(reclaimed["recovered"])
+        metrics = client_b.metrics()
+        self.assertIn("thalamus_coordination_requests", metrics)
+        self.assertIn('state="active"', metrics)
+        self.assertIn("thalamus_coordination_exposure_micros", metrics)
+
     def test_sqlite_backfill_reconciles_and_preserves_replay(self):
         import sqlite3
         with tempfile.TemporaryDirectory() as tmp:

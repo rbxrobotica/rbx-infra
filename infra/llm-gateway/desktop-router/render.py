@@ -668,6 +668,7 @@ def readiness_state():
         "key_present": getattr(IDEMPOTENCY, "vault", None) is not None,
         "retention_seconds": getattr(IDEMPOTENCY, "retention_seconds", None),
         "store_limit_bytes": getattr(IDEMPOTENCY, "response_store_limit_bytes", None),
+        "compression": getattr(IDEMPOTENCY, "response_compression", "none"),
     }}
     payload["ready"] = True
     return True, payload

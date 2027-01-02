@@ -16,7 +16,8 @@ met and the operator/Infra-resiliência authorize the move.
 | `http_server.py` | Authenticated stdlib HTTP API (`THALAMUS_COORDINATION_API_TOKEN`) |
 | `client.py` | Standard-library HTTP client for gates/tests/gateway adapter later |
 | `migrate_sqlite.py` | Offline read-only SQLite→PostgreSQL backfill with count/state/exposure/response reconciliation; refuses active requests unless `--allow-active` |
-| `test_coordination_api.py` | PostgreSQL integration + HTTP concurrency/recovery tests (9 tests) |
+| `test_coordination_api.py` | PostgreSQL integration + HTTP concurrency/recovery tests (10 tests) |
+| `Dockerfile` / `deploy.example.yml` | example image/build and staging-only manifest (NOT in production kustomization/ArgoCD) |
 
 ## Security/fencing invariants
 
@@ -47,9 +48,10 @@ met and the operator/Infra-resiliência authorize the move.
 - `GET /healthz`, `GET /readyz` (DB + schema version)
 - `POST /v1/instances/heartbeat`
 - `POST /v1/requests/begin` (`wait_seconds` bounded poll for in-flight replay)
+- `POST /v1/requests/renew` (renew active owner/fencing lease; rejects fencing loss)
 - `POST /v1/attempts/reserve`, `/dispatch`, `/settle`, `/release`
 - `POST /v1/requests/finish`, `/finish_exception`, `/delivery`, `/reconcile`
-- `GET /v1/requests/{id}`, `GET /v1/snapshot`
+- `GET /v1/requests/{id}`, `GET /v1/snapshot`, `GET /metrics` (Prometheus-format aggregate metrics)
 - `POST /v1/maintenance/recover`, `/purge`
 - `POST /v1/exposure_caps`
 - `POST /v1/leases/acquire|release|owns` (conversation/shared resource leases
@@ -72,8 +74,12 @@ podman rm -f thalamus-pg-test
 Tests cover durable idempotency/replay/expiry/fencing, replay blob caching
 (postgres + filesystem + store limit + purge), abrupt instance lease loss and
 reclaim/`outcome_unknown` recovery, concurrent exposure cap and wait/replay,
-financial exposure/delivery/reconciliation, HTTP auth/client roundtrip and
-SQLite backfill reconciliation. They skip when PostgreSQL/psycopg is absent.
+financial exposure/delivery/reconciliation, HTTP auth/client roundtrip,
+two-HTTP-server abrupt replica death/recovery + request lease renewal +
+`/metrics`, and SQLite backfill reconciliation. They skip when
+PostgreSQL/psycopg is absent. `http_server.py` runs a 15s maintenance loop
+(recover/purge/expire leases) and `GET /metrics` exposes aggregate
+`thalamus_coordination_*` gauges; secrets/ciphertext are never logged.
 
 ## Backfill
 

@@ -115,6 +115,24 @@ class RequestIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ResponseVault('33' * 32).decrypt(blob, 'request-rotation')
 
+    def test_response_vault_gzip_compression_and_v2_compatibility(self):
+        import os as _os
+        plain = json.dumps({"id": "resp", "output": [{"text": "repeated " * 40}] * 400}).encode()
+        legacy = ResponseVault("22" * 32)
+        legacy_blob = legacy.encrypt(plain, "req-comp")
+        compressed = ResponseVault("22" * 32, compress=True)
+        blob = compressed.encrypt(plain, "req-comp")
+        self.assertTrue(blob.startswith(b"v3"))
+        self.assertLess(len(blob), len(plain) // 4)
+        self.assertEqual(compressed.decrypt(blob, "req-comp"), plain)
+        self.assertEqual(compressed.decrypt(legacy_blob, "req-comp"), plain)
+        random_blob = compressed.encrypt(_os.urandom(4096), "req-random")
+        self.assertTrue(random_blob.startswith(b"v2"))
+        rotated = ResponseVault("33" * 32, previous_keys=["22" * 32], compress=True)
+        self.assertEqual(rotated.decrypt(blob, "req-comp"), plain)
+        with self.assertRaises(ValueError):
+            ResponseVault("44" * 32, compress=True).decrypt(blob, "req-comp")
+
     def test_response_vault_authenticates_ciphertext_and_request_id(self):
         vault = ResponseVault('ab' * 32)
         blob = vault.encrypt(b'secret response', 'request-a')
@@ -561,6 +579,45 @@ class RequestLedgerTests(unittest.TestCase):
         self.assertEqual(row['response_stored'], 0)
         self.assertEqual(row['delivery_state'], 'not_delivered')
         self.assertEqual(self.admit(ledger).outcome, 'replay_unavailable')
+
+    def test_ledger_gzip_compression_replay_and_legacy_v2(self):
+        plain = json.dumps({"id": "resp_gzip",
+                            "output": [{"text": "compressible " * 30}] * 200}).encode()
+        # A response stored by the legacy/current v2 vault.
+        legacy = self.ledger(response_key="ab" * 32, replay_enabled=True)
+        first = self.admit(legacy, key="compress-legacy-0001")
+        legacy.reserve_attempt(first.request_id, first.owner, "rbx", "att-1",
+                               "deepseek-flash", body(), "route-1")
+        legacy.mark_dispatch_started(first.request_id, "att-1", first.owner)
+        legacy.settle_attempt(first.request_id, "att-1", first.owner, 200,
+                              {"monitored_cost_micros": 3}, provider_status=200)
+        legacy.finish_result(first.request_id, first.owner,
+                             RouteResult(200, "application/json", plain))
+        # New ledger with gzip enabled reads v2 and stores new response as v3.
+        compressed = self.ledger(response_key="ab" * 32, replay_enabled=True,
+                                 response_compression="gzip")
+        self.assertEqual(compressed.response_compression, "gzip")
+        replay_old = compressed.begin("rbx", "mint", "explicit:compress-legacy-0001",
+                                      self.fp(), key_source="header")
+        self.assertEqual(replay_old.outcome, "replay")
+        self.assertEqual(replay_old.response_body, plain)
+        second = self.admit(compressed, key="compress-gzip-0002")
+        compressed.reserve_attempt(second.request_id, second.owner, "rbx", "att-2",
+                                   "deepseek-flash", body(), "route-2")
+        compressed.mark_dispatch_started(second.request_id, "att-2", second.owner)
+        compressed.settle_attempt(second.request_id, "att-2", second.owner, 200,
+                                  {"monitored_cost_micros": 3}, provider_status=200)
+        compressed.finish_result(second.request_id, second.owner,
+                                 RouteResult(200, "application/json", plain))
+        with sqlite3.connect(self.db) as raw:
+            enc = raw.execute("SELECT response_enc FROM request_ledger WHERE request_id=?",
+                              (second.request_id,)).fetchone()[0]
+        self.assertTrue(bytes(enc).startswith(b"v3"))
+        self.assertLess(len(enc), len(plain) // 4)
+        replay_new = compressed.begin("rbx", "mint", "explicit:compress-gzip-0002",
+                                      self.fp(), key_source="header")
+        self.assertEqual(replay_new.outcome, "replay")
+        self.assertEqual(replay_new.response_body, plain)
 
     def test_replay_requires_enabled_ledger_and_survives_process_restart(self):
         writer = self.ledger(response_key='ab' * 32, replay_enabled=True)
