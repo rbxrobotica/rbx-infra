@@ -42,7 +42,7 @@ Referências: ADR-0503 (coordenação compartilhada), ADR-0012/0010,
 | Thalamus server | 2 réplicas em nós distintos, PDB, DB HA + PgBouncer | 1 réplica em `altaica` |
 | Estado compartilhado | Coordenação transacional com fencing/leases entre nós (PostgreSQL HA via PgBouncer ou serviço de coordenação dedicado, conforme ADR-0503); sem SQLite `local-path` em caminho multi-nó | SQLite `local-path` no `tiger`; requer migração/dual-read/backfill e testes de partição |
 | PostgreSQL/PITR | HA gerenciado/piloto Patroni+etcd ou equivalente; PgBouncer em par; pgBackRest/WAL/off-site e drills R1–R3 aprovados; RPO/RTO acordados com Infra | host único `jaguar`; pgBackRest/PITR e PgBouncer são gates pendentes da Infra |
-| Observabilidade | Exporter/coletor para filas, leases, circuit/retry/disconnect, `outcome_unknown`, custo monitorado e entrega; alertas acionáveis | Alerta KSM de pods/políticas/nós existe; faltam métricas de aplicação/ledger |
+| Observabilidade | Exporter/coletor para filas, leases, circuit/retry/disconnect, `outcome_unknown`, custo monitorado e entrega; alertas acionáveis | Desde 2027-01-02 `/metrics` Prometheus + PrometheusRule `rbx-thalamus-desktop-observability` cobrem ledger/storage/replay/coordenação; fila/latência/circuit breaker contínuos e custo por request ainda dependem de histogramas/coletor (ver `THALAMUS-SLIS-SLO-LOAD.md`) |
 
 ### Metas propostas (a ratificar com operador/Infra)
 - **Disponibilidade governada mensal:** 99,9% após P2 (excluindo manutenção
@@ -102,6 +102,24 @@ evidência redigida, horário/correlação e rollback:
 6. **Compactação/retry de clientes reais** (Codex/OpenCode) durante concorrência
    multi-tenant: sem colisão de escopos pai/filho, filas dentro dos limites,
    fair FIFO local, zero duplicatas; validar `scope_hash`/correlation.
+
+## 4.1 Capacidade simulada local (2027-01-02)
+
+Testes gratuitos com o gateway renderizado e provider/policy simulados
+(`scripts/thalamus-load-test.py`; sem tráfego/custo de produção):
+
+- Mint normal: 200 lógicas / 250 tentativas, concorrência 16, provedor
+  simulado 15 ms → 250×200, 50 replays idempotentes, 0 dispatch duplicado,
+  p50/p95/p99 171/422/645 ms, banco 450 KiB, WAL 0 em repouso.
+- Mint pressão (3 ativas, fila 8, tenant 8/usuário 4, provedor 120 ms):
+  100 lógicas / 110 tentativas, concorrência 32 → 17 dispatches únicos,
+  18×200 (17 + 1 replay), 92×429 locais retryable, 0×5xx, 0 duplicado.
+- Cauê normal: 60 lógicas / 72 tentativas, concorrência 8 → 72×200, 12
+  replays, 0 duplicado, p50/p95/p99 41/146/289 ms.
+
+Esses números são baseline local de admissão/idempotência; não substituem
+testes em HA/multi-nó nem medem limites de CPU/rede de `tiger`/`altaica`.
+SLIs/SLOs propostos e lacunas de instrumentação em `THALAMUS-SLIS-SLO-LOAD.md`.
 
 ## 5. Fronteira de coordenação e pendências
 
