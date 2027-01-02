@@ -171,7 +171,12 @@ Testes: `python3 -B -m unittest discover -s scripts/tests -p 'test_export_thalam
 - Auditoria: `response_delivery` (`delivered`, `replayed`, `delivery_state`),
   `delivery_interrupted` e `inference_response` sem conteúdo.
 - `/readyz` expõe `requests`, `delivery_states`, `exposure_micros`,
-  `unresolved_requests` e `response_replay` (sem chave/segredo).
+  `unresolved_requests` e `response_replay` (sem chave/segredo). `/metrics`
+  e `/readyz` usam leituras WAL sem writer lock; falhas de purge/manutenção
+  registram `detail` da exceção SQLite (sem conteúdo). 503 por storage/lock
+  ocorrem com `dispatch_occurred=false` e não geram custo de provedor;
+  finalizações adiadas de requests sem dispatch são resolvidas como
+  `not_executed` sem exposição financeira, preservando ADR-0031.
 
 ## 3.1 Dashboard Grafana consolidado (P3/P4, 2027-01-02)
 

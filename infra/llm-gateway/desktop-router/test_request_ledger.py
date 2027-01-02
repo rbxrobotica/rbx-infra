@@ -237,8 +237,11 @@ class RequestLedgerTests(unittest.TestCase):
         self.clock.advance(61)
         expired = self.admit(ledger)
         self.assertEqual(expired.outcome, 'replay_unavailable')
-        self.assertEqual(expired.state, 'completed_no_replay')
+        # Expiry is enforced on read; background maintenance performs purge.
+        self.assertEqual(ledger.lookup(first.request_id)['response_stored'], 1)
+        self.assertGreaterEqual(ledger.maintenance()['purged_responses'], 1)
         self.assertEqual(ledger.lookup(first.request_id)['response_stored'], 0)
+        self.assertEqual(ledger.lookup(first.request_id)['state'], 'completed_no_replay')
 
     def test_delivery_state_is_separate_from_provider_completion_and_migrates(self):
         ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
@@ -363,21 +366,129 @@ class RequestLedgerTests(unittest.TestCase):
         self.clock.advance(5)
         fresh = self.admit(ledger, key='fresh-request-0001')
         self.assertEqual(fresh.outcome, 'new')
-        purged = sum(1 for request_id in expired_ids
-                     if ledger.lookup(request_id)['response_stored'] == 0)
-        self.assertEqual(purged, 4)
-        # Reusing any remaining expired key is still a terminal replay failure,
-        # never a new dispatch; further requests purge the rest.
+        # Request paths no longer purge large ciphertext BLOBs; maintenance
+        # owns bounded purge so hot requests do not hold the writer lock for
+        # blob rewrites. Expired rows remain non-replayable immediately.
+        self.assertTrue(all(ledger.lookup(request_id)['response_stored'] == 1
+                            for request_id in expired_ids))
         remaining = expired_ids[4]
         reused = ledger.begin('rbx', 'mint', 'explicit:expired-0004',
                               self.fp(), key_source='header')
         self.assertEqual(reused.outcome, 'replay_unavailable')
-        self.assertGreaterEqual(
-            sum(1 for request_id in expired_ids
-                if ledger.lookup(request_id)['response_stored'] == 0), 5)
+        first_maintenance = ledger.maintenance(purge_limit=4)
+        self.assertEqual(first_maintenance['purged_responses'], 4)
+        self.assertTrue(all(ledger.lookup(request_id)['response_stored'] == 0
+                            for request_id in expired_ids[:4]))
         with patch.object(ledger, '_transaction',
                           side_effect=sqlite3.OperationalError('simulated disk I/O error')):
             self.assertEqual(ledger._purge_expired_responses(self.clock()), 0)
+        # The failed purge leaves remaining expired rows intact but never
+        # replayable; the next healthy cycle drains them.
+        self.assertEqual(ledger.lookup(remaining)['response_stored'], 1)
+        self.assertGreaterEqual(ledger.maintenance(purge_limit=4)['purged_responses'], 2)
+
+    def test_replay_and_read_metrics_do_not_need_sqlite_writer_lock(self):
+        import sqlite3 as _sqlite3
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                               'attempt-lock-1', 'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(admission.request_id, 'attempt-lock-1',
+                                     admission.owner)
+        ledger.settle_attempt(admission.request_id, 'attempt-lock-1', admission.owner,
+                              200, {'monitored_cost_micros': 9}, provider_status=200)
+        response = b'{"id":"resp_locked_replay"}'
+        self.assertEqual(ledger.finish_result(
+            admission.request_id, admission.owner,
+            RouteResult(200, 'application/json', response)), 'completed')
+        # Another process holds the SQLite writer lock for longer than the old
+        # 5s busy timeout. WAL readers must still serve replay and metrics.
+        holder = _sqlite3.connect(ledger.database, timeout=0.1, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN IMMEDIATE')
+        try:
+            started = time.monotonic()
+            replay = ledger.begin('rbx', 'mint', 'explicit:request-0001',
+                                  self.fp(), key_source='header')
+            self.assertEqual(replay.outcome, 'replay')
+            self.assertEqual(replay.response_body, response)
+            snapshot = ledger.snapshot()
+            self.assertGreaterEqual(snapshot['requests'].get('completed', 0), 1)
+            self.assertEqual(ledger.lookup(admission.request_id)['state'], 'completed')
+            self.assertTrue(ledger.storage_stats()['available'])
+            self.assertEqual(ledger.estimated_avoided_micros(admission.request_id), 9)
+            self.assertEqual(ledger._purge_expired_responses(self.clock()), 0)
+            self.assertLess(time.monotonic() - started, 2.0)
+        finally:
+            holder.execute('ROLLBACK')
+
+    def test_response_encryption_runs_outside_writer_transaction(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        real_vault = ledger.vault
+        started = threading.Event()
+        release = threading.Event()
+
+        class SlowVault:
+            def encrypt(self, plaintext, associated):
+                started.set()
+                release.wait(3)
+                return real_vault.encrypt(plaintext, associated)
+
+            def decrypt(self, blob, associated):
+                return real_vault.decrypt(blob, associated)
+
+        ledger.vault = SlowVault()
+        first = self.admit(ledger, key='slow-encrypt-0001')
+        ledger.reserve_attempt(first.request_id, first.owner, 'rbx', 'attempt-slow-1',
+                               'deepseek-flash', body(), 'route-1')
+        ledger.mark_dispatch_started(first.request_id, 'attempt-slow-1', first.owner)
+        ledger.settle_attempt(first.request_id, 'attempt-slow-1', first.owner, 200,
+                              {'monitored_cost_micros': 13}, provider_status=200)
+        result = {}
+        worker = threading.Thread(target=lambda: result.setdefault(
+            'state', ledger.finish_result(
+                first.request_id, first.owner,
+                RouteResult(200, 'application/json', b'{"id":"resp_slow"}'))))
+        worker.start()
+        self.assertTrue(started.wait(2))
+        # While encryption blocks, another writer must be able to complete a
+        # short ledger transaction (no writer lock is held during encryption).
+        t0 = time.monotonic()
+        second = self.admit(ledger, key='slow-encrypt-0002')
+        elapsed = time.monotonic() - t0
+        self.assertEqual(second.outcome, 'new')
+        self.assertLess(elapsed, 0.5)
+        release.set()
+        worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result.get('state'), 'completed')
+        self.assertEqual(ledger.lookup(first.request_id)['response_stored'], 1)
+
+    def test_deferred_finish_exception_retries_without_waiting_full_lease(self):
+        ledger = self.ledger(response_key='ab' * 32, replay_enabled=True)
+        admission = self.admit(ledger)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                               'attempt-defer-1', 'gpt-6-luna', body(), 'route-1')
+        # No dispatch marker: if finalization is deferred, retry must resolve
+        # safely as not_executed, never as outcome_unknown/dispatch.
+        with patch.object(ledger, '_transaction',
+                          side_effect=sqlite3.OperationalError('database is locked')):
+            with self.assertRaises(sqlite3.OperationalError):
+                ledger.finish_exception(admission.request_id, admission.owner,
+                                        ValueError('simulated'))
+        ledger.defer_finish_exception(admission.request_id, admission.owner,
+                                      ValueError('simulated'))
+        self.assertEqual(ledger.lookup(admission.request_id)['state'], 'active')
+        maintenance = ledger.maintenance()
+        self.assertEqual(maintenance['deferred_finalized'], 1)
+        row = ledger.lookup(admission.request_id)
+        self.assertEqual(row['state'], 'not_executed')
+        self.assertEqual(row['final_reason'], 'ValueError')
+        self.assertEqual(row['attempts'][0]['outcome'], 'not_executed')
+        self.assertEqual(row['attempts'][0]['dispatch_started'], 0)
+        # No 600-second lease wait and no automatic redispatch occurred.
+        self.assertEqual(ledger._deferred_exceptions, [])
+        self.assertEqual(ledger.snapshot()['exposure_micros'], 0)
 
     def test_response_store_limit_fails_closed_without_redispatch(self):
         ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
@@ -999,6 +1110,33 @@ class RenderedP1Tests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertGreaterEqual(
                     namespace['IDEMPOTENCY'].snapshot()['delivery_states'].get('delivered', 0), 1)
+
+    def test_rendered_sqlite_lock_fails_closed_without_dispatch_and_recovers(self):
+        namespace, server, calls, _ = self._gateway(
+            'mint', THALAMUS_SQLITE_BUSY_TIMEOUT_MS='150')
+        database = namespace['ROUTER'].database
+        holder = sqlite3.connect(database, timeout=0.1, isolation_level=None)
+        self.addCleanup(holder.close)
+        holder.execute('BEGIN IMMEDIATE')
+        payload = {'model': 'deepseek-flash', 'input': 'lock regression'}
+        headers = {'Idempotency-Key': 'lock-request-0001',
+                   'x-session-id': 'lock-session'}
+        status, _, raw = self._post(server, payload, headers)
+        self.assertEqual(status, 503)
+        error = json.loads(raw)['error']
+        self.assertEqual(error['reason'], 'gateway_unavailable')
+        self.assertFalse(error['dispatch_occurred'])
+        self.assertEqual(calls, [])
+        holder.execute('ROLLBACK')
+        # After the writer lock clears, the same logical request executes once.
+        status, response_headers, _ = self._post(server, payload, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers.get('x-idempotency-replayed'), 'false')
+        self.assertEqual(len(calls), 1)
+        status, response_headers, _ = self._post(server, payload, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers.get('x-idempotency-replayed'), 'true')
+        self.assertEqual(len(calls), 1)
 
     def test_rendered_replay_survives_gateway_restart_and_expires_without_dispatch(self):
         first_ns, first_server, first_calls, _ = self._gateway(

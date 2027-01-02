@@ -39,6 +39,15 @@ ADMISSION_DEADLINE_SECONDS = 30.0
 CORRELATION_PATTERN = re.compile(r'[A-Za-z0-9_.:-]{8,128}')
 
 
+def sqlite_connect(database, busy_timeout_ms=None):
+    """Open SQLite with explicit busy timeout for shared-volume writers."""
+    if busy_timeout_ms is None:
+        busy_timeout_ms = int(os.environ.get('THALAMUS_SQLITE_BUSY_TIMEOUT_MS', '15000'))
+    conn = sqlite3.connect(database, timeout=max(0, busy_timeout_ms) / 1000.0)
+    conn.execute(f'PRAGMA busy_timeout={int(max(0, busy_timeout_ms))}')
+    return conn
+
+
 def log_event(event, **fields):
     """Emit a credential-free, machine-readable operational event."""
     payload = {'event': event}
@@ -617,10 +626,27 @@ class CircuitBreaker:
     @contextlib.contextmanager
     def transaction(self):
         with self.lock, contextlib.ExitStack() as stack:
-            conn = self.memory if self.memory is not None else stack.enter_context(contextlib.closing(sqlite3.connect(self.database)))
+            conn = self.memory if self.memory is not None else stack.enter_context(contextlib.closing(sqlite_connect(self.database)))
             with conn:
                 conn.execute('BEGIN IMMEDIATE')
                 yield conn
+
+    @contextlib.contextmanager
+    def _read_transaction(self):
+        with self.lock, contextlib.ExitStack() as stack:
+            if self.memory is not None:
+                yield self.memory
+                return
+            conn = stack.enter_context(contextlib.closing(sqlite_connect(self.database)))
+            try:
+                conn.execute('PRAGMA query_only=ON')
+                conn.execute('BEGIN')
+                yield conn
+            finally:
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
 
     def acquire(self, model):
         now = self.clock()
@@ -639,7 +665,7 @@ class CircuitBreaker:
     def wait_info(self, model):
         """Return (retry_after_seconds, absolute_epoch) when a circuit blocks dispatch."""
         now = self.clock()
-        with self.transaction() as conn:
+        with self._read_transaction() as conn:
             row = conn.execute('SELECT state, eligible FROM circuits WHERE model=?', (model,)).fetchone()
         if row and row[0] in ('open', 'half_open') and row[1] > now:
             remaining = row[1] - now
@@ -650,7 +676,7 @@ class CircuitBreaker:
     def snapshot(self, now=None):
         """Return circuit-breaker state for /metrics (no prompt/user data)."""
         now = self.clock() if now is None else now
-        with self.transaction() as conn:
+        with self._read_transaction() as conn:
             rows = conn.execute(
                 'SELECT model,state,failures,eligible,last_failure '
                 'FROM circuits ORDER BY model').fetchall()
@@ -709,7 +735,7 @@ class RouteState:
         else:
             self.coordination = None
         if database:
-            with contextlib.closing(sqlite3.connect(database)) as conn, conn:
+            with contextlib.closing(sqlite_connect(database)) as conn, conn:
                 conn.execute('CREATE TABLE IF NOT EXISTS affinity (key TEXT PRIMARY KEY, model TEXT NOT NULL)')
                 conn.execute('CREATE TABLE IF NOT EXISTS replays (thread TEXT PRIMARY KEY, retired TEXT NOT NULL)')
                 conn.execute('CREATE TABLE IF NOT EXISTS callbacks (handle TEXT PRIMARY KEY, digest TEXT NOT NULL, summary TEXT NOT NULL, expires REAL NOT NULL, audit TEXT)')
@@ -965,7 +991,7 @@ class RouteState:
     @contextlib.contextmanager
     def callback_connection(self):
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn, conn:
                 yield conn
         except sqlite3.Error as exc:
             raise OSError('callback storage unavailable') from exc
@@ -1008,7 +1034,7 @@ class RouteState:
             return {self.pins[self._scoped(tenant, key)]
                     for key in keys if self._scoped(tenant, key) in self.pins}
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn:
                 self._check_owner(conn, tenant, keys)
                 models, legacy = set(), {}
                 for key in set(keys):
@@ -1066,7 +1092,7 @@ class RouteState:
                 self.pins.popitem(last=False)
             return
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn, conn:
                 conn.execute('BEGIN IMMEDIATE')
                 self._check_owner(conn, tenant, keys)
                 self._record_owners(conn, tenant, keys)
@@ -1098,7 +1124,7 @@ class RouteState:
         if not self.database:
             return self.migrated.get(scoped)
         try:
-            with contextlib.closing(sqlite3.connect(self.database)) as conn:
+            with contextlib.closing(sqlite_connect(self.database)) as conn:
                 row = conn.execute('SELECT retired FROM replays WHERE thread = ?', (self.fingerprint(scoped),)).fetchone()
                 if not row:
                     row = conn.execute(
@@ -1148,7 +1174,7 @@ class RouteState:
                 self.migrated[replay_key] = recorded
                 return
             try:
-                with contextlib.closing(sqlite3.connect(self.database)) as conn, conn:
+                with contextlib.closing(sqlite_connect(self.database)) as conn, conn:
                     conn.execute('BEGIN IMMEDIATE')
                     self._check_owner(conn, tenant, keys)
                     self._record_owners(conn, tenant, keys)

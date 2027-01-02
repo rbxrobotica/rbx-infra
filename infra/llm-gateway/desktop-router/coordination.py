@@ -38,6 +38,8 @@ class SharedCoordination:
         if not configured:
             configured = f'{socket.gethostname()}-{os.getpid()}-{secrets.token_hex(4)}'
         self.instance_id = re.sub(r'[^A-Za-z0-9_.:-]', '_', str(configured))[:128]
+        self.busy_timeout_ms = max(0, int(os.environ.get(
+            'THALAMUS_SQLITE_BUSY_TIMEOUT_MS', '15000')))
         # Even if an operator gives two replicas the same instance label, each
         # process owns only its own nonce-scoped leases: heartbeat renewal and
         # release must never touch another live process's tokens.
@@ -87,9 +89,9 @@ class SharedCoordination:
                     conn.rollback()
                     raise
             return
-        conn = sqlite3.connect(self.database, timeout=5.0)
+        conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
         try:
-            conn.execute('PRAGMA busy_timeout=5000')
+            conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
             conn.execute('BEGIN IMMEDIATE')
             yield conn
             conn.commit()
@@ -97,6 +99,25 @@ class SharedCoordination:
             conn.rollback()
             raise
         finally:
+            conn.close()
+
+    @contextlib.contextmanager
+    def _read_transaction(self):
+        if self._memory is not None:
+            with self._lock:
+                yield self._memory
+            return
+        conn = sqlite3.connect(self.database, timeout=self.busy_timeout_ms / 1000.0)
+        try:
+            conn.execute(f'PRAGMA busy_timeout={int(self.busy_timeout_ms)}')
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            yield conn
+        finally:
+            try:
+                conn.rollback()
+            except sqlite3.Error:
+                pass
             conn.close()
 
     def _new_token(self):
@@ -194,7 +215,7 @@ class SharedCoordination:
             return False
         now = self.clock() if now is None else now
         try:
-            with self._transaction() as conn:
+            with self._read_transaction() as conn:
                 row = conn.execute(
                     'SELECT owner,expires FROM shared_conversations WHERE scope=?',
                     (scope,)).fetchone()
@@ -272,7 +293,7 @@ class SharedCoordination:
 
     def stats(self, now=None):
         now = self.clock() if now is None else now
-        with self._transaction() as conn:
+        with self._read_transaction() as conn:
             active_slots = conn.execute(
                 'SELECT COUNT(*) FROM shared_slots WHERE expires > ?', (now,)).fetchone()[0]
             expired_slots = conn.execute(

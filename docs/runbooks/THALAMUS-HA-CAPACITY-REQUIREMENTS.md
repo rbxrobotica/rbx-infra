@@ -31,6 +31,13 @@ Referências: ADR-0503 (coordenação compartilhada), ADR-0012/0010,
 - Replay cifrado ativo (900 s, 128 MiB) desde 2027-01-02; entrega
   (`delivered_at`/`delivery_state`) e `scope_hash` auditáveis.
 
+**Atualização de prioridade (2027-01-02 ~18:17 UTC):** a recorrência de
+contenção de lock SQLite sob saturação de CPU/IO do `tiger` (segundo P0 de
+persistência no dia; `THALAMUS-LEDGER-STORAGE.md` §1.1) reforça que N-1/CPU
+headroom, storage compartilhado transacional e desacoplamento de respostas
+grandes são necessários; recomenda-se priorizar a revisão de capacidade e os
+gates da migração PostgreSQL HA, sem migração emergencial sem pré-requisitos.
+
 ## 2. Requisitos de disponibilidade do Thalamus
 
 | Componente | Requisito P2 | Estado atual / lacuna |

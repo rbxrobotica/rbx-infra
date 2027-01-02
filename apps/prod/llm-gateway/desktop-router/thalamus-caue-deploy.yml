@@ -62,6 +62,8 @@ spec:
                 secretKeyRef:
                   name: caue-response-vault
                   key: key
+            - name: THALAMUS_SQLITE_BUSY_TIMEOUT_MS
+              value: "15000"
             - name: THALAMUS_RESPONSE_PREVIOUS_KEYS
               valueFrom:
                 secretKeyRef:
