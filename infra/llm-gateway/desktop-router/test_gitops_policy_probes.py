@@ -90,6 +90,23 @@ class PolicyGitOpsProbeTests(unittest.TestCase):
         volume = next(item for item in spec["volumes"] if item["name"] == "auth-temp")
         self.assertEqual(volume["emptyDir"], {"medium": "Memory", "sizeLimit": "16Mi"})
 
+    def test_bridge_deployments_enable_bounded_response_replay_from_secret(self):
+        for name, secret in (("mint-deepseek-deploy.yml", "mint-response-vault"),
+                             ("thalamus-caue-deploy.yml", "caue-response-vault")):
+            with self.subTest(deployment=name):
+                deployment = yaml.safe_load(
+                    (ROOT / "apps/prod/llm-gateway/desktop-router" / name).read_text())
+                container = deployment["spec"]["template"]["spec"]["containers"][0]
+                env = {item["name"]: item for item in container["env"]}
+                self.assertEqual(env["THALAMUS_RESPONSE_REPLAY"]["value"], "1")
+                self.assertEqual(env["THALAMUS_RESPONSE_RETENTION_SECONDS"]["value"], "900")
+                self.assertEqual(env["THALAMUS_RESPONSE_STORE_LIMIT_BYTES"]["value"],
+                                 "134217728")
+                key_env = env["THALAMUS_RESPONSE_KEY"]
+                self.assertNotIn("value", key_env)
+                self.assertEqual(key_env["valueFrom"]["secretKeyRef"],
+                                 {"name": secret, "key": "key"})
+
     def test_policy_json_grants_same_desktop_models(self):
         for name in ("mint-desktop-policy.json", "caue-desktop-policy.json"):
             doc = json.loads((THALAMUS / "policies" / name).read_text())

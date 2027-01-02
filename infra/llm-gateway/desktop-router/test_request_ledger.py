@@ -866,6 +866,17 @@ class RenderedP1Tests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(namespace['IDEMPOTENCY'].snapshot()['requests'].get('completed'), 2)
 
+    def test_rendered_readyz_reports_replay_configuration_without_key_material(self):
+        namespace, server, calls, _ = self._gateway('mint')
+        ready, payload = namespace['readiness_state']()
+        self.assertTrue(ready)
+        replay = payload['response_replay']
+        self.assertTrue(replay['enabled'])
+        self.assertTrue(replay['key_present'])
+        self.assertEqual(replay['retention_seconds'], 120.0)
+        self.assertEqual(replay['store_limit_bytes'], 134217728)
+        self.assertNotIn('cd' * 32, json.dumps(payload))
+
     def test_rendered_denial_and_rejection_release_or_block_without_dispatch(self):
         namespace, server, calls, state = self._gateway('mint')
         original_policy = namespace['policy_call']

@@ -83,7 +83,7 @@ US$ 0,003734 (3.734 micros), mas a resposta não foi entregue nem retida
 
 `cd infra/llm-gateway/desktop-router && python3 -B -m unittest test_router
 test_request_ledger test_p2_failover test_gitops_render_sync
-test_gitops_policy_probes test_rollout_check` — **103 testes OK**.
+test_gitops_policy_probes test_rollout_check` — **105 testes OK**.
 
 Novos testes relevantes:
 
@@ -155,21 +155,25 @@ Novos testes relevantes:
 A chave e a retenção em produção não foram provisionadas nesta rodada por
 exigência explícita do ADR-0031. Procedimento após aprovação:
 
-1. Gerar a chave dedicada no `pass` sem imprimir o valor:
-   `python3 -c 'import secrets; print(secrets.token_hex(32))' | pass insert -m rbx/thalamus/response-vault-key`
-   (custódia/backup aprovados; não reutilizar outras chaves).
-2. Criar o Secret Kubernetes (sem gravar valor em arquivo/Git):
-   `kubectl -n llm-gateway create secret generic thalamus-response-vault --from-literal=key="$(pass show rbx/thalamus/response-vault-key | tr -d '\n')"`
-   com anotação de rotação/custódia. Não expor o valor em logs.
-3. Atualizar os Deployments `mint-deepseek` e `thalamus-caue` (via PR GitOps)
-   para montar `THALAMUS_RESPONSE_KEY` por `secretKeyRef` (`thalamus-response-vault/key`),
-   `THALAMUS_RESPONSE_REPLAY=1`,
-   `THALAMUS_RESPONSE_RETENTION_SECONDS=900` e opcionalmente
-   `THALAMUS_RESPONSE_STORE_LIMIT_BYTES=134217728`. Fazer backup do SQLite e
-   um gateway por vez; validar `/readyz` (`storage: ok`, `delivery_states`),
-   um pedido sintético real Codex/OpenCode, e replay idêntico sem novo
-   dispatch.
-4. Rollback: remover as variáveis/secret e reiniciar; respostas já
+1. Gerar as chaves dedicadas por perfil no `pass` sem imprimir os valores
+   (`mint-response-vault-key` e `caue-response-vault-key`), com custódia/backup
+   aprovados e sem reutilizar outras chaves:
+   `python3 -c 'import secrets; print(secrets.token_hex(32))' | pass insert -m rbx/thalamus/mint-response-vault-key`
+   e o equivalente para `caue-response-vault-key`.
+2. Criar os Secrets Kubernetes (sem gravar valores em arquivo/Git):
+   `kubectl -n llm-gateway create secret generic mint-response-vault --from-literal=key="$(pass show rbx/thalamus/mint-response-vault-key | tr -d '\n')"`
+   e `caue-response-vault` com `caue-response-vault-key`, com anotação de
+   rotação/custódia. Não expor valores em logs.
+3. Os Deployments `mint-deepseek` e `thalamus-caue` já declaram no GitOps
+   `THALAMUS_RESPONSE_KEY` por `secretKeyRef` (`mint-response-vault/key` e
+   `caue-response-vault/key`), `THALAMUS_RESPONSE_REPLAY=1`,
+   `THALAMUS_RESPONSE_RETENTION_SECONDS=900` e
+   `THALAMUS_RESPONSE_STORE_LIMIT_BYTES=134217728`; os Secrets precisam existir
+   antes do rollout. Fazer backup do SQLite e aplicar um gateway por vez.
+   Validar `/readyz` (`storage: ok`, `delivery_states`, `response_replay` com
+   `enabled=true`, `key_present=true`, retenção 900 e limite 128 MiB) e um
+   pedido sintético/replay idêntico sem novo dispatch.
+4. Rollback: remover as variáveis/secrets e reiniciar; respostas já
    armazenadas expiram por retenção e chave ausente/errada nunca gera novo
    dispatch (vira `completed_no_replay`/replay indisponível).
 

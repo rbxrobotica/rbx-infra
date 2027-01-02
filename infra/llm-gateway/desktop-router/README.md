@@ -473,7 +473,8 @@ different tenants or profiles never collide.
   completion from client delivery in the ledger, `/readyz` (`delivery_states`)
   and the `response_delivery` audit event; an interrupted request remains
   recoverable with zero new dispatch while its encrypted response is within
-  retention.
+  retention. `/readyz` also reports non-secret `response_replay` diagnostics
+  (`enabled`, `key_present`, `retention_seconds`, `store_limit_bytes`).
 * **Exposure caps distinct from budgets.** Optional
   `THALAMUS_EXPOSURE_CAP_MICROS` with `THALAMUS_EXPOSURE_CAP_PERIOD`
   (`day`, `month` default, or `total`) is enforced atomically inside the
@@ -512,8 +513,8 @@ conflict, encrypted replay/expiry/corruption, replay across process restart,
 crash before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish,
 cancellation after policy authorization before provider dispatch, and rendered
-Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 73 tests
-(87 with `test_p2_failover.py`, 103 including rollout/GitOps suites).
+Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 75 tests
+(89 with `test_p2_failover.py`, 105 including rollout/GitOps suites).
 
 ## P2 — graceful termination and rollout patch
 
