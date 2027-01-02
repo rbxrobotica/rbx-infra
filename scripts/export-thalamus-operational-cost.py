@@ -345,6 +345,7 @@ def export(db_path, *, since=None, until=None,
         # Per-model attempt aggregation preserves the true cost of every
         # attempt (including failed/fallback attempts).
         for attempt in attempts:
+            provider = attempt["provider"]
             key = (tenant, client, attempt["model"] or "unknown")
             bucket = by_tenant_client_model.setdefault(key, {
                 "tenant": tenant, "client": client, "model": attempt["model"] or "unknown",

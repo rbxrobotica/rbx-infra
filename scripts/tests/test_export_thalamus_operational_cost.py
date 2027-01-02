@@ -213,6 +213,10 @@ class ThalamusOperationalCostExportTests(unittest.TestCase):
                          {'mistral': 1})
         self.assertEqual(summary['execution_cost_by_classifier_source_micros'],
                          {'mistral': 700})
+        providers = {item['model']: item['provider']
+                     for item in doc['by_tenant_provider_model']}
+        self.assertEqual(providers['mistral-5-nano'], 'mistral')
+        self.assertEqual(providers['gpt-6-luna'], 'openai')
         self.assertEqual(summary['estimated_replay_requests'], 1)
         self.assertEqual(summary['estimated_replay_avoided_monitored_cost_micros'], 800)
         caps = {item['scope']: item for item in doc['measures']['exposure_caps']}
