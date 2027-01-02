@@ -6,6 +6,7 @@ resources:
   - rbac-external-secrets.yml
   - secretstore.yml
   - externalsecret.yml
+  - maestro-admission-credentials.yml
   - middleware.yml
   - certificate.yml
   - ingressroute.yml

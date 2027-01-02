@@ -83,14 +83,9 @@ spec:
             # mission-runner-sa (rbx-infra ADR-0008 §4).
             - name: AGENT_LOOP_AUTH
               value: "token-review"
-            # Workbench runner surface auth (ADR-0009): static key used by
-            # Corbetti to poll GET /leases/next. Sourced from ESO-synced
-            # Secret corbetti-runner-key (rbx-ia-br → rbx-maestro namespace).
-            - name: AGENT_LOOP_RUNNER_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: corbetti-runner-key
-                  key: runner-key
+            # The Corbetti laboratory was retired on 2026-12-03. Omit
+            # AGENT_LOOP_RUNNER_KEY so its global runner surface stays 503.
+            # Preserve custody; a mission-scoped worker is a separate change.
             # Éden portal dashboard surface auth (Phase 4): static key used
             # by eden-api to proxy read requests to the dashboard endpoints.
             - name: MAESTRO_DASHBOARD_KEY
@@ -110,6 +105,9 @@ spec:
                 secretKeyRef:
                   name: maestro-flightdeck-key
                   key: key
+                  # Missing admission custody disables only this ingress (503),
+                  # not health and the other independently authenticated routes.
+                  optional: true
             - name: AGENT_LOOP_FLIGHTDECK_ALLOWED_REPOS
               value: "rbxrobotica/rbx-creatives"
             # Must equal MAESTRO_TARGET_ENVIRONMENT on the Flight Deck deployment.

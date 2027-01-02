@@ -1,0 +1,25 @@
+# Nominal source access for the FlightDeck admission-key projection only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-flightdeck-maestro-admission
+  namespace: rbx-ia-br
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["maestro-flightdeck-key"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: external-secrets-reader-flightdeck-maestro-admission
+  namespace: rbx-ia-br
+subjects:
+  - kind: ServiceAccount
+    name: external-secrets-reader
+    namespace: rbx-flightdeck
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-flightdeck-maestro-admission
