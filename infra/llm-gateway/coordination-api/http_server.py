@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import threading
+import time
 
 from service import (CoordinationError, CoordinationStore, decode_ciphertext,
                      encode_ciphertext)
@@ -69,6 +70,8 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
                 return 200, {"ok": True}
             if path == "/readyz":
                 return 200, store.readyz()
+            if path == "/metrics":
+                return 200, {"__text__": store.metrics_text()}
             if path == "/v1/snapshot":
                 return 200, store.snapshot()
             if path.startswith("/v1/requests/"):
@@ -106,6 +109,10 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
                 route_id=body.get("route_id"), route_class=body.get("route_class"),
                 classifier_source=body.get("classifier_source"),
                 attempt_index=body.get("attempt_index"), tenant=body.get("tenant"))
+        if path == "/v1/requests/renew":
+            return 200, store.renew_request(
+                body.get("request_id"), body.get("owner"), body.get("fencing_token"),
+                body.get("lease_seconds"))
         if path == "/v1/attempts/dispatch":
             return 200, store.mark_dispatch_started(
                 body.get("request_id"), body.get("owner"), body.get("fencing_token"),
@@ -164,13 +171,22 @@ class CoordinationRequestHandler(http.server.BaseHTTPRequestHandler):
     def _handle(self, method):
         path = self.path.split("?", 1)[0]
         try:
-            if path not in ("/healthz", "/readyz") and not self._authorized():
+            if path not in ("/healthz", "/readyz", "/metrics") and not self._authorized():
                 self._reply(401, {"type": "error", "error": {
                     "reason": "auth_required", "message": "Bearer token required",
                     "status": 401, "retryable": False}})
                 return
             body = self._body() if method == "POST" else {}
             status, payload = self._dispatch(method, path, body)
+            if isinstance(payload, dict) and "__text__" in payload:
+                raw = payload["__text__"].encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             self._reply(status, payload)
         except CoordinationError as exc:
             self._reply(exc.status, {"type": "error", "error": exc.as_dict()})
@@ -203,11 +219,27 @@ def make_server(store, host="127.0.0.1", port=0, token=None):
 def serve_forever(store, host="0.0.0.0", port=None, token=None):
     port = int(os.environ.get("PORT", "8080") if port is None else port)
     token = os.environ.get("THALAMUS_COORDINATION_API_TOKEN") if token is None else token
+    interval = max(1.0, float(os.environ.get(
+        "THALAMUS_COORDINATION_MAINTENANCE_INTERVAL_SECONDS", "15")))
+    stop = threading.Event()
+
+    def maintenance_loop():
+        while not stop.wait(interval):
+            try:
+                result = store.maintenance()
+                if result.get("recovered") or result.get("purged", {}).get("purged_responses"):
+                    _audit("maintenance", **result)
+            except Exception as exc:
+                _audit("maintenance_failed", error=type(exc).__name__)
+
     server = make_server(store, host=host, port=port, token=token)
+    thread = threading.Thread(target=maintenance_loop, daemon=True)
+    thread.start()
     _audit("listening", host=host, port=server.server_port)
     try:
         server.serve_forever()
     finally:
+        stop.set()
         server.server_close()
 
 

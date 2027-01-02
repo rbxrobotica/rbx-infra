@@ -44,7 +44,11 @@ Local: `infra/llm-gateway/coordination-api/`.
 - **Replay/blob storage:** ver `THALAMUS-REPLAY-BLOB-STORAGE.md`; a API guarda
   ciphertext opaco via `BlobStore` (`postgres` BYTEA ou `filesystem`
   content-addressed), limites 12 MiB/resposta, 128 MiB total, retenção 900 s,
-  purge/expiry e verificação SHA-256; nunca loga conteúdo.
+  purge/expiry e verificação SHA-256; nunca loga conteúdo. Protótipo de
+  compressão v3 (gzip antes da cifra, opt-in `THALAMUS_RESPONSE_COMPRESSION=gzip`,
+  default off, decripta v2+v3) está implementado/testado no `ResponseVault` do
+  gateway, não ativado em produção; `BlobStore` de objetos permanece desenho
+  até decisão/provisionamento da Infra.
 - **HTTP/API:** servidor stdlib autenticado por bearer token, endpoints de
   heartbeat/begin/attempts/finish/finish_exception/delivery/reconcile/recover/
   purge/exposure_caps/leases/lookup/snapshot/readyz; cliente stdlib.

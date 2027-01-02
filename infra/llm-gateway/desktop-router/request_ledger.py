@@ -8,6 +8,7 @@ import base64
 import contextlib
 import ctypes
 import ctypes.util
+import gzip
 import hashlib
 import hmac
 import json
@@ -299,9 +300,10 @@ class ResponseVault:
     unless the operator explicitly enables it and supplies a vault key.
     """
     VERSION = b'v2'
+    COMPRESSED_VERSION = b'v3'
     AAD_PREFIX = b'thalamus-response-v2\0'
 
-    def __init__(self, key, previous_keys=None):
+    def __init__(self, key, previous_keys=None, compress=False):
         primary = response_vault_key(key)
         if primary is None:
             raise ValueError('response vault key required')
@@ -320,12 +322,23 @@ class ResponseVault:
         # rotation keys for decrypting responses written before rotation.
         self.key = primary
         self.keys = tuple(keys)
+        self.compress = bool(compress)
         _load_libcrypto()
 
     def encrypt(self, plaintext, associated):
         if not isinstance(plaintext, (bytes, bytearray)):
             raise ValueError('response must be bytes')
         plaintext = bytes(plaintext)
+        version = self.VERSION
+        payload = plaintext
+        if self.compress and plaintext:
+            try:
+                compressed = gzip.compress(plaintext, compresslevel=6, mtime=0)
+            except (OSError, ValueError):
+                compressed = None
+            if compressed is not None and len(compressed) + 1 < len(plaintext):
+                version = self.COMPRESSED_VERSION
+                payload = compressed
         lib = _load_libcrypto()
         nonce = os.urandom(_GCM_NONCE_BYTES)
         aad = self.AAD_PREFIX + associated.encode('utf-8')
@@ -347,12 +360,12 @@ class ResponseVault:
             aad_buf = _c_buffer(aad)
             if lib.EVP_EncryptUpdate(ctx, None, ctypes.byref(outlen), aad_buf, len(aad)) != 1:
                 raise ValueError('response vault aad update failed')
-            pt_buf = _c_buffer(plaintext) or ctypes.c_ubyte(0)
+            pt_buf = _c_buffer(payload) or ctypes.c_ubyte(0)
             outlen.value = 0
             if lib.EVP_EncryptUpdate(
                     ctx, ciphertext, ctypes.byref(outlen), ctypes.cast(
-                        ctypes.byref(pt_buf), ctypes.c_void_p) if not plaintext else pt_buf,
-                    len(plaintext)) != 1:
+                        ctypes.byref(pt_buf), ctypes.c_void_p) if not payload else pt_buf,
+                    len(payload)) != 1:
                 raise ValueError('response vault encryption failed')
             total = outlen.value
             if lib.EVP_EncryptFinal_ex(
@@ -364,7 +377,7 @@ class ResponseVault:
                     ctx, _EVP_CTRL_GCM_GET_TAG, _GCM_TAG_BYTES,
                     ctypes.cast(tag, ctypes.c_void_p)) != 1:
                 raise ValueError('response vault tag retrieval failed')
-            return self.VERSION + nonce + bytes(tag) + bytes(ciphertext[:total])
+            return version + nonce + bytes(tag) + bytes(ciphertext[:total])
         finally:
             lib.EVP_CIPHER_CTX_free(ctx)
 
@@ -416,7 +429,8 @@ class ResponseVault:
         header = len(self.VERSION) + _GCM_NONCE_BYTES + _GCM_TAG_BYTES
         if len(blob) < header:
             raise ValueError('invalid encrypted response')
-        if blob[:len(self.VERSION)] != self.VERSION:
+        version = blob[:len(self.VERSION)]
+        if version not in (self.VERSION, self.COMPRESSED_VERSION):
             raise ValueError('unsupported encrypted response version')
         nonce_start = len(self.VERSION)
         tag_start = nonce_start + _GCM_NONCE_BYTES
@@ -428,7 +442,13 @@ class ResponseVault:
         last_error = None
         for key in self.keys:
             try:
-                return self._decrypt_with_key(key, blob, nonce, tag, ciphertext, aad)
+                plain = self._decrypt_with_key(key, blob, nonce, tag, ciphertext, aad)
+                if version == self.COMPRESSED_VERSION:
+                    try:
+                        plain = gzip.decompress(plain)
+                    except (OSError, ValueError) as exc:
+                        raise ValueError('compressed response decode failed') from exc
+                return plain
             except ValueError as exc:
                 last_error = exc
         raise last_error or ValueError('encrypted response authentication failed')
@@ -507,7 +527,7 @@ class RequestLedger:
                  response_retention_seconds=DEFAULT_RESPONSE_RETENTION_SECONDS,
                  response_store_limit_bytes=DEFAULT_RESPONSE_STORE_LIMIT_BYTES,
                  lease_seconds=DEFAULT_LEASE_SECONDS, limits=None, clock=time.time,
-                 busy_timeout_ms=None):
+                 busy_timeout_ms=None, response_compression=None):
         self.database = database or None
         self.clock = clock
         if busy_timeout_ms is None:
@@ -539,7 +559,16 @@ class RequestLedger:
             raise ValueError('response store limit must be a non-negative integer')
         self.response_store_limit_bytes = response_store_limit_bytes
         self.replay_enabled = bool(replay_enabled)
-        self.vault = (ResponseVault(response_key, response_previous_keys)
+        if response_compression is None:
+            response_compression = os.environ.get("THALAMUS_RESPONSE_COMPRESSION", "none")
+        if response_compression is None:
+            response_compression = "none"
+        response_compression = str(response_compression).lower()
+        if response_compression not in ("none", "gzip"):
+            raise ValueError("response_compression must be none or gzip")
+        self.response_compression = response_compression
+        self.vault = (ResponseVault(response_key, response_previous_keys,
+                                    compress=(response_compression == "gzip"))
                       if response_key else None)
         if self.replay_enabled and self.vault is None:
             raise ValueError('response replay requires a response vault key')

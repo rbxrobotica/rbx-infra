@@ -706,12 +706,42 @@ class CoordinationStore:
         return {"delivery_state": delivery_state, "delivered_at": delivered_at,
                 "replayed": bool(replayed)}
 
+    def renew_request(self, request_id, owner, fencing_token, lease_seconds=None):
+        now = self.clock()
+        ttl = float(self.request_lease_seconds if lease_seconds is None else lease_seconds)
+        if ttl <= 0:
+            raise CoordinationError("invalid_lease", "lease_seconds must be positive",
+                                    status=400)
+        with self._connect() as conn:
+            with conn.transaction():
+                row = self._require_active_owner(conn, request_id, owner, fencing_token,
+                                                 now, require_lease=True)
+                expires = now + ttl
+                conn.execute(
+                    "UPDATE request_ledger SET lease_expires=%s, updated_at=%s "
+                    "WHERE request_id=%s", (expires, now, request_id))
+        return {"request_id": request_id, "lease_expires": expires,
+                "fencing_token": int(row["fencing_token"])}
+
     def recover(self):
         now = self.clock()
         with self._connect() as conn:
             with conn.transaction():
                 recovered = self._recover_due_locked(conn, now)
         return {"recovered": recovered, "count": len(recovered)}
+
+    def maintenance(self, purge_limit=16):
+        recovered = self.recover()
+        purged = self.purge_expired(purge_limit)
+        now = self.clock()
+        with self._connect() as conn:
+            with conn.transaction():
+                conn.execute(
+                    "DELETE FROM coordination_instances WHERE lease_expires <= %s", (now,))
+                conn.execute(
+                    "DELETE FROM coord_leases WHERE expires_at <= %s", (now,))
+        return {"recovered": recovered["count"], "recovered_states": recovered["recovered"],
+                "purged": purged}
 
     def purge_expired(self, limit=16):
         now = self.clock()
@@ -848,6 +878,44 @@ class CoordinationStore:
             "active_instances": int(instances["n"] or 0),
             "active_coord_leases": int(leases["n"] or 0),
         }
+
+    def metrics_text(self):
+        snap = self.snapshot()
+        lines = []
+        def metric(name, help_text, kind, samples):
+            lines.append(f"# HELP {name} {help_text}")
+            lines.append(f"# TYPE {name} {kind}")
+            for labels, value in samples:
+                suffix = "{" + labels + "}" if labels else ""
+                lines.append(f"{name}{suffix} {value}")
+        metric("thalamus_coordination_ready", "Coordination API readiness.", "gauge",
+               [("", 1)])
+        metric("thalamus_coordination_requests", "Ledger requests by state.", "gauge",
+               [(f'state="{k}"', int(v)) for k, v in sorted(snap["requests"].items())])
+        metric("thalamus_coordination_attempts", "Attempts by settlement state.", "gauge",
+               [(f'settlement_state="{k}"', int(v))
+                for k, v in sorted(snap["attempts"].items())])
+        metric("thalamus_coordination_delivery", "Completed requests by delivery state.",
+               "gauge", [(f'delivery_state="{k}"', int(v))
+                         for k, v in sorted(snap["delivery_states"].items())])
+        metric("thalamus_coordination_expired_responses",
+               "Expired replay responses not yet purged.", "gauge",
+               [("", int(snap["expired_responses"]["count"]))])
+        metric("thalamus_coordination_expired_response_bytes",
+               "Expired replay ciphertext bytes not yet purged.", "gauge",
+               [("", int(snap["expired_responses"]["ciphertext_bytes"]))])
+        metric("thalamus_coordination_exposure_micros",
+               "Current exposure in micros (ADR-0031).", "gauge",
+               [("", int(snap["exposure_micros"]))])
+        metric("thalamus_coordination_blobs", "Replay blobs stored.", "gauge",
+               [("", int(snap["blobs"]["count"]))])
+        metric("thalamus_coordination_blob_bytes", "Replay blob bytes stored.", "gauge",
+               [("", int(snap["blobs"]["bytes"]))])
+        metric("thalamus_coordination_active_instances", "Active gateway instances.",
+               "gauge", [("", int(snap["active_instances"]))])
+        metric("thalamus_coordination_active_leases", "Active coordination leases.",
+               "gauge", [("", int(snap["active_coord_leases"]))])
+        return "\n".join(lines) + "\n"
 
     def set_exposure_caps(self, caps):
         now = self.clock()

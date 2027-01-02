@@ -2,7 +2,10 @@
 
 **Status:** desenho e protótipo local (2027-01-02). Nenhum backend de objeto
 foi provisionado/contratado e o gateway de produção continua no SQLite
-endurecido; nenhuma mudança de compressão/formato foi ativada em produção.
+endurecido; a compressão v3 (`THALAMUS_RESPONSE_COMPRESSION=gzip`, default
+`none`) foi implementada/testada no `ResponseVault` (gzip antes do AES-GCM,
+prefixo `v3`, decripta `v2`+`v3`, só usa gzip se menor; 2 testes de regressão)
+mas **não foi ativada em produção**.
 
 ## 1. Problema medido
 
@@ -42,6 +45,9 @@ endurecido; nenhuma mudança de compressão/formato foi ativada em produção.
   backends desacoplados;
 - `response_store_limit_bytes` (128 MiB), retenção 900 s e `purge_expired`
   continuam aplicados; expirado/corrompido nunca é replayable;
+- `ResponseVault` no gateway suporta compressão opt-in `v3` (gzip no plaintext
+  antes da cifra; cabeçalho/versão distinguem v2/v3; rotação de chave
+  compatível); padrão `none` preserva v2 até benchmark/rollout aprovados;
 - rotina de migração `migrate_sqlite.py` copia `response_enc` para o backend
   escolhido e reconcilia contagem/bytes.
 
@@ -94,10 +100,10 @@ teto e ~30 MiB o ativo observado):
    backend `BlobStore` atrás de interface, cifragem no gateway antes do
    upload, metadados no PostgreSQL e GC de órfãos; provisionamento/custo/
    endpoint dependem de aprovação da Infra-resiliência.
-3. Prototipar compressão gateway-side `v3` (gzip) atrás de flag desligada por
-   padrão, com benchmark de amostra real e teste de compatibilidade
-   `v2`/`v3`/rotação; não ativar sem evidência de economia líquida e CPU
-   aceitável.
+3. Compressão gateway-side `v3` (gzip) já prototipada atrás de flag desligada
+   por padrão, com compatibilidade `v2`/`v3`/rotação testada; falta benchmark
+   de amostra real sanitizada e aprovação; não ativar sem evidência de economia
+   líquida e CPU aceitável.
 4. Critérios de aceitação: replay íntegro pós-migração/rotação, expiração/
    purge sem vazamento/órfãos, limite 128 MiB, latência de PUT/GET medida,
    falha de blob nunca gera dispatch novo, custo estimado aprovado.

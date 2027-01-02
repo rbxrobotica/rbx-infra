@@ -118,6 +118,22 @@ class CoordinationApiClient:
         payload.update(fields)
         return self._request("POST", "/v1/requests/reconcile", payload)
 
+    def renew_request(self, request_id, owner, fencing_token, lease_seconds=None):
+        payload = {"request_id": request_id, "owner": owner,
+                   "fencing_token": fencing_token}
+        if lease_seconds is not None:
+            payload["lease_seconds"] = lease_seconds
+        return self._request("POST", "/v1/requests/renew", payload)
+
+    def metrics(self):
+        try:
+            with urllib.request.urlopen(self.base_url + "/metrics", timeout=self.timeout) as response:
+                return response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            raise CoordinationApiError(exc.code, "metrics_http_error")
+        except urllib.error.URLError as exc:
+            raise CoordinationApiError(0, "connectivity_error", str(exc.reason), retryable=True)
+
     def recover(self):
         return self._request("POST", "/v1/maintenance/recover", {})
 
