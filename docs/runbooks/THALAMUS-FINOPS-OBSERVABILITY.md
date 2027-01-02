@@ -275,8 +275,12 @@ persistente, scrape ausente, pressão de admissão, rejeições locais, razão d
 erro >5%, circuito aberto e entrega interrompida. Em 2027-01-02 todos os
 grupos `rbx.thalamus.desktop.*` foram carregados no Prometheus com
 `health=ok`, `lastError=None` e estado `inactive` (sem falso disparo), com os 3
-targets Mint/Cauê `up`; a validação de firing sintético/unit tests deve ser
-mantida junto às mudanças de regra. Lacuna restante: fila/espera de admissão,
+targets Mint/Cauê `up`; os 27 alertas Thalamus/desktop também passaram
+`promtool check rules` (12 desktop + 15 observability) via
+`scripts/test-prometheus-rules.sh`/`extract-thalamus-prometheus-rules.py` no
+CI. O dashboard foi carregado no Grafana com 43 painéis e as 58 consultas
+PromQL foram validadas na API Prometheus; a validação de firing sintético/unit
+tests deve ser mantida junto às mudanças de regra. Lacuna restante: fila/espera de admissão,
 latência/circuit breaker/fallback e custo monitorado rateado por request só
 estão nos eventos JSON de auditoria/exporter read-only; não inferir
 custo/falha de entrega apenas de `kube_pod_status_ready`.
