@@ -193,7 +193,12 @@ class ThalamusOperationalCostExportTests(unittest.TestCase):
                                    attempt_index=1, now=t0 + 4)
             ledger.mark_dispatch_started(b.request_id, 'exec-1', b.owner, now=t0 + 5)
             ledger.settle_attempt(b.request_id, 'exec-1', b.owner, 200,
-                                  {'monitored_cost_micros': 700}, provider_status=200,
+                                  {'monitored_cost_micros': 700,
+                                   'input_tokens': 1000, 'output_tokens': 50,
+                                   'cached_input_tokens': 800, 'cache_write_tokens': 200,
+                                   'total_tokens': 1050,
+                                   'cost_basis': 'openai-standard-2026-12-29',
+                                   'monitored_cost_tariff': 'openai-standard-2026-12-29'}, provider_status=200,
                                   now=t0 + 6)
             ledger.finish_result(b.request_id, b.owner,
                                  RouteResult(200, 'application/json', b'{"ok":true}'),
@@ -224,6 +229,14 @@ class ThalamusOperationalCostExportTests(unittest.TestCase):
         self.assertEqual(caps['rbx']['used_micros'], 800)
         self.assertAlmostEqual(caps['*']['utilization_ratio'], 800 / 100_000_000)
         self.assertEqual(caps['*']['kind'], 'exposure_cap_not_budget_authorization')
+        execution = [a for r in doc['records'] for a in r['attempts']
+                     if a['attempt_id'] == 'exec-1'][0]
+        self.assertEqual(execution['observed_usage'], {
+            'input_tokens': 1000, 'output_tokens': 50,
+            'cached_input_tokens': 800, 'cache_write_tokens': 200,
+            'cost_basis': 'openai-standard-2026-12-29',
+            'monitored_cost_tariff': 'openai-standard-2026-12-29',
+        })
 
     def test_time_window_filter_and_invalid_schema(self):
         with tempfile.TemporaryDirectory() as tmp:

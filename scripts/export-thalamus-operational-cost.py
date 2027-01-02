@@ -36,6 +36,38 @@ def _provider_for_model(model):
     return PROVIDER_BY_MODEL.get(model or "", "unknown")
 
 
+OBSERVED_USAGE_FIELDS = (
+    "input_tokens", "output_tokens", "cached_input_tokens",
+    "cache_write_tokens", "total_tokens", "reasoning_tokens",
+)
+OBSERVED_METADATA_FIELDS = (
+    "cost_basis", "monitored_cost_tariff", "attempt_outcome",
+    "classifier_result",
+)
+
+
+def _observed_usage(raw):
+    """Whitelist token/cache metadata from attempt cost_json; never content."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        doc = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    result = {}
+    for field in OBSERVED_USAGE_FIELDS:
+        value = doc.get(field)
+        if type(value) is int and value >= 0:
+            result[field] = value
+    for field in OBSERVED_METADATA_FIELDS:
+        value = doc.get(field)
+        if isinstance(value, str) and len(value) <= 120:
+            result[field] = value
+    return result or None
+
+
 def _period_start(period, now):
     if period == "total":
         return 0.0
@@ -156,7 +188,7 @@ def export(db_path, *, since=None, until=None,
                 "SELECT request_id, attempt_id, tenant, model, route_id, state, "
                 "dispatch_started, provider_status, outcome, reserved_micros, currency, "
                 "pricing_basis, reserved_at, settlement_state, actual_micros, "
-                f"settlement_basis, updated_at, {attempt_optional_select} "
+                f"settlement_basis, updated_at, {attempt_optional_select}, cost_json "
                 "FROM request_attempts "
                 f"WHERE request_id IN ({placeholders}) ORDER BY reserved_at, attempt_id",
                 request_ids).fetchall()
@@ -241,7 +273,7 @@ def export(db_path, *, since=None, until=None,
              attempt_dispatch_started, provider_status, outcome, reserved_micros,
              currency, pricing_basis, reserved_at, settlement_state, actual_micros,
              settlement_basis, attempt_updated_at, route_class,
-             classifier_source, attempt_index) = attempt
+             classifier_source, attempt_index, attempt_cost_json) = attempt
             models.add(model or "unknown")
             provider = _provider_for_model(model)
             attempts.append({
@@ -263,6 +295,7 @@ def export(db_path, *, since=None, until=None,
                 "settlement_state": settlement_state,
                 "monitored_cost_micros": actual_micros,
                 "settlement_basis": settlement_basis,
+                "observed_usage": _observed_usage(attempt_cost_json),
                 "updated_at": _timestamp(attempt_updated_at),
             })
         attempt_count = len(attempts)
