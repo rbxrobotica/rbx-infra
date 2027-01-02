@@ -23,7 +23,10 @@ tests:
               kubernetes_pod_name: mint-a
             exp_annotations:
               summary: "Thalamus desktop ledger storage read failed"
-              description: "A Mint/Cauê gateway reports thalamus_storage_up=0. Check SQLite/PVC health, purge errors and restore/rollback runbook THALAMUS-LEDGER-STORAGE.md before dispatching traffic."
+              description: >-
+                A Mint/Cauê gateway reports thalamus_storage_up=0. Check SQLite/PVC
+                health, purge errors and restore/rollback runbook
+                THALAMUS-LEDGER-STORAGE.md before dispatching traffic.
 
   - name: expired responses and replay disabled fire and do not fire in other namespaces
     interval: 30s
@@ -58,7 +61,10 @@ tests:
               kubernetes_pod_name: mint-a
             exp_annotations:
               summary: "Thalamus desktop response replay/key unavailable"
-              description: "Replay is disabled or the vault key is missing in production. New responses become completed_no_replay and client retries cannot recover; inspect response-vault Secret and /readyz."
+              description: >-
+                Replay is disabled or the vault key is missing in production. New
+                responses become completed_no_replay and client retries cannot
+                recover; inspect response-vault Secret and /readyz.
 
   - name: admission saturation and circuit open preserve pod/model labels
     interval: 30s
@@ -85,7 +91,10 @@ tests:
               kubernetes_pod_name: mint-a
             exp_annotations:
               summary: "Thalamus desktop execution capacity is saturated"
-              description: "Active execution slots are at capacity while admission waiters are queued for 5m. Check queue depth, provider latency/circuit state and whether capacity/HA changes are needed."
+              description: >-
+                Active execution slots are at capacity while admission waiters are
+                queued for 5m. Check queue depth, provider latency/circuit state
+                and whether capacity/HA changes are needed.
       - {eval_time: 4m, alertname: RBXThalamusDesktopCircuitOpen, exp_alerts: []}
       - eval_time: 6m
         alertname: RBXThalamusDesktopCircuitOpen
@@ -97,7 +106,10 @@ tests:
               model: deepseek-flash
             exp_annotations:
               summary: "Thalamus desktop model circuit breaker is open"
-              description: "A model circuit has been open for 5m. Check provider status/quota, recent errors and fallback behavior; requests may be routed to an eligible fallback or rejected with circuit_open."
+              description: >-
+                A model circuit has been open for 5m. Check provider status/quota,
+                recent errors and fallback behavior; requests may be routed to an
+                eligible fallback or rejected with circuit_open.
 
   - name: scrape missing fires when no llm-gateway desktop targets exist
     interval: 30s
