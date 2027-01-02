@@ -213,6 +213,14 @@ resource "powerdns_record" "kulinaryos_uat_a" {
   records = [local.kulinaryos_uat_ingress_ip]
 }
 
+resource "powerdns_record" "gara_kulinaryos_com_a" {
+  zone    = powerdns_zone.kulinaryos_com.name
+  name    = "gara.kulinaryos.com."
+  type    = "A"
+  ttl     = 300
+  records = ["116.203.21.141"]
+}
+
 resource "powerdns_record" "localhost_kulinaryos_com_a" {
   zone    = powerdns_zone.kulinaryos_com.name
   name    = "localhost.kulinaryos.com."
