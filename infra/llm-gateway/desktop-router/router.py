@@ -647,6 +647,25 @@ class CircuitBreaker:
             return retry_after, row[1]
         return None, None
 
+    def snapshot(self, now=None):
+        """Return circuit-breaker state for /metrics (no prompt/user data)."""
+        now = self.clock() if now is None else now
+        with self.transaction() as conn:
+            rows = conn.execute(
+                'SELECT model,state,failures,eligible,last_failure '
+                'FROM circuits ORDER BY model').fetchall()
+        result = []
+        for model, state, failures, eligible, last_failure in rows:
+            result.append({
+                'model': model,
+                'state': state,
+                'failures': int(failures),
+                'retry_after_seconds': int(max(0, float(eligible) - now)),
+                'last_failure_age_seconds': int(max(0, now - float(last_failure)))
+                if last_failure else None,
+            })
+        return result
+
     def finish(self, model, generation, status, retry_after=None):
         now = self.clock()
         with self.transaction() as conn:

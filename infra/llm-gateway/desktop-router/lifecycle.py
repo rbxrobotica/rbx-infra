@@ -13,6 +13,155 @@ def log_event(event, **fields):
     print('audit_event', json.dumps(payload, sort_keys=True, separators=(',', ':')), flush=True)
 
 
+
+class RuntimeMetrics:
+    """Process-local operational counters and histograms exposed on /metrics.
+
+    These complement the durable ledger gauges: the ledger records request
+    outcomes/storage across restarts, while this registry exposes live
+    admission/latency/delivery/replay signals that are not persisted in SQLite.
+    All labels are bounded operational identifiers (no prompts, responses,
+    headers, tokens or user identifiers).
+    """
+    DURATION_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0,
+                        60.0, 120.0, 210.0)
+    HELP = {
+        'thalamus_responses_total': 'Mediated Responses API results by outcome and status.',
+        'thalamus_inference_completed_total': 'Inference results completed by a provider (not yet proof of client delivery).',
+        'thalamus_request_errors_total': 'Mediated errors by status, reason, source, phase and dispatch flag.',
+        'thalamus_replay_served_total': 'Idempotent retries served from encrypted replay without dispatch.',
+        'thalamus_replay_served_bytes_total': 'Response bytes served from encrypted replay.',
+        'thalamus_replay_estimated_avoided_micros_total': 'Estimated monitored cost avoided by replay (ledger tariff estimate; not billed cost).',
+        'thalamus_response_delivery_total': 'Response write outcomes (delivered/interrupted) by replay flag.',
+        'thalamus_request_duration_seconds': 'Mediated request wall latency from begin through result handling.',
+    }
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.counters = {}
+        self.histograms = {}
+
+    @staticmethod
+    def _key(labels):
+        return tuple(sorted((str(k), str(v)) for k, v in (labels or {}).items()))
+
+    @staticmethod
+    def _render_labels(labels, extra=None):
+        items = list(labels or [])
+        if extra:
+            items.append(extra)
+        if not items:
+            return ''
+        rendered = []
+        for key, value in items:
+            escaped = json.dumps(str(value))[1:-1]
+            rendered.append(str(key) + '="' + escaped + '"')
+        return '{' + ','.join(rendered) + '}'
+
+    def inc(self, name, labels=None, amount=1):
+        key = (name, self._key(labels))
+        with self.lock:
+            self.counters[key] = self.counters.get(key, 0) + amount
+
+    def observe(self, name, value, labels=None):
+        value = float(value)
+        key = (name, self._key(labels))
+        with self.lock:
+            item = self.histograms.setdefault(key, {
+                'buckets': [0] * len(self.DURATION_BUCKETS),
+                'sum': 0.0, 'count': 0,
+            })
+            item['count'] += 1
+            item['sum'] += value
+            for index, bound in enumerate(self.DURATION_BUCKETS):
+                if value <= bound:
+                    item['buckets'][index] += 1
+
+    def record_request(self, result, duration_seconds, avoided_micros=0,
+                       replay_bytes=0):
+        status = int(result[0])
+        replayed = bool(getattr(result, 'idempotency_replayed', False))
+        outcome = 'replay' if replayed else ('success' if status == 200 else 'error')
+        self.inc('thalamus_responses_total',
+                 {'outcome': outcome, 'status': str(status)})
+        self.observe('thalamus_request_duration_seconds', duration_seconds,
+                     {'outcome': outcome})
+        if status == 200 and not replayed:
+            self.inc('thalamus_inference_completed_total')
+        if status != 200:
+            reason = str(getattr(result, 'reason', None)
+                         or ('ok' if status == 200 else 'failed'))[:96]
+            source = str(getattr(result, 'source', None) or 'unknown')
+            phase = str(getattr(result, 'phase', None) or 'unknown')
+            dispatch = 'true' if getattr(result, 'dispatch_occurred', False) else 'false'
+            self.inc('thalamus_request_errors_total', {
+                'status': str(status), 'reason': reason, 'source': source,
+                'phase': phase, 'dispatch': dispatch,
+            })
+        if replayed:
+            self.inc('thalamus_replay_served_total')
+            if replay_bytes:
+                self.inc('thalamus_replay_served_bytes_total', amount=int(replay_bytes))
+            if avoided_micros:
+                self.inc('thalamus_replay_estimated_avoided_micros_total',
+                         amount=int(avoided_micros))
+
+    def record_exception(self, exc, duration_seconds):
+        status = int(getattr(exc, 'status', 500) or 500)
+        reason = str(getattr(exc, 'reason_code', None) or type(exc).__name__)[:96]
+        source = str(getattr(exc, 'source', 'local') or 'local')
+        phase = str(getattr(exc, 'phase', 'request') or 'request')
+        self.inc('thalamus_responses_total',
+                 {'outcome': 'error', 'status': str(status)})
+        self.inc('thalamus_request_errors_total', {
+            'status': str(status), 'reason': reason, 'source': source,
+            'phase': phase, 'dispatch': 'false',
+        })
+        self.observe('thalamus_request_duration_seconds', duration_seconds,
+                     {'outcome': 'error'})
+
+    def record_delivery(self, delivered, replayed):
+        self.inc('thalamus_response_delivery_total', {
+            'delivered': 'true' if delivered else 'false',
+            'replayed': 'true' if replayed else 'false',
+        })
+
+    def render_prometheus(self):
+        with self.lock:
+            counters = dict(self.counters)
+            histograms = {key: {
+                'buckets': list(value['buckets']),
+                'sum': value['sum'], 'count': value['count'],
+            } for key, value in self.histograms.items()}
+        lines = []
+        by_metric = {}
+        for (name, labels), value in counters.items():
+            by_metric.setdefault(name, []).append((labels, value))
+        for name in sorted(by_metric):
+            lines.append('# HELP ' + name + ' ' + self.HELP.get(name, name))
+            lines.append('# TYPE ' + name + ' counter')
+            for labels, value in sorted(by_metric[name]):
+                lines.append(name + self._render_labels(labels) + ' ' + str(value))
+        by_hist = {}
+        for (name, labels), value in histograms.items():
+            by_hist.setdefault(name, []).append((labels, value))
+        for name in sorted(by_hist):
+            lines.append('# HELP ' + name + ' ' + self.HELP.get(name, name))
+            lines.append('# TYPE ' + name + ' histogram')
+            for labels, value in sorted(by_hist[name]):
+                cumulative = 0
+                for index, bound in enumerate(self.DURATION_BUCKETS):
+                    cumulative += value['buckets'][index]
+                    lines.append(name + '_bucket' + self._render_labels(
+                        labels, ('le', format(bound, 'g'))) + ' ' + str(cumulative))
+                lines.append(name + '_bucket' + self._render_labels(
+                    labels, ('le', '+Inf')) + ' ' + str(value['count']))
+                lines.append(name + '_sum' + self._render_labels(labels) + ' '
+                             + format(value['sum'], '.6f'))
+                lines.append(name + '_count' + self._render_labels(labels) + ' '
+                             + str(value['count']))
+        return lines
+
 _REJECTION_META = {
     'local_service_draining': (503, 'capacity', True, 'draining', False),
     'local_admission_queue_full': (429, 'capacity', True, 'queue_full', False),

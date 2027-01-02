@@ -411,6 +411,7 @@ def render(profile):
             try:
                 self.reply(code, data, kind, extra_headers=extra_headers)
             except (BrokenPipeError, ConnectionResetError):
+                METRICS.record_delivery(False, replay)
                 if getattr(result, "idempotency_request_id", None):
                     try:
                         IDEMPOTENCY.record_delivery(result.idempotency_request_id, False,
@@ -418,6 +419,7 @@ def render(profile):
                     except Exception:
                         pass
                 raise
+            METRICS.record_delivery(True, replay)
             if getattr(result, "idempotency_request_id", None):
                 try:
                     IDEMPOTENCY.record_delivery(result.idempotency_request_id, True,
@@ -557,6 +559,7 @@ DRAIN = GracefulDrain(
     shared=COORDINATION,
 )
 ROUTER = RouteState(os.environ.get("THALAMUS_AFFINITY_DB"), coordination=COORDINATION)
+METRICS = RuntimeMetrics()
 
 def _ledger_cap(name):
     raw = os.environ.get(name)
@@ -675,6 +678,8 @@ def prometheus_metrics_text():
     summary = {{}}
     storage = {{}}
     coordination = {{}}
+    drain = {{}}
+    circuits = []
     storage_up = 0
     try:
         summary = IDEMPOTENCY.snapshot()
@@ -683,6 +688,14 @@ def prometheus_metrics_text():
         storage_up = 1 if storage.get("available", bool(ROUTER.database)) else 0
     except Exception:
         storage_up = 0
+    try:
+        drain = DRAIN.snapshot()
+    except Exception:
+        drain = {{}}
+    try:
+        circuits = ROUTER.circuits.snapshot()
+    except Exception:
+        circuits = []
     ready = 1 if (DRAIN.ready() and storage_up) else 0
     _sample("thalamus_ready", "Thalamus gateway ready (1=yes).", "gauge",
             [("", ready)])
@@ -712,6 +725,107 @@ def prometheus_metrics_text():
                      for name in ("active", "outcome_unknown", "reconciled_unavailable"))
     _sample("thalamus_unresolved_requests", "Active or unknown-outcome requests.",
             "gauge", [("", unresolved)])
+    _sample("thalamus_monitored_cost_micros",
+            "Settled monitored operational cost in micros (ADR-0031; not billed).",
+            "gauge", [("", int(summary.get("monitored_cost_micros", 0) or 0))])
+    _sample("thalamus_fallback_requests",
+            "Requests with more than one model attempt or affinity fallback.",
+            "gauge", [("", int(summary.get("fallback_requests", 0) or 0))])
+    model_samples = []
+    model_cost_samples = []
+    for model, states in sorted(summary.get("attempts_by_model", {{}}).items()):
+        for settlement, count in sorted(states.items()):
+            model_samples.append(('model="' + _label(model) + '",settlement_state="'
+                                  + _label(settlement) + '"', int(count)))
+    for model, cost in sorted(
+            summary.get("monitored_cost_by_model_micros", {{}}).items()):
+        model_cost_samples.append(('model="' + _label(model) + '"', int(cost or 0)))
+    _sample("thalamus_attempts_by_model", "Ledger attempts by model and settlement state.",
+            "gauge", model_samples)
+    _sample("thalamus_monitored_cost_by_model_micros",
+            "Settled monitored cost in micros by model (ADR-0031; not billed).",
+            "gauge", model_cost_samples)
+    classifier_samples = [('model="' + _label(model) + '"', int(count))
+                          for model, count in sorted(
+                              summary.get("classifier_attempts", {{}}).items())]
+    classifier_cost_samples = [('model="' + _label(model) + '"', int(cost or 0))
+                               for model, cost in sorted(
+                                   summary.get("classifier_monitored_cost_micros", {{}}).items())]
+    classifier_source_samples = [('classifier_source="' + _label(source) + '"', int(count))
+                                 for source, count in sorted(
+                                     summary.get("classifier_sources", {{}}).items())]
+    _sample("thalamus_classifier_attempts", "Classifier attempts by model.",
+            "gauge", classifier_samples)
+    _sample("thalamus_classifier_monitored_cost_micros",
+            "Settled monitored cost in micros of classifier attempts (ADR-0031).",
+            "gauge", classifier_cost_samples)
+    _sample("thalamus_execution_classifier_sources",
+            "Execution attempts by classifier/source that selected the route.",
+            "gauge", classifier_source_samples)
+    cap_samples = []
+    cap_used_samples = []
+    cap_ratio_samples = []
+    for cap in summary.get("exposure_caps", []):
+        labels = 'scope="' + _label(cap.get("scope", "")) + '",period="' + _label(cap.get("period", "")) + '"'
+        cap_samples.append((labels, int(cap.get("limit_micros", 0) or 0)))
+        cap_used_samples.append((labels, int(cap.get("used_micros", 0) or 0)))
+        cap_ratio_samples.append((labels, round(float(cap.get("utilization_ratio", 0.0) or 0.0), 6)))
+    _sample("thalamus_exposure_cap_micros",
+            "Configured technical exposure cap in micros (not budget authorization).",
+            "gauge", cap_samples)
+    _sample("thalamus_exposure_cap_used_micros",
+            "Exposure used against the technical cap in micros.", "gauge",
+            cap_used_samples)
+    _sample("thalamus_exposure_cap_utilization_ratio",
+            "Exposure used divided by technical cap (0-1).", "gauge",
+            cap_ratio_samples)
+    _sample("thalamus_admission_active", "Currently active inference execution slots.",
+            "gauge", [("", int(drain.get("active", 0) or 0))])
+    _sample("thalamus_admission_queued", "Currently queued admission waiters.",
+            "gauge", [("", int(drain.get("queued", 0) or 0))])
+    _sample("thalamus_admission_capacity", "Configured active execution slot capacity.",
+            "gauge", [("", int(drain.get("capacity", 0) or 0))])
+    _sample("thalamus_admission_max_queue", "Configured admission max queue.",
+            "gauge", [("", int(drain.get("max_queue", 0) or 0))])
+    _sample("thalamus_admission_admitted_total", "Admitted requests in this process.",
+            "counter", [("", int(drain.get("admitted", 0) or 0))])
+    _sample("thalamus_admission_completed_total", "Released execution slots in this process.",
+            "counter", [("", int(drain.get("completed", 0) or 0))])
+    _sample("thalamus_admission_wait_seconds_total",
+            "Sum of admission wait seconds in this process.", "counter",
+            [("", round(float(drain.get("wait_ms_total", 0.0) or 0.0) / 1000.0, 6))])
+    _sample("thalamus_admission_wait_seconds_max",
+            "Maximum admission wait seconds in this process.", "gauge",
+            [("", round(float(drain.get("wait_ms_max", 0.0) or 0.0) / 1000.0, 6))])
+    _sample("thalamus_admission_max_active_observed",
+            "Maximum concurrently active slots observed in this process.", "gauge",
+            [("", int(drain.get("max_active", 0) or 0))])
+    _sample("thalamus_admission_max_queued_observed",
+            "Maximum queued waiters observed in this process.", "gauge",
+            [("", int(drain.get("max_queued", 0) or 0))])
+    reject_map = (("queue_full", "queue_full"), ("tenant_limited", "tenant_limited"),
+                  ("user_limited", "user_limited"), ("deadline", "deadline"),
+                  ("reservation_conflict", "reservation_conflict"),
+                  ("canceled", "canceled"), ("draining", "draining"),
+                  ("storage_unavailable", "storage_unavailable"))
+    _sample("thalamus_admission_rejected_total",
+            "Admission rejections in this process by reason.", "counter",
+            [('reason="' + _label(label) + '"', int(drain.get(key, 0) or 0))
+             for key, label in reject_map])
+    _sample("thalamus_circuit_open", "Circuit breaker open flag by model.", "gauge",
+            [('model="' + _label(item.get("model", "")) + '"',
+              1 if item.get("state") == "open" else 0) for item in circuits])
+    _sample("thalamus_circuit_half_open", "Circuit breaker half-open flag by model.",
+            "gauge", [('model="' + _label(item.get("model", "")) + '"',
+                       1 if item.get("state") == "half_open" else 0)
+                      for item in circuits])
+    _sample("thalamus_circuit_failures", "Consecutive circuit breaker failures by model.",
+            "gauge", [('model="' + _label(item.get("model", "")) + '"',
+                       int(item.get("failures", 0) or 0)) for item in circuits])
+    _sample("thalamus_circuit_retry_after_seconds",
+            "Seconds until an open/half-open circuit becomes eligible.", "gauge",
+            [('model="' + _label(item.get("model", "")) + '"',
+              int(item.get("retry_after_seconds", 0) or 0)) for item in circuits])
     replay = {{
         "enabled": 1 if getattr(IDEMPOTENCY, "replay_enabled", False) else 0,
         "retention_seconds": int(getattr(IDEMPOTENCY, "retention_seconds", 0) or 0),
@@ -744,6 +858,7 @@ def prometheus_metrics_text():
     _sample("thalamus_coordination_expired_conversations",
             "Expired shared conversation reservations.", "gauge",
             [("", int(coordination.get("expired_conversations", 0) or 0))])
+    lines.extend(METRICS.render_prometheus())
     return "\\n".join(lines) + "\\n"
 
 {readiness_auth}
@@ -1001,8 +1116,8 @@ def _idempotency_failure_result(admission, correlation_id):
                        idempotency_replayed=False,
                        idempotency_source=admission.request_key_source)
 
-def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
-            cancel_check=None, idempotency=None):
+def mediate_impl(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
+                 cancel_check=None, idempotency=None):
     correlation_id = correlation_id or secrets.token_hex(16)
     if idempotency is None:
         return _mediate_core(path, body, thread, correlation_id, tenant, user, cancel_check)
@@ -1058,6 +1173,28 @@ def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=US
     result.idempotency_request_id = admission.request_id
     result.idempotency_replayed = False
     result.idempotency_source = admission.request_key_source
+    return result
+
+
+def mediate(path, body, thread=None, correlation_id=None, tenant=TENANT, user=USER,
+            cancel_check=None, idempotency=None):
+    started = time.monotonic()
+    try:
+        result = mediate_impl(path, body, thread, correlation_id, tenant, user,
+                              cancel_check, idempotency)
+    except BaseException as exc:
+        METRICS.record_exception(exc, max(0.0, time.monotonic() - started))
+        raise
+    avoided = 0
+    replayed = bool(getattr(result, "idempotency_replayed", False))
+    if replayed and getattr(result, "idempotency_request_id", None):
+        try:
+            avoided = IDEMPOTENCY.estimated_avoided_micros(result.idempotency_request_id)
+        except Exception:
+            avoided = 0
+    METRICS.record_request(result, max(0.0, time.monotonic() - started),
+                           avoided_micros=avoided,
+                           replay_bytes=(len(result[2]) if replayed and len(result) > 2 else 0))
     return result
 '''
     code = replace(code, 'if __name__ == "__main__":', shared + wrapper + 'if __name__ == "__main__":')

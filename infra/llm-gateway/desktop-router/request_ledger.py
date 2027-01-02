@@ -1428,6 +1428,7 @@ class RequestLedger:
         return value
 
     def snapshot(self):
+        now = self.clock()
         with self._transaction() as conn:
             states = dict(conn.execute(
                 'SELECT state,COUNT(*) FROM request_ledger GROUP BY state').fetchall())
@@ -1441,18 +1442,92 @@ class RequestLedger:
             expired_row = conn.execute(
                 'SELECT COUNT(*), COALESCE(SUM(LENGTH(response_enc)),0) '
                 'FROM request_ledger WHERE response_expires IS NOT NULL '
-                'AND response_expires <= ?', (self.clock(),)).fetchone()
+                'AND response_expires <= ?', (now,)).fetchone()
             exposure = conn.execute(
                 'SELECT COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
                 'THEN COALESCE(actual_micros,0) '
                 'WHEN settlement_state IN (\'reserved\',\'unknown\') '
                 'THEN COALESCE(reserved_micros,0) ELSE 0 END),0) '
                 'FROM request_attempts').fetchone()[0]
+            monitored = conn.execute(
+                "SELECT COALESCE(SUM(COALESCE(actual_micros,0)),0) "
+                "FROM request_attempts WHERE settlement_state='settled'").fetchone()[0]
+            attempts_by_model = {}
+            monitored_by_model = {}
+            for model, settlement, count, cost in conn.execute(
+                    'SELECT COALESCE(model,\'unknown\'), settlement_state, COUNT(*), '
+                    'COALESCE(SUM(CASE WHEN settlement_state=\'settled\' '
+                    'THEN COALESCE(actual_micros,0) ELSE 0 END),0) '
+                    'FROM request_attempts GROUP BY model, settlement_state'):
+                attempts_by_model.setdefault(str(model), {})[str(settlement)] = int(count)
+                monitored_by_model[str(model)] = (
+                    monitored_by_model.get(str(model), 0) + int(cost or 0))
+            fallback = conn.execute(
+                "SELECT COUNT(DISTINCT request_id) FROM request_attempts "
+                "WHERE COALESCE(attempt_index,1) > 1 "
+                "OR route_class='affinity_fallback'").fetchone()[0]
+            classifier_attempts = {}
+            classifier_cost = {}
+            classifier_sources = {}
+            for model, source, count, cost in conn.execute(
+                    "SELECT COALESCE(model,'unknown'), COALESCE(classifier_source,'unknown'), "
+                    "COUNT(*), COALESCE(SUM(CASE WHEN settlement_state='settled' "
+                    "THEN COALESCE(actual_micros,0) ELSE 0 END),0) "
+                    "FROM request_attempts WHERE route_class='classifier' "
+                    'GROUP BY model, classifier_source'):
+                classifier_attempts[str(model)] = (
+                    classifier_attempts.get(str(model), 0) + int(count))
+                classifier_cost[str(model)] = (
+                    classifier_cost.get(str(model), 0) + int(cost or 0))
+            for source, count in conn.execute(
+                    "SELECT COALESCE(classifier_source,'unknown'), COUNT(*) "
+                    "FROM request_attempts WHERE COALESCE(route_class,'') != 'classifier' "
+                    'GROUP BY classifier_source'):
+                classifier_sources[str(source)] = int(count)
+            exposure_caps = []
+            for scope, limit_micros, currency, period in conn.execute(
+                    'SELECT scope, limit_micros, currency, period '
+                    'FROM exposure_limits ORDER BY scope'):
+                info = self._exposure_used_locked(conn, scope, now) or {}
+                used = int(info.get('used_micros', 0) or 0)
+                limit_micros = int(limit_micros or 0)
+                exposure_caps.append({
+                    'scope': scope,
+                    'limit_micros': limit_micros,
+                    'used_micros': used,
+                    'currency': currency,
+                    'period': period,
+                    'utilization_ratio': (used / limit_micros) if limit_micros else 0.0,
+                })
         return {'requests': states, 'attempts': attempts,
                 'delivery_states': delivery,
                 'expired_responses': {'count': int(expired_row[0]),
                                       'ciphertext_bytes': int(expired_row[1] or 0)},
-                'exposure_micros': int(exposure or 0)}
+                'exposure_micros': int(exposure or 0),
+                'monitored_cost_micros': int(monitored or 0),
+                'attempts_by_model': attempts_by_model,
+                'monitored_cost_by_model_micros': monitored_by_model,
+                'fallback_requests': int(fallback or 0),
+                'classifier_attempts': classifier_attempts,
+                'classifier_monitored_cost_micros': classifier_cost,
+                'classifier_sources': classifier_sources,
+                'exposure_caps': exposure_caps}
+
+    def estimated_avoided_micros(self, request_id):
+        """Conservative monitored-cost estimate avoided by serving replay.
+
+        Uses settled actual cost when present, otherwise reserved exposure.
+        This is an estimate for operational benefit tracking, never billed or
+        reconciled cost (ADR-0031).
+        """
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(CASE WHEN settlement_state='settled' "
+                'THEN COALESCE(actual_micros,0) '
+                "WHEN settlement_state IN ('reserved','unknown') "
+                'THEN COALESCE(reserved_micros,0) ELSE 0 END),0) '
+                'FROM request_attempts WHERE request_id=?', (request_id,)).fetchone()
+        return int(row[0] or 0)
 
     def storage_stats(self):
         """Read-only SQLite storage diagnostics for /metrics and /readyz."""

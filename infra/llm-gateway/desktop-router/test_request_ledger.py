@@ -1104,6 +1104,9 @@ class RenderedP1Tests(unittest.TestCase):
                 self.assertIn('thalamus_response_replay_enabled 1', text)
                 self.assertIn('thalamus_response_replay_key_present 1', text)
                 self.assertIn('thalamus_exposure_micros 0', text)
+                self.assertIn('thalamus_monitored_cost_micros 0', text)
+                self.assertIn('thalamus_admission_active 0', text)
+                self.assertIn('thalamus_circuit_open', text)
                 self.assertNotIn('cd' * 32, text)
                 if profile == 'mint':
                     status, headers, raw = self._get(server, '/metrics')
@@ -1114,6 +1117,38 @@ class RenderedP1Tests(unittest.TestCase):
                     self.assertTrue(namespace['METRICS_BACKEND'])
                     status, _, _ = self._get(server, '/metrics')
                     self.assertEqual(status, 404)
+
+    def test_rendered_metrics_track_completion_delivery_replay_and_admission(self):
+        namespace, server, calls, _ = self._gateway('mint')
+        storage = namespace['IDEMPOTENCY'].storage_stats()
+        self.assertTrue(storage['available'])
+        payload = {'model': 'deepseek-flash', 'input': 'metrics roundtrip'}
+        headers = {'Idempotency-Key': 'metrics-request-0001',
+                   'x-session-id': 'metrics-session'}
+        status, _, _ = self._post(server, payload, headers)
+        self.assertEqual(status, 200)
+        status, response_headers, _ = self._post(server, payload, headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers.get('x-idempotency-replayed'), 'true')
+        self.assertEqual(len(calls), 1)
+        text = namespace['prometheus_metrics_text']()
+        self.assertIn('thalamus_responses_total{outcome="success",status="200"} 1', text)
+        self.assertIn('thalamus_responses_total{outcome="replay",status="200"} 1', text)
+        self.assertIn('thalamus_inference_completed_total 1', text)
+        self.assertIn('thalamus_response_delivery_total{delivered="true",replayed="false"} 1', text)
+        self.assertIn('thalamus_response_delivery_total{delivered="true",replayed="true"} 1', text)
+        self.assertIn('thalamus_replay_served_total 1', text)
+        self.assertIn('thalamus_replay_estimated_avoided_micros_total', text)
+        self.assertIn('thalamus_request_duration_seconds_bucket{outcome="success",le="+Inf"} 1', text)
+        self.assertIn('thalamus_request_duration_seconds_count{outcome="replay"} 1', text)
+        self.assertIn('thalamus_admission_active 0', text)
+        self.assertIn('thalamus_admission_admitted_total 1', text)
+        self.assertIn('thalamus_admission_rejected_total{reason="queue_full"} 0', text)
+        self.assertIn('thalamus_monitored_cost_micros', text)
+        self.assertIn('thalamus_attempts_by_model{model="deepseek-flash",settlement_state="settled"} 1', text)
+        self.assertIn('thalamus_circuit_failures{model="deepseek-flash"} 0', text)
+        self.assertIn('thalamus_circuit_open{model="deepseek-flash"} 0', text)
+        self.assertNotIn('metrics roundtrip', text)
 
     def test_rendered_readyz_reports_replay_configuration_without_key_material(self):
         namespace, server, calls, _ = self._gateway('mint')
