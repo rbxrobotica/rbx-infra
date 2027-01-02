@@ -83,6 +83,27 @@ class CoordinationTests(unittest.TestCase):
         self.assertFalse(first.release_slot(token))
         self.assertTrue(second.release_slot(after))
 
+    def test_heartbeat_does_not_renew_untracked_orphan_leases(self):
+        first = self.coordinator()
+        second = self.coordinator()
+        scope = 'rbx\0thread:orphan'
+        now = self.clock.value
+        with sqlite3.connect(self.database) as conn:
+            conn.execute(
+                'INSERT INTO shared_conversations(scope,owner,acquired_at,expires) '
+                'VALUES (?,?,?,?)',
+                (scope, first._prefix + 'leaked', now, now + 30))
+            conn.execute(
+                'INSERT INTO shared_slots(token,owner,tenant,user,acquired_at,expires) '
+                'VALUES (?,?,?,?,?,?)',
+                ('leaked-slot', first._prefix + 'slot', 'rbx', 'u', now, now + 30))
+        self.clock.advance(10)
+        self.assertEqual(first.renew(), 0)
+        self.clock.advance(21)
+        # The orphan rows expired instead of being kept alive by the heartbeat.
+        self.assertTrue(second.try_acquire_conversation(scope))
+        self.assertTrue(second.acquire_slot('rbx', 'u', 1))
+
     def test_shared_conversation_lease_serializes_replicas_and_expires(self):
         first = self.coordinator()
         second = self.coordinator()

@@ -299,16 +299,27 @@ def render(profile):
         return ProviderResponse(r.status, r.headers.get_content_type(), content, retry_after)''')
     code = replace(code, 'def mediate(path, body):', 'def mediate_fixed(path, body, routing=None):')
     code = replace(code, 'if model not in MODELS:', 'if model not in MODELS_ALLOWED and not (path == CLASSIFIER_PATH and model == MISTRAL):')
+    pre_dispatch_cancel = '''    if routing and routing.get("cancel_check") is not None and routing["cancel_check"]():
+        raise GatewayDenied("client_cancelled",
+                            "Client disconnected before provider dispatch",
+                            status=499, source="local", phase="pre_dispatch",
+                            retryable=False, category="cancelled")
+'''
     if profile == 'mint':
         code = replace(code, '    client = PATHS[path]', '    client = "codex" if path == CLASSIFIER_PATH else PATHS[path]')
-        code = replace(code, '    meta = {"operation": client, "model": model, "bytes": len(body)}', '    meta = {"operation": client, "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k != "lease_guard"}}')
+        code = replace(code, '    meta = {"operation": client, "model": model, "bytes": len(body)}', '    meta = {"operation": client, "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k not in ("lease_guard", "cancel_check")}}\n' + pre_dispatch_cancel.rstrip('\n'))
         code = replace(code, 'for name in MODELS\n', 'for name in ((DEEPSEEK,) if self.path.split("?")[0] == "/anthropic/v1/models" else MODELS)\n')
     else:
-        code = replace(code, '    meta = {"operation": "codex", "model": model, "bytes": len(body)}', '    meta = {"operation": "codex", "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k != "lease_guard"}}')
+        code = replace(code, '    meta = {"operation": "codex", "model": model, "bytes": len(body)}', '    meta = {"operation": "codex", "model": model, "bytes": len(body), **{k: v for k, v in (routing or {}).items() if k not in ("lease_guard", "cancel_check")}}\n' + pre_dispatch_cancel.rstrip('\n'))
         code = replace(code, 'if effort is not None and effort not in EFFORTS:', 'if effort is not None and effort not in (EFFORTS if model == DEEPSEEK else ("low", "medium", "high")):')
     # Preserve provider-reported usage in the release receipt without exposing content.
     code = replace(code, 'result={"provider_status": code, "tokens": tokens},', 'result={"provider_status": provider_status, "tokens": tokens, **billing},')
-    code = replace(code, '    tokens = None\n    try:', '''    if routing and routing.get("lease_guard") is not None and not routing["lease_guard"].still_owned():
+    code = replace(code, '    tokens = None\n    try:', '''    if routing and routing.get("cancel_check") is not None and routing["cancel_check"]():
+        raise GatewayDenied("client_cancelled",
+                            "Client disconnected before provider dispatch",
+                            status=499, source="local", phase="pre_dispatch",
+                            retryable=False, category="cancelled")
+    if routing and routing.get("lease_guard") is not None and not routing["lease_guard"].still_owned():
         raise GatewayDenied("coordination_lease_lost",
                             "Conversation coordination lease was lost before dispatch",
                             status=409, source="coordination", phase="pre_dispatch",
@@ -699,6 +710,10 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
     started = time.monotonic()
     deadline = started + DRAIN.admission_deadline
     scope = conversation_scope(req, thread) or ("request:" + correlation_id)
+    log_event("conversation_scope", correlation_id=correlation_id, tenant=tenant,
+              scope_kind=scope.split(":", 1)[0],
+              scope_hash=hashlib.sha256((tenant + "\\0" + scope).encode()).hexdigest(),
+              thread_present=bool(thread))
     with contextlib.ExitStack() as stack:
         rejected = DRAIN.precheck(tenant, user, deadline=deadline,
                                   cancel_check=cancel_check,
@@ -793,7 +808,8 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                            "requested_model": DEEPSEEK, "route_class": "explicit", "attempt": 1,
                            "correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                            "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                           "ledger_tenant": tenant, "lease_guard": lock}}
+                           "ledger_tenant": tenant, "lease_guard": lock,
+                           "cancel_check": cancel_check}}
                 try:
                     result = governed_attempt(path, body, details)
                 except PermissionError as exc:
@@ -806,7 +822,8 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                 merged = dict(details)
                 merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                                 "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                                "ledger_tenant": tenant, "lease_guard": lock}})
+                                "ledger_tenant": tenant, "lease_guard": lock,
+                                "cancel_check": cancel_check}})
                 return governed_attempt(path, encode(payload), merged)
             classifier_available = available | ({{MISTRAL}} if (KEYS / "mistral").is_file() else set())
             def classifier(text, route_id):
@@ -814,7 +831,8 @@ def _mediate_core(path, body, thread=None, correlation_id=None, tenant=TENANT, u
                     merged = dict(details)
                     merged.update({{"correlation_id": correlation_id, "queue_wait_ms": wait_ms,
                                     "ledger_request_id": ledger_request, "ledger_owner": ledger_owner,
-                                    "ledger_tenant": tenant, "lease_guard": lock}})
+                                    "ledger_tenant": tenant, "lease_guard": lock,
+                                    "cancel_check": cancel_check}})
                     return governed_attempt(CLASSIFIER_PATH, encode(payload), merged)
                 return semantic_classify(text, classifier_available, classify_call, route_id)
             try:

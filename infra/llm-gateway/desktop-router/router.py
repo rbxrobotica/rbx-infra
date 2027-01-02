@@ -501,7 +501,7 @@ def desktop_thread(headers):
     # Codex can reuse the outer session header for a child agent. The turn
     # metadata identifies the actual thread, matching the request ledger.
     raw = headers.get('x-codex-turn-metadata')
-    if isinstance(raw, str) and len(raw) <= 4096:
+    if isinstance(raw, str) and len(raw) <= 8192:
         try:
             metadata = json.loads(raw)
             for field in ('thread_id', 'conversation_id', 'session_id'):
@@ -511,7 +511,8 @@ def desktop_thread(headers):
         except ValueError:
             pass
     for field in ('session_id', 'session-id', 'x-opencode-session-id', 'x-opencode-session',
-                  'x-session-id', 'x-codex-session-id', 'thread-id', 'x-codex-thread-id'):
+                  'x-session-id', 'x-session-affinity', 'x-codex-session-id',
+                  'thread-id', 'x-codex-thread-id'):
         value = headers.get(field)
         if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,160}', value):
             return value
@@ -758,6 +759,18 @@ class RouteState:
         entry = object()
         reason = None
         waiters = None
+        local_active = False
+        handle = None
+        lease_token = None
+
+        def release_local():
+            nonlocal local_active
+            if local_active:
+                with self.condition:
+                    self.active.discard(scoped)
+                    self.condition.notify_all()
+                local_active = False
+
         with self.condition:
             existing = self.lock_waiters.get(scoped)
             if immediate:
@@ -769,6 +782,7 @@ class RouteState:
                     reason = 'busy'
                 else:
                     self.active.add(scoped)
+                    local_active = True
             else:
                 waiters = self.lock_waiters.setdefault(scoped, deque())
                 waiters.append(entry)
@@ -782,6 +796,7 @@ class RouteState:
                             break
                         if scoped not in self.active and waiters[0] is entry:
                             self.active.add(scoped)
+                            local_active = True
                             waiters.popleft()
                             if not waiters:
                                 self.lock_waiters.pop(scoped, None)
@@ -813,8 +828,47 @@ class RouteState:
                 yield LockResult(True)
                 return
             path = self.lock_dir / self.fingerprint(scoped)
-            with contextlib.ExitStack() as stack:
-                handle = stack.enter_context(path.open('ab'))
+            handle = path.open('ab')
+            while True:
+                if cancel_check and cancel_check():
+                    reason = 'cancelled'
+                    break
+                if explicit_deadline and time.monotonic() >= deadline:
+                    reason = 'deadline'
+                    break
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if immediate:
+                        reason = 'busy'
+                        break
+                    if remaining <= 0:
+                        reason = 'busy'
+                        break
+                    time.sleep(min(0.02, remaining))
+            if reason is None:
+                if cancel_check and cancel_check():
+                    reason = 'cancelled'
+                elif explicit_deadline and time.monotonic() >= deadline:
+                    reason = 'deadline'
+            if reason is not None:
+                # Release local ownership and close the descriptor before
+                # yielding a failed lock. The caller's ExitStack may keep this
+                # context manager alive until the request completes; deferring
+                # cleanup to the generator finalizer left ``self.active`` set
+                # and self-deadlocked the retry path for the full deadline
+                # (incident correlation 2353e6cb..., 2027-01-01).
+                if handle is not None:
+                    try:
+                        handle.close()
+                    finally:
+                        handle = None
+                release_local()
+                yield LockResult(False, reason)
+                return
+            if self.coordination is not None:
                 while True:
                     if cancel_check and cancel_check():
                         reason = 'cancelled'
@@ -822,62 +876,55 @@ class RouteState:
                     if explicit_deadline and time.monotonic() >= deadline:
                         reason = 'deadline'
                         break
-                    try:
-                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        remaining = deadline - time.monotonic()
-                        if immediate:
-                            reason = 'busy'
-                            break
-                        if remaining <= 0:
-                            reason = 'busy'
-                            break
-                        time.sleep(min(0.02, remaining))
-                if reason is None:
-                    if cancel_check and cancel_check():
-                        reason = 'cancelled'
-                    elif explicit_deadline and time.monotonic() >= deadline:
-                        reason = 'deadline'
-                if reason is not None:
-                    yield LockResult(False, reason)
-                    return
-                lease_token = None
-                if self.coordination is not None:
-                    while True:
-                        if cancel_check and cancel_check():
-                            reason = 'cancelled'
-                            break
-                        if explicit_deadline and time.monotonic() >= deadline:
-                            reason = 'deadline'
-                            break
-                        lease_token = self.coordination.try_acquire_conversation(scoped)
-                        if lease_token is not None:
-                            break
-                        remaining = deadline - time.monotonic()
-                        if immediate or remaining <= 0:
-                            reason = 'busy'
-                            break
-                        time.sleep(min(0.02, remaining))
-                if reason is not None:
-                    yield LockResult(False, reason)
-                    return
-                lease_check = None
-                if lease_token is not None:
-                    lease_check = (
-                        lambda: self.coordination.owns_conversation(scoped, lease_token))
-                try:
-                    yield LockResult(True, lease_check=lease_check)
-                finally:
+                    lease_token = self.coordination.try_acquire_conversation(scoped)
                     if lease_token is not None:
-                        try:
-                            self.coordination.release_conversation(scoped, lease_token)
-                        except sqlite3.Error:
-                            pass
+                        break
+                    remaining = deadline - time.monotonic()
+                    if immediate or remaining <= 0:
+                        reason = 'busy'
+                        break
+                    time.sleep(min(0.02, remaining))
+            if reason is not None:
+                if lease_token is not None:
+                    try:
+                        self.coordination.release_conversation(scoped, lease_token)
+                    except sqlite3.Error:
+                        pass
+                    lease_token = None
+                if handle is not None:
+                    try:
+                        handle.close()
+                    finally:
+                        handle = None
+                release_local()
+                yield LockResult(False, reason)
+                return
+            lease_check = None
+            if lease_token is not None:
+                lease_check = (
+                    lambda: self.coordination.owns_conversation(scoped, lease_token))
+            try:
+                yield LockResult(True, lease_check=lease_check)
+            finally:
+                if lease_token is not None:
+                    try:
+                        self.coordination.release_conversation(scoped, lease_token)
+                    except sqlite3.Error:
+                        pass
+                    lease_token = None
         finally:
-            with self.condition:
-                self.active.discard(scoped)
-                self.condition.notify_all()
+            if lease_token is not None:
+                try:
+                    self.coordination.release_conversation(scoped, lease_token)
+                except sqlite3.Error:
+                    pass
+                lease_token = None
+            if handle is not None:
+                try:
+                    handle.close()
+                finally:
+                    handle = None
+            release_local()
 
     @contextlib.contextmanager
     def reserve(self, keys, tenant='rbx', timeout=0.0, cancel_check=None):
