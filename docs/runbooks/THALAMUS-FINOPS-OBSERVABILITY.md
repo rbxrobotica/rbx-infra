@@ -1,0 +1,107 @@
+# Thalamus — FinOps, custo operacional e observabilidade (P3)
+
+**Status:** terminologia alinhada ao ADR-0031; exportador read-only do ledger
+implementado e testado; replay/delivery state ativos em produção desde
+2027-01-02. Nenhuma cobrança ou conciliação de fatura é feita por este
+runbook.
+
+## 1. Vocabulário canônico (sem somar métricas sobrepostas)
+
+| Termo canônico | Campo / origem no Thalamus | Regra |
+|---|---|---|
+| `budget_limit` | governança/política fora do ledger | Limite autorizado; **não** inferir de `exposure_limits` |
+| `exposure_cap` | `exposure_limits` / `THALAMUS_EXPOSURE_CAP_MICROS` | Teto técnico de exposição reservada, não orçamento autorizado |
+| `budget_reservation` / exposição reservada | `request_attempts.reserved_micros` em `reserved`/`unknown` | Capacidade temporária retida; não é custo realizado |
+| `observed_usage` | tokens em `request_attempts.cost_json` / audit `attempt_settled` | Utilização observada pelo proxy/gateway |
+| `monitored_cost` | `request_attempts.actual_micros` liquidado (`settled`) e tarifa versionada | Custo operacional calculado; **não** é fatura |
+| `billed_cost` | ausente no ledger | Sem evidência de fatura/charge final do provedor; exportar `null` |
+| `reconciled_cost` / `billing_variance` | ausente no ledger | Exigem conciliação autorizada (rbx-ledger); exportar `null` |
+| `paid_amount` | ausente no ledger | Evento financeiro separado; exportar `null` |
+
+- `cost_micros`/`cost_basis` legados não são promovidos silenciosamente a
+  `billed_cost`; o exportador novo usa `monitored_cost_micros` apenas quando há
+  tentativa liquidada com `actual_micros` inteiro.
+- Custos do OpenCode direto permanecem em
+  `scripts/export-opencode-client-cost.py` como `client_reported_cost`, nunca
+  somados ao custo monitorado do Thalamus.
+
+## 2. Exportador operacional read-only
+
+Script: `scripts/export-thalamus-operational-cost.py` (schema
+`rbx.finops.thalamus-operational-ledger.v1`). Abre o SQLite em `mode=ro` e não
+exporta prompt, resposta, headers, tokens nem segredos; `request_id` é o hash
+unidirecional existente no ledger.
+
+```bash
+# 1) Cópia consistente via SQLite backup API dentro do pod (sem parar o gateway)
+kubectl -n llm-gateway exec -i deploy/mint-deepseek -c bridge -- python3 - <<'PY'
+import sqlite3
+s = sqlite3.connect('file:/var/lib/thalamus-affinity/routes.sqlite?mode=ro', uri=True)
+d = sqlite3.connect('/var/lib/thalamus-affinity/.export-backup.sqlite')
+s.backup(d); d.close(); s.close()
+PY
+kubectl -n llm-gateway exec deploy/mint-deepseek -c bridge -- \
+  cat /var/lib/thalamus-affinity/.export-backup.sqlite > /tmp/opencode/mint-ledger.sqlite
+kubectl -n llm-gateway exec deploy/mint-deepseek -c bridge -- \
+  rm -f /var/lib/thalamus-affinity/.export-backup.sqlite
+
+# 2) Export JSON (para Cauê use /app/route-affinity equivalente e profile caue)
+python3 -B scripts/export-thalamus-operational-cost.py \
+  --db /tmp/opencode/mint-ledger.sqlite --compact > /tmp/opencode/thalamus-cost.json
+```
+
+O documento contém:
+
+- `summary`: requests por estado e `delivery_state`, custo monitorado,
+  exposição reservada, fallbacks/retries, `outcome_unknown`,
+  `completed_not_delivered`, e todos os campos de faturamento/concilição
+  explicitamente `null`.
+- `by_tenant` e `by_tenant_client_model`: soma de tentativas por tenant,
+  cliente e modelo (inclui tentativas falhas/fallback); atribuição por
+  sessão/tarefa não existe no ledger porque apenas o hash da identidade é
+  armazenado (privacidade); requer correlação autorizada separada.
+- `records`: cada request com tentativas, modelo, status do provedor,
+  `monitored_cost_micros`, `reserved_exposure_micros`, estado de entrega e
+  código de razão; sem conteúdo.
+- `anomalies`: custo acima de `--anomaly-threshold-micros` (padrão
+  100.000 micros = US$ 0,10 por request), `outcome_unknown`,
+  `completed_not_delivered`, `unresolved_exposure` e
+  `monitored_cost_unavailable`.
+
+Testes: `python3 -B -m unittest discover -s scripts/tests -p 'test_export_thalamus_operational_cost.py' -v`.
+
+## 3. Distinção entre conclusão e entrega
+
+- `request_ledger.completed_at`/`state=completed*`: provedor concluiu a
+  inferência; `response_stored=1` indica resposta cifrada retida (replay).
+- `delivery_state`/`delivered_at`/`delivery_attempts`: resposta efetivamente
+  escrita ao cliente (ou interrompida). `completed_not_delivered` no exportador
+  é a fila de investigação de continuidade, não custo adicional.
+- Auditoria: `response_delivery` (`delivered`, `replayed`, `delivery_state`),
+  `delivery_interrupted` e `inference_response` sem conteúdo.
+- `/readyz` expõe `requests`, `delivery_states`, `exposure_micros`,
+  `unresolved_requests` e `response_replay` (sem chave/segredo).
+
+## 4. Correlação e alertas operacionais
+
+Cadeia de correlação sem conteúdo: `X-Correlation-Id` (ou gerado) →
+`desktop_ingress` / `conversation_scope` (`scope_hash`) →
+`idempotency_admitted` (`request_id`) → `provider_dispatch_recorded`
+(`attempt_id`/`route_id`) → `attempt_settled` → `request_finished` →
+`response_delivery`/`inference_response`.
+
+Alertas Kubernetes já existentes (`RBXThalamus*`, `RBXDesktopGateway*`,
+`RBXNode*`). Lacuna conhecida: métricas Prometheus de fila/circuit/disconnect/
+`outcome_unknown`/custo monitorado ainda dependem de exporter/coletor
+dedicado; até lá, os eventos JSON de auditoria e este exportador são a fonte
+operacional diagnóstica. Não inferir custo/falha de entrega apenas de
+`kube_pod_status_ready`.
+
+## 5. Limites e governança
+
+- `budget_limit`, `budget_available`, `quota` e `rate_limit` continuam
+  autorizados pela governança/política; o ledger só aplica `exposure_cap`.
+- Conciliação com fatura do provedor é responsabilidade do `rbx-ledger` conforme
+  ADR-0031; este exportador não altera estados do ledger.
+- Anomalias de custo não disparam retry/fallback automático nem trocam modelo;
+  exigem revisão humana ou política aprovada.

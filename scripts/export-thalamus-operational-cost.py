@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Export redacted Thalamus ledger cost, delivery and audit evidence.
+
+Reads the desktop bridge affinity SQLite ledger in read-only mode and emits a
+versioned JSON document. Follows ADR-0031 vocabulary strictly:
+
+- monitored_cost_micros: settled operational usage priced by the dated tariff
+- billed_cost_micros: null (no provider invoice/charge evidence in this DB)
+- reconciled_cost_micros / billing_variance_micros / paid_amount_micros: null
+- exposure caps are reported as exposure caps, never as budget authorization
+
+The ledger stores hashed request identifiers, not prompts, headers or raw
+session IDs. Attribution is available by tenant, client, model and request;
+session/task attribution requires a separate authorized correlation source.
+No prompt, response body, token or secret is exported.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+from pathlib import Path
+import sqlite3
+import sys
+
+SCHEMA = "rbx.finops.thalamus-operational-ledger.v1"
+DEFAULT_ANOMALY_THRESHOLD_MICROS = 100_000
+
+LEDGER_REQUIRED = {
+    "request_id", "tenant", "client", "key_source", "state",
+    "final_status", "final_reason", "final_provider_status",
+    "response_stored", "dispatch_started", "created_at", "updated_at",
+    "completed_at",
+}
+ATTEMPT_REQUIRED = {
+    "request_id", "attempt_id", "tenant", "model", "route_id", "state",
+    "dispatch_started", "provider_status", "outcome", "reserved_micros",
+    "currency", "pricing_basis", "reserved_at", "settlement_state",
+    "actual_micros", "settlement_basis", "updated_at",
+}
+
+
+def _timestamp(value):
+    if value is None:
+        return None
+    try:
+        return dt.datetime.fromtimestamp(
+            float(value), dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _parse_time(value, name):
+    if value is None:
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"invalid {name} timestamp") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.timestamp()
+
+
+def _columns(conn, table):
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def export(db_path, *, since=None, until=None,
+           anomaly_threshold_micros=DEFAULT_ANOMALY_THRESHOLD_MICROS,
+           now=None):
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(f"Thalamus ledger database not found: {path}")
+    since_ts = _parse_time(since, "since")
+    until_ts = _parse_time(until, "until")
+    if type(anomaly_threshold_micros) is not int or anomaly_threshold_micros < 0:
+        raise ValueError("anomaly threshold must be a non-negative integer")
+
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        required_tables = {"request_ledger", "request_attempts"}
+        missing_tables = sorted(required_tables - tables)
+        if missing_tables:
+            raise ValueError(
+                "unsupported Thalamus ledger schema; missing tables: "
+                + ", ".join(missing_tables))
+        ledger_columns = _columns(conn, "request_ledger")
+        attempt_columns = _columns(conn, "request_attempts")
+        missing_ledger = sorted(LEDGER_REQUIRED - ledger_columns)
+        missing_attempts = sorted(ATTEMPT_REQUIRED - attempt_columns)
+        if missing_ledger or missing_attempts:
+            details = []
+            if missing_ledger:
+                details.append("request_ledger: " + ", ".join(missing_ledger))
+            if missing_attempts:
+                details.append("request_attempts: " + ", ".join(missing_attempts))
+            raise ValueError("unsupported Thalamus ledger schema; missing "
+                             + "; ".join(details))
+        delivery_available = {
+            "delivery_state": "delivery_state" in ledger_columns,
+            "delivery_attempts": "delivery_attempts" in ledger_columns,
+            "delivered_at": "delivered_at" in ledger_columns,
+        }
+        delivery_select = ", ".join(
+            name if available else f"NULL AS {name}"
+            for name, available in delivery_available.items())
+        clauses = []
+        params = []
+        if since_ts is not None:
+            clauses.append("created_at >= ?")
+            params.append(since_ts)
+        if until_ts is not None:
+            clauses.append("created_at < ?")
+            params.append(until_ts)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        ledger_rows = conn.execute(
+            "SELECT request_id, tenant, client, key_source, state, final_status, "
+            "final_reason, final_provider_status, response_stored, dispatch_started, "
+            f"created_at, updated_at, completed_at, {delivery_select} "
+            f"FROM request_ledger{where} ORDER BY created_at, request_id", params).fetchall()
+        request_ids = [row[0] for row in ledger_rows]
+        attempts_by_request = {request_id: [] for request_id in request_ids}
+        if request_ids:
+            placeholders = ",".join("?" for _ in request_ids)
+            attempt_rows = conn.execute(
+                "SELECT request_id, attempt_id, tenant, model, route_id, state, "
+                "dispatch_started, provider_status, outcome, reserved_micros, currency, "
+                "pricing_basis, reserved_at, settlement_state, actual_micros, "
+                "settlement_basis, updated_at FROM request_attempts "
+                f"WHERE request_id IN ({placeholders}) ORDER BY reserved_at, attempt_id",
+                request_ids).fetchall()
+            for row in attempt_rows:
+                attempts_by_request[row[0]].append(row)
+        exposure_caps = []
+        if "exposure_limits" in tables:
+            for scope, limit_micros, currency, period in conn.execute(
+                    "SELECT scope, limit_micros, currency, period "
+                    "FROM exposure_limits ORDER BY scope"):
+                exposure_caps.append({
+                    "scope": scope,
+                    "exposure_cap_micros": limit_micros,
+                    "currency": currency,
+                    "period": period,
+                    "kind": "exposure_cap_not_budget_authorization",
+                })
+
+    records = []
+    anomalies = []
+    states = {}
+    delivery_states = {}
+    by_tenant_client_model = {}
+    by_tenant = {}
+    monitored_total = 0
+    attempt_count_total = 0
+    fallback_requests = 0
+    retry_requests = 0
+    requests_with_cost = 0
+    requests_without_cost = 0
+    unknown_outcome_requests = 0
+    completed_not_delivered = 0
+
+    for row in ledger_rows:
+        (request_id, tenant, client, key_source, state, final_status,
+         final_reason, final_provider_status, response_stored, dispatch_started,
+         created_at, updated_at, completed_at, delivery_state,
+         delivery_attempts, delivered_at) = row
+        delivery_state = delivery_state if delivery_available["delivery_state"] else "unknown"
+        delivery_attempts = delivery_attempts if delivery_available["delivery_attempts"] else None
+        delivered_at = delivered_at if delivery_available["delivered_at"] else None
+        states[state] = states.get(state, 0) + 1
+        delivery_states[delivery_state] = delivery_states.get(delivery_state, 0) + 1
+        attempts = []
+        models = set()
+        for attempt in attempts_by_request.get(request_id, []):
+            (_, attempt_id, attempt_tenant, model, route_id, attempt_state,
+             attempt_dispatch_started, provider_status, outcome, reserved_micros,
+             currency, pricing_basis, reserved_at, settlement_state, actual_micros,
+             settlement_basis, attempt_updated_at) = attempt
+            models.add(model or "unknown")
+            attempts.append({
+                "attempt_id": attempt_id,
+                "model": model,
+                "route_id": route_id,
+                "state": attempt_state,
+                "dispatch_started": bool(attempt_dispatch_started),
+                "provider_status": provider_status,
+                "outcome": outcome,
+                "reserved_micros": reserved_micros,
+                "currency": currency,
+                "pricing_basis": pricing_basis,
+                "reserved_at": _timestamp(reserved_at),
+                "settlement_state": settlement_state,
+                "monitored_cost_micros": actual_micros,
+                "settlement_basis": settlement_basis,
+                "updated_at": _timestamp(attempt_updated_at),
+            })
+        attempt_count = len(attempts)
+        attempt_count_total += attempt_count
+        models_sorted = sorted(models)
+        fallback = len(models_sorted) > 1
+        retry = attempt_count > 1
+        if fallback:
+            fallback_requests += 1
+        if retry:
+            retry_requests += 1
+        request_cost = 0
+        request_has_cost = False
+        for attempt in attempts:
+            actual = attempt["monitored_cost_micros"]
+            if type(actual) is int and actual >= 0:
+                request_cost += actual
+                request_has_cost = True
+                monitored_total += actual
+        # Count reserved exposure exactly once per unsettled attempt.
+        unsettled_reserved = sum(
+            attempt["reserved_micros"] for attempt in attempts
+            if attempt["settlement_state"] in ("reserved", "unknown")
+            and type(attempt["reserved_micros"]) is int
+            and attempt["reserved_micros"] >= 0)
+        if request_has_cost:
+            requests_with_cost += 1
+        else:
+            requests_without_cost += 1
+        if state in ("outcome_unknown", "reconciled_unavailable"):
+            unknown_outcome_requests += 1
+        completed = state in ("completed", "completed_no_replay")
+        not_delivered = completed and delivery_state in ("not_delivered", "interrupted")
+        if not_delivered:
+            completed_not_delivered += 1
+        record = {
+            "request_id": request_id,
+            "tenant": tenant,
+            "client": client,
+            "key_source": key_source,
+            "state": state,
+            "final_status": final_status,
+            "final_reason": final_reason,
+            "final_provider_status": final_provider_status,
+            "response_stored": bool(response_stored),
+            "dispatch_started": bool(dispatch_started),
+            "delivery_state": delivery_state,
+            "delivery_attempts": delivery_attempts,
+            "delivered_at": _timestamp(delivered_at),
+            "created_at": _timestamp(created_at),
+            "updated_at": _timestamp(updated_at),
+            "completed_at": _timestamp(completed_at),
+            "attempt_count": attempt_count,
+            "models": models_sorted,
+            "fallback": fallback,
+            "retry": retry,
+            "monitored_cost_micros": request_cost if request_has_cost else None,
+            "monitored_cost_currency": "USD" if request_has_cost else None,
+            "reserved_exposure_micros": unsettled_reserved or None,
+            "attempts": attempts,
+        }
+        records.append(record)
+        # Per-model attempt aggregation preserves the true cost of every
+        # attempt (including failed/fallback attempts).
+        for attempt in attempts:
+            key = (tenant, client, attempt["model"] or "unknown")
+            bucket = by_tenant_client_model.setdefault(key, {
+                "tenant": tenant, "client": client, "model": attempt["model"] or "unknown",
+                "attempts": 0, "requests": set(), "completed_attempts": 0,
+                "rejected_attempts": 0, "unknown_attempts": 0,
+                "monitored_cost_micros": 0, "reserved_exposure_micros": 0,
+            })
+            bucket["attempts"] += 1
+            bucket["requests"].add(request_id)
+            if attempt["state"] == "completed":
+                bucket["completed_attempts"] += 1
+            elif attempt["state"] == "rejected":
+                bucket["rejected_attempts"] += 1
+            elif attempt["state"] == "outcome_unknown":
+                bucket["unknown_attempts"] += 1
+            actual = attempt["monitored_cost_micros"]
+            if type(actual) is int and actual >= 0:
+                bucket["monitored_cost_micros"] += actual
+            if attempt["settlement_state"] in ("reserved", "unknown"):
+                amount = attempt["reserved_micros"]
+                if type(amount) is int and amount >= 0:
+                    bucket["reserved_exposure_micros"] += amount
+        tenant_bucket = by_tenant.setdefault(tenant, {
+            "tenant": tenant, "requests": 0, "monitored_cost_micros": 0,
+            "reserved_exposure_micros": 0, "completed_not_delivered": 0,
+            "unknown_outcome_requests": 0,
+        })
+        tenant_bucket["requests"] += 1
+        tenant_bucket["monitored_cost_micros"] += request_cost
+        tenant_bucket["reserved_exposure_micros"] += unsettled_reserved
+        if not_delivered:
+            tenant_bucket["completed_not_delivered"] += 1
+        if state in ("outcome_unknown", "reconciled_unavailable"):
+            tenant_bucket["unknown_outcome_requests"] += 1
+
+        if (request_has_cost and request_cost >= anomaly_threshold_micros):
+            anomalies.append({"kind": "monitored_cost_above_threshold",
+                              "request_id": request_id, "tenant": tenant,
+                              "value_micros": request_cost,
+                              "threshold_micros": anomaly_threshold_micros})
+        if state in ("outcome_unknown", "reconciled_unavailable"):
+            anomalies.append({"kind": "unknown_outcome", "request_id": request_id,
+                              "tenant": tenant})
+        if not_delivered:
+            anomalies.append({"kind": "completed_not_delivered", "request_id": request_id,
+                              "tenant": tenant, "delivery_state": delivery_state})
+        if unsettled_reserved > 0 and state != "active":
+            anomalies.append({"kind": "unresolved_exposure", "request_id": request_id,
+                              "tenant": tenant,
+                              "reserved_micros": unsettled_reserved})
+        if state in ("completed", "completed_no_replay") and not request_has_cost:
+            anomalies.append({"kind": "monitored_cost_unavailable",
+                              "request_id": request_id, "tenant": tenant})
+
+    for bucket in list(by_tenant_client_model.values()):
+        bucket["requests"] = len(bucket["requests"])
+    generated = now or dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    # Normalize total reserved exposure from per-attempt unsettled values.
+    reserved_total = sum(
+        attempt["reserved_micros"] for record in records for attempt in record["attempts"]
+        if attempt["settlement_state"] in ("reserved", "unknown")
+        and type(attempt["reserved_micros"]) is int and attempt["reserved_micros"] >= 0)
+    return {
+        "schema": SCHEMA,
+        "generated_at": generated,
+        "source": {
+            "system": "thalamus-desktop-ledger",
+            "read_only": True,
+            "privacy": "hashed request identifiers and operational metadata only; no prompts, responses, headers, tokens or secrets",
+            "session_attribution": "not available in ledger; request_id is a one-way tenant/client/key hash",
+            "currency": "USD",
+        },
+        "measures": {
+            "budget_limit_micros": None,
+            "budget_limit_reason": "authorized budgets live in governance/policy, not this ledger",
+            "budget_reservation_micros": None,
+            "exposure_caps": exposure_caps,
+            "monitored_cost_micros": "settled operational tariff-priced usage",
+            "billed_cost_micros": None,
+            "billed_cost_reason": "no provider billing evidence in this database",
+            "reconciled_cost_micros": None,
+            "billing_variance_micros": None,
+            "paid_amount_micros": None,
+            "reconciliation_status": "unreconciled",
+        },
+        "summary": {
+            "requests": len(records),
+            "attempts": attempt_count_total,
+            "requests_by_state": states,
+            "requests_by_delivery_state": delivery_states,
+            "requests_with_monitored_cost": requests_with_cost,
+            "requests_without_monitored_cost": requests_without_cost,
+            "monitored_cost_micros_total": monitored_total,
+            "monitored_cost_currency": "USD",
+            "reserved_exposure_micros_total": reserved_total,
+            "fallback_requests": fallback_requests,
+            "retry_requests": retry_requests,
+            "unknown_outcome_requests": unknown_outcome_requests,
+            "completed_not_delivered_requests": completed_not_delivered,
+            "billed_cost_micros_total": None,
+            "reconciled_cost_micros_total": None,
+            "billing_variance_micros_total": None,
+            "paid_amount_micros_total": None,
+        },
+        "by_tenant": list(by_tenant.values()),
+        "by_tenant_client_model": [
+            {**bucket, "requests": bucket["requests"]}
+            for _, bucket in sorted(by_tenant_client_model.items())
+        ],
+        "anomalies": anomalies,
+        "records": records,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", required=True,
+                        help="path to the Thalamus affinity SQLite ledger (read-only)")
+    parser.add_argument("--since", help="ISO timestamp lower bound on created_at")
+    parser.add_argument("--until", help="ISO timestamp upper bound on created_at")
+    parser.add_argument("--anomaly-threshold-micros", type=int,
+                        default=DEFAULT_ANOMALY_THRESHOLD_MICROS)
+    parser.add_argument("--output", default="-", help="JSON output path or -")
+    parser.add_argument("--compact", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        document = export(
+            args.db, since=args.since, until=args.until,
+            anomaly_threshold_micros=args.anomaly_threshold_micros)
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    text = json.dumps(document, ensure_ascii=False,
+                      indent=None if args.compact else 2) + "\n"
+    if args.output == "-":
+        sys.stdout.write(text)
+    else:
+        Path(args.output).write_text(text, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
