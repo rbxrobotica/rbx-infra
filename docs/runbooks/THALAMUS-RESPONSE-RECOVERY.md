@@ -84,7 +84,7 @@ US$ 0,003734 (3.734 micros), mas a resposta não foi entregue nem retida
 
 `cd infra/llm-gateway/desktop-router && python3 -B -m unittest test_router
 test_request_ledger test_p2_failover test_gitops_render_sync
-test_gitops_policy_probes test_rollout_check` — **105 testes OK**.
+test_gitops_policy_probes test_rollout_check` — **106 testes OK**.
 
 Novos testes relevantes:
 

@@ -211,6 +211,42 @@ class RequestLedgerTests(unittest.TestCase):
             self.ledger(response_key='ab' * 32, replay_enabled=True,
                         response_retention_seconds=901)
 
+    def test_user_session_task_attribution_and_migration(self):
+        ledger = self.ledger()
+        session_hash = 'f' * 64
+        admission = ledger.begin('rbx', 'mint', 'explicit:attribution-0001',
+                                 self.fp(), key_source='header', user='user-a',
+                                 session_hash=session_hash, now=1000)
+        ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx', 'att-1',
+                               'deepseek-flash', body(), 'route-1',
+                               route_class='general', classifier_source='mistral',
+                               attempt_index=1, now=1001)
+        row = ledger.lookup(admission.request_id)
+        self.assertEqual(row['user_label'], 'user-a')
+        self.assertEqual(row['session_hash'], session_hash)
+        self.assertEqual(row['attempts'][0]['route_class'], 'general')
+        self.assertEqual(row['attempts'][0]['classifier_source'], 'mistral')
+        self.assertEqual(row['attempts'][0]['attempt_index'], 1)
+        with self.assertRaises(LedgerDenied):
+            ledger.begin('rbx', 'mint', 'explicit:bad-session-0001', self.fp(),
+                         key_source='header', session_hash='not-a-hash', now=1002)
+        with self.assertRaises(LedgerDenied):
+            ledger.reserve_attempt(admission.request_id, admission.owner, 'rbx',
+                                   'att-2', 'deepseek-flash', body(), 'route-1',
+                                   attempt_index=0, now=1003)
+        with sqlite3.connect(self.db) as conn:
+            conn.execute('ALTER TABLE request_ledger DROP COLUMN user_label')
+            conn.execute('ALTER TABLE request_ledger DROP COLUMN session_hash')
+            conn.execute('ALTER TABLE request_attempts DROP COLUMN route_class')
+            conn.execute('ALTER TABLE request_attempts DROP COLUMN classifier_source')
+            conn.execute('ALTER TABLE request_attempts DROP COLUMN attempt_index')
+        migrated = self.ledger()
+        row = migrated.lookup(admission.request_id)
+        self.assertIsNone(row['user_label'])
+        self.assertIsNone(row['session_hash'])
+        self.assertIsNone(row['attempts'][0]['route_class'])
+        self.assertIsNone(row['attempts'][0]['attempt_index'])
+
     def test_response_store_limit_fails_closed_without_redispatch(self):
         ledger = self.ledger(response_key='ab' * 32, replay_enabled=True,
                              response_store_limit_bytes=32)
@@ -861,6 +897,8 @@ class RenderedP1Tests(unittest.TestCase):
             ids[name] = request_id
             row = namespace['IDEMPOTENCY'].lookup(request_id)
             self.assertEqual(row['tenant'], tenant)
+            self.assertEqual(row['user_label'], 'caue:' + subject)
+            self.assertEqual(len(row['session_hash']), 64)
             self.assertEqual(row['state'], 'completed')
         self.assertNotEqual(ids['a'], ids['b'])
         self.assertEqual(len(calls), 2)
@@ -946,6 +984,12 @@ class RenderedP1Tests(unittest.TestCase):
         snapshot = namespace['IDEMPOTENCY'].snapshot()
         self.assertEqual(snapshot['requests'].get('completed'), 1)
         self.assertGreater(snapshot['exposure_micros'], 0)
+        request_id = response_headers.get('x-idempotency-request-id')
+        stored = namespace['IDEMPOTENCY'].lookup(request_id)
+        self.assertEqual(stored['user_label'], 'mint-desktop')
+        self.assertEqual(len(stored['session_hash']), 64)
+        self.assertEqual(stored['attempts'][0]['route_class'], 'explicit')
+        self.assertEqual(stored['attempts'][0]['attempt_index'], 1)
         # Byte-identical retry replays/refuses and must not dispatch again.
         retry_status, _, _ = self._post(
             server, {'model': 'deepseek-flash', 'input': 'opencode governed'}, headers)

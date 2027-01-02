@@ -56,10 +56,13 @@ O documento contém:
   exposição reservada, fallbacks/retries, `outcome_unknown`,
   `completed_not_delivered`, e todos os campos de faturamento/concilição
   explicitamente `null`.
-- `by_tenant` e `by_tenant_client_model`: soma de tentativas por tenant,
-  cliente e modelo (inclui tentativas falhas/fallback); atribuição por
-  sessão/tarefa não existe no ledger porque apenas o hash da identidade é
-  armazenado (privacidade); requer correlação autorizada separada.
+- `by_tenant`, `by_tenant_client_model`, `by_tenant_user` e `by_session_task`:
+  soma de tentativas/custos por tenant, cliente, usuário (`user_label`),
+  modelo, hash de sessão (`session_hash`, sha256 de tenant+escopo lógico, sem
+  header/ID bruto) e classe de rota/tarefa (`route_class`,
+  `classifier_source`, índice da tentativa) — inclui tentativas
+  falhas/fallback. A correlação com uma sessão externa específica continua
+  exigindo mapa autorizado separado, pois apenas o hash é persistido.
 - `records`: cada request com tentativas, modelo, status do provedor,
   `monitored_cost_micros`, `reserved_exposure_micros`, estado de entrega e
   código de razão; sem conteúdo.
