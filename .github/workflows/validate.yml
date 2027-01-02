@@ -56,6 +56,9 @@ jobs:
       - name: Test Thalamus operational export keeps monitored cost separate from billing
         run: python3 -B -m unittest discover -s scripts/tests -p 'test_export_thalamus_operational_cost.py' -v
 
+      - name: Test Thalamus client doctor diagnostics without leaking secrets
+        run: python3 -B -m unittest discover -s scripts/tests -p 'test_thalamus_client_doctor.py' -v
+
       - name: Validate unambiguous Helm values in ArgoCD Applications
         run: python3 scripts/validate-argocd-helm-values.py
 

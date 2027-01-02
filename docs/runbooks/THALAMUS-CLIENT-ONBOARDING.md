@@ -139,6 +139,26 @@ args = ["thalamus"]
   `provider_dispatch_recorded`/`attempt_settled`/`request_finished`/
   `response_delivery`; nunca registrar prompt/token.
 
+## 5.1 Diagnóstico automatizado (P5)
+
+`scripts/thalamus-client-doctor.py` lê `~/.codex/config.toml` e
+`~/.config/opencode/opencode.json` sem imprimir token/argumentos de auth,
+valida provider/baseURL, retries do Codex (`request_max_retries=1`,
+`stream_max_retries=1`), referência de token OpenCode (`provider`/`options` e
+`providers`/`settings`), permissões 0600 e, opcionalmente, faz um `GET /models`
+read-only (sem inferência/custo) classificando auth (401/403), path, overload,
+5xx, timeout, DNS ou conexão recusada com recomendação acionável:
+
+```bash
+python3 -B scripts/thalamus-client-doctor.py --json --no-probe
+python3 -B scripts/thalamus-client-doctor.py --token-file ~/.config/rbx-thalamus-desktop/client.token --json
+```
+
+Saída JSON inclui `codex`, `opencode`, `probe`, `issues` com severidade
+(`critical`/`warning`/`info`), `ok`, `critical_count` e `warning_count`; exit
+1 quando há `critical`. Nunca usar para testar credenciais em logs; o token é
+lido apenas do arquivo privado e enviado ao endpoint configurado.
+
 ## 6. Testes de aceitação representativos
 
 Antes de declarar um cliente/tenant pronto:
