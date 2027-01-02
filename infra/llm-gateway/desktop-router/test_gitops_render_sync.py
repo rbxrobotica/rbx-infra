@@ -41,6 +41,24 @@ class GitOpsRenderSyncTest(unittest.TestCase):
                 self.assertGreater(len(source), 256 * 1024)
                 self.assertLess(len(source), 900 * 1024)
 
+    def test_grafana_dashboard_is_valid_and_provisioned_by_existing_stack(self):
+        import json
+        dashboard = json.loads((GITOPS / "thalamus-dashboard.json").read_text())
+        self.assertEqual(dashboard["uid"], "thalamus-operational")
+        self.assertIn("Thalamus", dashboard["title"])
+        self.assertGreaterEqual(len(dashboard["panels"]), 30)
+        panel_titles = {panel.get("title") for panel in dashboard["panels"]}
+        self.assertIn("Circuit breaker: estado aberto/half-open por modelo", panel_titles)
+        self.assertIn("Concluídas x entregues (req/s)", panel_titles)
+        self.assertIn("Custo monitorado por modelo (USD)", panel_titles)
+        self.assertIn("Armazenamento SQLite: banco e WAL", panel_titles)
+        kustomization = (GITOPS / "kustomization.yml").read_text()
+        self.assertIn("thalamus-operational.json=thalamus-dashboard.json", kustomization)
+        self.assertIn("grafana_dashboard: \"1\"", kustomization)
+        sources = {item["datasource"]["uid"] for item in dashboard["panels"]
+                   if isinstance(item.get("datasource"), dict)}
+        self.assertEqual(sources, {"prometheus"})
+
     def test_caue_serve_config_matches_live_contract(self):
         text = (GITOPS / "caue-serve.json").read_text()
         self.assertIn('"Proxy": "http://127.0.0.1:8080"', text)

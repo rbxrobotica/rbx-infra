@@ -41,3 +41,13 @@ configMapGenerator:
         app.kubernetes.io/part-of: llm-gateway
       annotations:
         argocd.argoproj.io/sync-options: Replace=true
+  # Provisioned into the existing kube-prometheus-stack Grafana by its
+  # k8s-sidecar (LABEL=grafana_dashboard, NAMESPACE=ALL, RESOURCE=both).
+  - name: thalamus-grafana-dashboard
+    files:
+      - thalamus-operational.json=thalamus-dashboard.json
+    options:
+      labels:
+        grafana_dashboard: "1"
+        app.kubernetes.io/name: thalamus-dashboard
+        app.kubernetes.io/part-of: llm-gateway
