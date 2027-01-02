@@ -73,6 +73,9 @@ python3 -B scripts/thalamus-load-test.py --profile caue --run-id caue-60 \
 | Mint normal | 200 / 250 (25% retry idêntico) | 16 | 250×200; 50 replays; 200 entregues; exposição simulada 1.800 micros | 171/422/645 ms | 200 (1 por lógica) | 0 |
 | Mint pressão | 100 / 110 | 32 | 18×200 (17 lógicas + 1 replay), 92×429 locais retryable; 83 `not_executed`; 0×5xx | 21/1170/1318 ms (fila/limites) | 17 | 0 |
 | Cauê normal | 60 / 72 (20% retry idêntico) | 8 | 72×200; 12 replays; 60 entregues; exposição simulada 540 micros | 41/146/289 ms | 60 | 0 |
+| Mint respostas extensas | 20 / 25 (25% retry idêntico, reply 1 MiB) | 4 | 25×200; 5 replays; 20 entregues; DB 22,2 MiB após 20 ciphertexts; WAL 0 em repouso | 75/495/934 ms | 20 | 0 |
+| Cauê multi-tenant/usuários | 120 / 138 (15% retry idêntico, 4 tenants × 8 usuários) | 16 | 138×200; 18 replays; 120 entregues; sem colisão/negação cross-tenant | 110/251/359 ms | 120 | 0 |
+| Mint subagentes concorrentes | 160 / 176 (10% retry idêntico, 160 sessões) | 32 | 176×200; 16 replays; 160 entregues; 0×5xx | 270/1467/1878 ms | 160 | 0 |
 
 Interpretação:
 - O limite padrão de 3 execuções ativas + fila pequena (tenant 8/usuário 4)
@@ -81,9 +84,21 @@ Interpretação:
 - Em folga, todos os retries idênticos concorrentes receberam replay e cada
   requisição lógica gerou exatamente um dispatch; a exposição simulada por
   request é apenas do harness (não representa tarifa/fatura).
-- O harness local não substitui testes em HA/multi-nó nem prova limites de
-  CPU/rede do cluster; serve de baseline reproduzível e de gate de regressão
-  para idempotência/admissão.
+- Respostas extensas: 20 respostas de 1 MiB geraram ~22 MiB de SQLite
+  (ciphertext + overhead) e WAL 0 após encerramento/fechamento das conexões;
+  o limite 128 MiB de store e 12 MiB por resposta continuam respeitados.
+- Multi-tenant/usuários/subagentes: JWTs sintéticos com 4 tenants × 8 usuários
+  e 160 sessões únicas concorrentes concluíram sem 5xx, sem dispatch duplicado
+  e com entrega integral; filas/limites absorveram a concorrência quando
+  configurados com folga (limites padrão continuam conservadores).
+- Compactação/tool loops: continuam cobertos pelos testes renderizados
+  (payload compactado é nova identidade lógica; retry idêntico do compactado
+  é replay; tool loops/subagentes usam escopo/chave próprios).
+
+O harness local não substitui testes em HA/multi-nó nem prova limites de
+CPU/rede do cluster; serve de baseline reproduzível e de gate de regressão
+para idempotência/admissão, respostas extensas, compactação, multi-tenant e
+subagentes concorrentes.
 
 ## 4. Próximos passos P4
 

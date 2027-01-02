@@ -82,7 +82,10 @@ O documento contém:
 - `records`: cada request com tentativas, `provider`, modelo, status do
   provedor, `monitored_cost_micros`, `reserved_exposure_micros`, estado de
   entrega, `estimated_replay_attempts`/custo evitado estimado e código de
-  razão; sem conteúdo.
+  razão; cada tentativa inclui `observed_usage` com whitelist de tokens/cache
+  (`input_tokens`, `output_tokens`, `cached_input_tokens`,
+  `cache_write_tokens`, `total_tokens`, `reasoning_tokens`) e metadados
+  `cost_basis`/`monitored_cost_tariff`/`classifier_result`, sem conteúdo;
 
 ### 2.1 Benefício econômico de idempotência/replay (estimativa explícita)
 
