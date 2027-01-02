@@ -769,7 +769,31 @@ class RequestLedger:
         return recovered
 
     def begin(self, tenant, client, key, fingerprint, *, key_source='unknown',
-              user=None, session_hash=None, now=None):
+              user=None, session_hash=None, now=None, wait_seconds=0.0,
+              poll_interval=0.05):
+        """Claim or classify a logical request.
+
+        If an identical request is already in flight, optionally wait up to
+        ``wait_seconds`` for it to finish so a real-client retry can receive a
+        replay (or the terminal conflict/unknown outcome) instead of failing
+        immediately with 409 idempotency_request_in_progress. The wait is
+        bounded and happens before admission/locks, so it consumes no
+        execution capacity and never dispatches a second provider attempt.
+        """
+        deadline = time.monotonic() + max(0.0, float(wait_seconds))
+        while True:
+            admission = self._begin_once(
+                tenant, client, key, fingerprint, key_source=key_source,
+                user=user, session_hash=session_hash, now=now)
+            if admission.outcome != 'in_progress':
+                return admission
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return admission
+            time.sleep(min(max(0.01, float(poll_interval)), remaining))
+
+    def _begin_once(self, tenant, client, key, fingerprint, *, key_source='unknown',
+                    user=None, session_hash=None, now=None):
         if not all(isinstance(value, str) and value for value in (tenant, client, key)):
             raise LedgerDenied('invalid_idempotency_key', 'Invalid idempotency scope',
                                status=400, phase='validation')

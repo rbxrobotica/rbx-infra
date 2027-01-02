@@ -84,7 +84,7 @@ US$ 0,003734 (3.734 micros), mas a resposta não foi entregue nem retida
 
 `cd infra/llm-gateway/desktop-router && python3 -B -m unittest test_router
 test_request_ledger test_p2_failover test_gitops_render_sync
-test_gitops_policy_probes test_rollout_check` — **107 testes OK**.
+test_gitops_policy_probes test_rollout_check` — **109 testes OK**.
 
 Novos testes relevantes:
 
@@ -146,6 +146,44 @@ Novos testes relevantes:
   mesmos headers de thread/sessão (nova chave, novo dispatch) e retry
   idêntico do payload compactado (mesma chave/replay); comportamento é o
   mesmo para Codex e OpenCode.
+
+### Continuidade com clientes reais (2027-01-02, gateway renderizado + falhas injetadas)
+
+Falhas controladas por proxy TCP (corte antes/durante/depois do dispatch) e
+harness local com provider/policy simulados; nenhuma inferência paga usada:
+
+| Cenário | Codex CLI 0.177.1 | OpenCode CLI 2.6.7 | Resultado no ledger |
+|---|---|---|---|
+| `stream_max_retries=0`/`request_max_retries=0` + queda parcial do SSE | **não tenta novamente**; `ERROR: stream disconnected...` (limitação de configuração do cliente) | tenta automaticamente | 1 dispatch, resposta armazenada; cliente falha sem replay |
+| `request_max_retries=1`/`stream_max_retries=1` + queda parcial após dispatch | `Reconnecting... 1/1`; mesma chave idempotente (JSON pode reordenar; fingerprint canônico igual); recebe replay | retry automático `attempt 2`; corpo byte-idêntico; recebe replay | 1 dispatch, 1 replay, 0 dispatch novo |
+| Queda durante dispatch (provider ainda executando, retry chega antes de terminar) | antes do fix: 409 `idempotency_request_in_progress` e falha; depois do wait de 30 s: espera e recebe replay | antes do fix: mesmo 409; depois do wait: replay | 1 dispatch, replay após conclusão |
+| Queda antes do dispatch (durante policy/cancelamento) | request original 499 `client_cancelled`/`not_executed`; retry com a mesma chave espera e executa uma vez | mesmo comportamento esperado | 0 dispatch no original + 1 dispatch no retry |
+| Troca de réplica (processo A despacha/armazena; corte; retry vai ao processo B usando o mesmo SQLite/chave) | recebe `REPLICAA` via replay de B; B não chama provider | idem | 1 dispatch em A, 0 dispatch em B |
+| Reinício de gateway após resposta armazenada | coberto por teste renderizado de restart + assinatura SQLite | idem | replay idêntico sem dispatch |
+
+**Limitações e correções sustentáveis identificadas:**
+1. O Codex só recupera automaticamente se `stream_max_retries >= 1` (e
+   `request_max_retries >= 1` para falhas iniciais); a configuração operacional
+   anterior com `0/0` impedia o cliente de aproveitar o replay. A configuração
+   recomendada/validada é `request_max_retries=1`, `stream_max_retries=1`
+   (limite conservador e idempotente).
+2. Retry imediato enquanto a mesma requisição ainda executa recebia 409
+   `idempotency_request_in_progress`; adicionado
+   `THALAMUS_IDEMPOTENCY_WAIT_SECONDS` (padrão 30 s) em `RequestLedger.begin`,
+   antes de admissão/locks, para aguardar conclusão e devolver replay (ou
+   reivindicar com segurança após cancelamento pré-dispatch).
+3. Replay reinicia o stream SSE do início; se o cliente já tiver exibido
+   deltas parciais antes da queda, o cliente deve descartar o buffer parcial
+   (não há retomada por `Last-Event-ID`/offset neste protocolo). Codex/OpenCode
+   testados recuperaram exibindo a resposta completa sem duplicação visível
+   nos cenários de corte antes de `output_text.delta`; retomada mid-delta é
+   limitação documentada para evolução futura.
+4. OpenCode já tenta novamente sozinho em `ECONNRESET`; não requer opção de
+   retry adicional, mas depende do mesmo contrato de identidade (aliases de
+   sessão + payload canônico).
+5. O harness local mostrou que o refresh de `/models` do Codex emite erro
+   cosmético quando o mock não implementa o catálogo completo; não afeta
+   `/responses` supervisionado.
 
 ### Produção
 

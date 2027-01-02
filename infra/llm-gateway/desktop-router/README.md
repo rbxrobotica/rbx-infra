@@ -236,6 +236,7 @@ bridge at startup:
 | `THALAMUS_ADMISSION_DEADLINE_SECONDS` | `30` | Monotonic end-to-end admission deadline covering conversation-reservation and capacity waits |
 | `THALAMUS_MAX_QUEUED_PER_TENANT` | `8` | Maximum pending requests for one tenant |
 | `THALAMUS_MAX_QUEUED_PER_USER` | `4` | Maximum pending requests for one tenant+user identity |
+| `THALAMUS_IDEMPOTENCY_WAIT_SECONDS` | `30` | Bounded wait for an identical in-flight request before returning `idempotency_request_in_progress`; enables client retries to receive replay without a second dispatch |
 | `THALAMUS_AFFINITY_DB` | unset | Durable affinity/callback/circuit/lock state path |
 
 Actionable failures use `{"type":"error","error":{...}}` with `code`/`reason`,
@@ -448,7 +449,12 @@ cost and delivery/audit anomalies without prompts or credentials
   provider retry is dispatched. A known provider rejection becomes `rejected`
   and returns 409 `idempotency_request_rejected` on reuse. Local
   policy/admission/budget failures before dispatch remain `not_executed` and may
-  be retried with the same key.
+  be retried with the same key. A retry that arrives while the identical
+  request is still executing waits up to `THALAMUS_IDEMPOTENCY_WAIT_SECONDS`
+  (default 30 s) before returning 409 `idempotency_request_in_progress`; if the
+  original completes it receives the stored encrypted replay, and if the
+  original was canceled/not_executed before dispatch the retry claims the same
+  logical request and executes once.
 * **Bounded response replay (off by default).** Completed HTTP 200 responses
   are stored only when `THALAMUS_RESPONSE_REPLAY=1` and
   `THALAMUS_RESPONSE_KEY` is set (at least 16 bytes; 64 hex characters or
@@ -522,8 +528,10 @@ conflict, encrypted replay/expiry/corruption, replay across process restart,
 crash before/after dispatch, lease loss, transport ambiguity, reconciliation,
 concurrent cap atomicity, stale-owner fencing on settle/release/finish,
 cancellation after policy authorization before provider dispatch, and rendered
-Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 76 tests
-(90 with `test_p2_failover.py`, 107 including rollout/GitOps suites).
+Mint/Cauê gateways with a simulated provider; the P0/P1 subset is 78 tests
+(92 with `test_p2_failover.py`, 109 including rollout/GitOps suites). Client
+continuity validation with real Codex CLI 0.177.1 and OpenCode CLI 2.6.7 is
+recorded in `docs/runbooks/THALAMUS-RESPONSE-RECOVERY.md`.
 
 ## P2 — graceful termination and rollout patch
 
@@ -603,8 +611,9 @@ Residual fencing boundary: the provider HTTP call itself has no fencing token
 (the provider API does not accept one). A healthy process renews its
 conversation lease via heartbeat; if a process is paused/partitioned for
 longer than `THALAMUS_LEASE_TTL_SECONDS` (default 30s) while a provider call
-is still in flight, a retry of that same logical request remains blocked as
-in-progress/`outcome_unknown` (no duplicate dispatch), but a different next
+is still in flight, a retry of that same logical request waits the bounded
+idempotency window then reports `in_progress`/`outcome_unknown` (no duplicate
+dispatch), but a different next
 turn on the same conversation could be admitted by another replica after
 takeover. For strict conversation ordering under long pauses, configure the
 lease TTL above the provider timeout or keep replicas on the shared-volume
