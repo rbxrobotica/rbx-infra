@@ -1,10 +1,11 @@
 # Thalamus — recuperação de respostas e continuidade de inferências (P1)
 
-**Status:** implementação e validação concluídas offline/com gateway renderizado
-e clientes reais em ambiente local simulado. **Produção mantém
-`THALAMUS_RESPONSE_REPLAY` desligado e não possui chave dedicada provisionada**;
-a ativação em produção depende de aprovação operacional e provisionamento da
-chave conforme ADR-0031. Nenhuma inferência paga foi usada nesta validação.
+**Status:** implementado, validado e **ativado em produção em 2027-01-02**
+(revisão `f9e67c2`) com replay criptografado de retenção 900 s e limite de
+armazenamento 128 MiB; Mint e Cauê usam Secrets dedicados por perfil
+provisionados a partir do `pass` (valores nunca versionados). As validações
+locais abaixo não usaram inferência paga; o smoke real em produção está
+registrado na seção 4.
 
 Referências: `rbx-governance/docs/adr/ADR-0031-ai-finops-and-inference-resilience.md`
 (seção “Desktop response delivery and recovery”, PR #115) e
@@ -119,6 +120,17 @@ Novos testes relevantes:
   HTTP 200 `X-Idempotency-Replayed: true`, SSE idêntico e
   `provider_dispatch_recorded` permaneceu **2** (zero dispatch novo);
   `response_delivery` registrou `replayed: true`.
+- **Replay ativo em produção (revisão `f9e67c2`, 2027-01-02):** Mint e Cauê
+  reportam `/readyz` com `response_replay.enabled=true`,
+  `key_present=true`, `retention_seconds=900.0` e
+  `store_limit_bytes=134217728`. Com `Idempotency-Key:
+  replay-prod-20270102-0001`, um pedido interrompido pelo cliente antes do
+  dispatch foi registrado como `not_executed`/499 sem custo; o retry reutilizou
+  a mesma identidade, despachou uma única vez e armazenou a resposta
+  criptografada (`response_stored=1`, DeepSeek Flash, custo monitorado 632
+  micros). Um terceiro envio idêntico retornou HTTP 200 com
+  `X-Idempotency-Replayed: true`, corpo idêntico byte a byte,
+  `dispatch_occurred=false` e `delivery_attempts=2`, sem novo dispatch.
 - Compactação: contrato exercitado com payload compactado distinto sob os
   mesmos headers de thread/sessão (nova chave, novo dispatch) e retry
   idêntico do payload compactado (mesma chave/replay); comportamento é o
@@ -150,10 +162,14 @@ Novos testes relevantes:
   retry/duplicata. Exposição monitorada aumentou **1.993 micros**
   (US$ 0,001993 de custo monitorado; não é custo faturado).
 
-## 5. Ativação em produção (requer aprovação operacional — PENDENTE)
+## 5. Ativação em produção (executada em 2027-01-02)
 
-A chave e a retenção em produção não foram provisionadas nesta rodada por
-exigência explícita do ADR-0031. Procedimento após aprovação:
+A ativação foi aprovada pelo operador e executada com as chaves dedicadas por
+perfil (`rbx/thalamus/mint-response-vault-key` e
+`rbx/thalamus/caue-response-vault-key` no `pass`, Secrets
+`mint-response-vault`/`caue-response-vault` no namespace `llm-gateway`),
+retenção 900 s e limite de 128 MiB. Procedimento aplicado (referência para
+rotação/recuperação):
 
 1. Gerar as chaves dedicadas por perfil no `pass` sem imprimir os valores
    (`mint-response-vault-key` e `caue-response-vault-key`), com custódia/backup
